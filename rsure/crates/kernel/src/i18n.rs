@@ -1,1 +1,198 @@
 //! Translations from Sure's YAML locale files: `t` with interpolation and plurals, `l` for dates and numbers.
+
+mod plural;
+
+use std::collections::BTreeMap;
+use std::fmt::Display;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, RwLock};
+
+use anyhow::Context;
+use rust_decimal::Decimal;
+use serde_json::Value;
+
+pub const DEFAULT_LOCALE: &str = "en";
+
+#[derive(Default)]
+struct Store {
+    /// Locale name to its merged translation tree.
+    locales: BTreeMap<String, Value>,
+}
+
+static STORE: LazyLock<RwLock<Store>> = LazyLock::new(|| RwLock::new(Store::default()));
+
+/// Loads every `*.yml` under `dir`, replacing what was loaded before.
+/// Later files (in path order) win over earlier ones, as in Rails.
+pub fn init(dir: &Path) -> anyhow::Result<()> {
+    let mut files = Vec::new();
+    collect_yml(dir, &mut files)
+        .with_context(|| format!("reading locales in {}", dir.display()))?;
+    files.sort();
+
+    let mut store = Store::default();
+    for file in files {
+        let text = std::fs::read_to_string(&file)
+            .with_context(|| format!("reading {}", file.display()))?;
+        merge_document(&mut store, &text).with_context(|| format!("parsing {}", file.display()))?;
+    }
+    *STORE.write().expect("locale store poisoned") = store;
+    Ok(())
+}
+
+/// Loads the workspace's `rsure/locales` unless something is loaded already.
+pub fn ensure_loaded() {
+    if STORE
+        .read()
+        .expect("locale store poisoned")
+        .locales
+        .is_empty()
+    {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../locales");
+        init(&dir).expect("loading rsure/locales");
+    }
+}
+
+/// Merges one locale YAML document (`en: { … }`) into the loaded translations.
+pub fn store_translations(yaml: &str) -> anyhow::Result<()> {
+    let mut store = STORE.write().expect("locale store poisoned");
+    merge_document(&mut store, yaml)
+}
+
+fn collect_yml(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            collect_yml(&path, out)?;
+        } else if path.extension().is_some_and(|ext| ext == "yml") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn merge_document(store: &mut Store, yaml: &str) -> anyhow::Result<()> {
+    let doc: Value = serde_saphyr::from_str(yaml)?;
+    let Value::Object(roots) = doc else {
+        return Ok(()); // an empty file
+    };
+    for (locale, tree) in roots {
+        let slot = store.locales.entry(locale).or_insert(Value::Null);
+        deep_merge(slot, tree);
+    }
+    Ok(())
+}
+
+fn deep_merge(into: &mut Value, from: Value) {
+    match (into, from) {
+        (Value::Object(into), Value::Object(from)) => {
+            for (key, value) in from {
+                deep_merge(into.entry(key).or_insert(Value::Null), value);
+            }
+        }
+        (slot, value) => *slot = value,
+    }
+}
+
+fn lookup<'a>(tree: &'a Value, key: &str) -> Option<&'a Value> {
+    key.split('.').try_fold(tree, |node, part| node.get(part))
+}
+
+/// Translates `key` in the current locale.
+pub fn t(key: &str) -> String {
+    t_in(&current_locale(), key)
+}
+
+/// Translates `key` in the current locale, filling `%{name}` placeholders from `args`.
+/// A `count` argument also selects the plural form.
+pub fn t_with(key: &str, args: &[(&str, &dyn Display)]) -> String {
+    t_in_with(&current_locale(), key, args)
+}
+
+/// Translates `key` in `locale`, falling back to the parent locale and then English.
+pub fn t_in(locale: &str, key: &str) -> String {
+    t_in_with(locale, key, &[])
+}
+
+/// `t_with` for an explicit locale.
+pub fn t_in_with(locale: &str, key: &str, args: &[(&str, &dyn Display)]) -> String {
+    let count = args
+        .iter()
+        .find(|(name, _)| *name == "count")
+        .and_then(|(_, value)| value.to_string().parse::<Decimal>().ok());
+    let store = STORE.read().expect("locale store poisoned");
+    for candidate in fallback_chain(locale) {
+        let Some(entry) = store
+            .locales
+            .get(&candidate)
+            .and_then(|tree| lookup(tree, key))
+        else {
+            continue;
+        };
+        let text = match (entry, count) {
+            (Value::String(text), _) => text,
+            (Value::Object(forms), Some(count)) => {
+                let form = if count.is_zero() && forms.contains_key("zero") {
+                    "zero"
+                } else {
+                    plural::category(&candidate, count)
+                };
+                match forms.get(form).or_else(|| forms.get("other")) {
+                    Some(Value::String(text)) => text,
+                    _ => continue,
+                }
+            }
+            _ => continue,
+        };
+        return interpolate(text, args);
+    }
+    format!("Translation missing: {locale}.{key}")
+}
+
+fn interpolate(text: &str, args: &[(&str, &dyn Display)]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("%{") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find('}') else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        match args.iter().find(|(arg, _)| *arg == &after[..end]) {
+            Some((_, value)) => out.push_str(&value.to_string()),
+            None => out.push_str(&rest[start..start + 3 + end]),
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `pt-BR` falls back to `pt`, then to the default locale.
+fn fallback_chain(locale: &str) -> Vec<String> {
+    let mut chain = vec![locale.to_string()];
+    let mut tag = locale;
+    while let Some((parent, _)) = tag.rsplit_once('-') {
+        chain.push(parent.to_string());
+        tag = parent;
+    }
+    if !chain.iter().any(|l| l == DEFAULT_LOCALE) {
+        chain.push(DEFAULT_LOCALE.to_string());
+    }
+    chain
+}
+
+tokio::task_local! {
+    static LOCALE: String;
+}
+
+/// Runs `fut` with `locale` as the current locale (one request, in Sure's `I18n.with_locale`).
+pub async fn scope<F: Future>(locale: &str, fut: F) -> F::Output {
+    LOCALE.scope(locale.to_string(), fut).await
+}
+
+pub fn current_locale() -> String {
+    LOCALE
+        .try_with(Clone::clone)
+        .unwrap_or_else(|_| DEFAULT_LOCALE.to_string())
+}
