@@ -1,0 +1,11 @@
+<div class="relative inline-flex shrink-0" style="width: {{ self.size }}px; height: {{ self.size }}px;"{{ self.wrapper_aria() }}>
+  <svg width="{{ self.size }}" height="{{ self.size }}" viewBox="0 0 {{ self.size }} {{ self.size }}" aria-hidden="true">
+    <circle cx="{{ self.center() }}" cy="{{ self.center() }}" r="{{ self.radius() }}" fill="none" stroke="{{ self.track }}" stroke-width="{{ self.stroke_width }}" />
+    <circle cx="{{ self.center() }}" cy="{{ self.center() }}" r="{{ self.radius() }}" fill="none" stroke="{{ self.stroke_color() }}" stroke-width="{{ self.stroke_width }}" stroke-linecap="round" stroke-dasharray="{{ self.circumference() }}" stroke-dashoffset="{{ self.dash_offset() }}" transform="rotate(-90 {{ self.center() }} {{ self.center() }})" />
+  </svg>
+  {% if self.show_percent %}
+    <div class="absolute inset-0 flex items-center justify-center font-medium text-primary tabular-nums" style="font-size: {{ self.percent_font_px() }}px;" aria-hidden="true">
+      {{ self.clamped_percent() }}%
+    </div>
+  {% endif %}
+</div>

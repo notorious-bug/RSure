@@ -1,0 +1,20 @@
+<span data-controller="DS--tooltip" data-DS--tooltip-placement-value="{{ self.placement }}" data-DS--tooltip-offset-value="{{ self.offset }}" data-DS--tooltip-cross-axis-value="{{ self.cross_axis }}" class="{{ self.wrapper_class() }}">
+  {% if let Some(trigger) = self.trigger %}
+    <span class="inline-flex min-w-0 items-center" aria-describedby="{{ self.id_attr() }}">
+      {{ trigger }}
+    </span>
+  {% else if !self.as_span %}
+    <button type="button" class="inline-flex items-center cursor-default focus-ring rounded" aria-describedby="{{ self.id_attr() }}" aria-label="{{ self.trigger_label() }}">
+      {{ self.trigger_html() }}
+    </button>
+  {% else %}
+    <span class="inline-flex items-center" aria-describedby="{{ self.id_attr() }}">
+      {{ self.trigger_html() }}
+    </span>
+  {% endif %}
+  <div role="tooltip" id="{{ self.id_attr() }}" data-DS--tooltip-target="tooltip" class="{{ self.panel_classes() }}">
+    <div class="{{ self.content_classes() }}">
+      {{ self.tooltip_content() }}
+    </div>
+  </div>
+</span>

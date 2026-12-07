@@ -1,0 +1,8 @@
+<div{{ self.wrapper_attrs() }}>
+  <div class="mb-4">{{ self.icon_html() }}</div>
+  <p class="text-primary font-medium mb-2">{{ self.title }}</p>
+  {% if let Some(description) = self.description_text() %}
+    <p class="{{ self.description_classes() }}">{{ description }}</p>
+  {% endif %}
+  {% if let Some(action) = self.action %}<div>{{ action }}</div>{% endif %}
+</div>

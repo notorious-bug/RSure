@@ -1,0 +1,32 @@
+<div class="{{ self.container_classes() }}"{% if let Some(role) = self.aria_role() %} role="{{ role }}"{% if self.has_title() %} aria-labelledby="{{ self.title_id }}"{% endif %}{% endif %}>
+{% if let Some(title) = self.title_text() %}
+  <div class="flex items-center gap-3">
+    {{ self.icon_html("shrink-0 -mt-0.5") }}
+    <p id="{{ self.title_id }}" class="text-sm font-semibold text-primary flex-1 leading-5">
+      <span class="sr-only">{{ self.variant_label() }}:</span>
+      {{ title }}
+    </p>
+  </div>
+  {% if self.has_content() || self.has_message() %}
+    <div class="text-sm text-primary mt-2 pl-7 space-y-1">
+      {% if let Some(content) = self.content_html() %}{{ content }}{% else %}{{ self.message_text() }}{% endif %}
+    </div>
+  {% endif %}
+{% else if let Some(content) = self.content_html() %}
+  <div class="flex items-start gap-3">
+    {{ self.icon_html("shrink-0") }}
+    <div class="flex-1 text-sm text-primary space-y-1">
+      <span class="sr-only">{{ self.variant_label() }}:</span>
+      {{ content }}
+    </div>
+  </div>
+{% else if self.has_message() %}
+  <div class="flex items-center gap-3">
+    {{ self.icon_html("shrink-0 -mt-0.5") }}
+    <p class="text-sm text-primary flex-1 leading-5">
+      <span class="sr-only">{{ self.variant_label() }}:</span>
+      {{ self.message_text() }}
+    </p>
+  </div>
+{% endif %}
+</div>
