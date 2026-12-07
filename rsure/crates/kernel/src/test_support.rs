@@ -89,6 +89,25 @@ pub async fn fixtures_at(db: &Db, now: chrono::NaiveDateTime) -> anyhow::Result<
     fixture_loader::load(db, now).await
 }
 
+/// App state around the test's database, for handler and job tests.
+pub fn app_state(db: &Db) -> crate::AppState {
+    crate::AppState {
+        db: db.clone(),
+        config: std::sync::Arc::new(crate::config::Config {
+            bind: "127.0.0.1:3000".parse().expect("a socket address"),
+            database_url: String::new(),
+            data_dir: ".".into(),
+            secret_key_base: "test-secret-key-base".to_string(),
+            dev_autologin: false,
+            encryption_primary_key: None,
+            encryption_deterministic_key: None,
+            encryption_key_derivation_salt: None,
+        }),
+        hooks: std::sync::Arc::new(crate::hooks::Hooks::default()),
+        events: crate::events::Events::default(),
+    }
+}
+
 /// An empty database, for tests of the start-up check itself.
 pub async fn empty_db() -> TestDb {
     create_database(None).await
