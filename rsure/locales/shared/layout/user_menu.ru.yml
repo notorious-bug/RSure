@@ -1,0 +1,10 @@
+ru:
+  users:
+    user_menu:
+      aria_label: Открыть меню аккаунта
+      changelog: Изменения
+      contact: Контакты
+      feedback: Обратная связь
+      log_out: Выйти
+      settings: Настройки
+      version: Версия

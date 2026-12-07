@@ -14,6 +14,9 @@ static GOLDEN: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
     let more: BTreeMap<String, String> =
         serde_json::from_str(include_str!("../golden/components2.json")).expect("golden json 2");
     all.extend(more);
+    let layouts: BTreeMap<String, String> =
+        serde_json::from_str(include_str!("../golden/layouts.json")).expect("golden json 3");
+    all.extend(layouts);
     all
 });
 
@@ -31,7 +34,11 @@ pub fn golden_text(case: &str) -> String {
 }
 
 pub fn dom(html: &Html) -> Dom {
-    Dom::parse_fragment(html.as_str())
+    if html.as_str().starts_with("<!DOCTYPE") {
+        Dom::parse_document(html.as_str())
+    } else {
+        Dom::parse_fragment(html.as_str())
+    }
 }
 
 /// Number of elements matching `selector`.
@@ -189,6 +196,69 @@ pub fn assert_golden(case: &str, actual: &Html) {
         "golden {case} failed in Ruby: {expected}"
     );
     let (expected, actual_n) = (normalize(expected), normalize(actual.as_str()));
+    assert_eq!(
+        actual_n,
+        expected,
+        "case {case}\nactual html: {}",
+        actual.as_str()
+    );
+}
+
+/// The inside of `<body>`.
+fn body_of(document: &str) -> &str {
+    let start = document.find("<body").expect("a <body>");
+    let start = start + document[start..].find('>').expect("end of <body>") + 1;
+    let end = document.rfind("</body>").expect("a </body>");
+    &document[start..end]
+}
+
+/// Drops what differs between two renderings of one page: the CSP nonce and asset digests.
+fn scrub_document(html: &str) -> String {
+    let mut out = String::new();
+    let mut rest = html;
+    while let Some(i) = rest.find(" nonce=\"") {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 8..];
+        rest = &after[after.find('"').map_or(0, |q| q + 1)..];
+    }
+    out.push_str(rest);
+    let mut result = String::new();
+    let mut rest = out.as_str();
+    while let Some(i) = rest.find("/assets/") {
+        let (head, tail) = rest.split_at(i + 8);
+        result.push_str(head);
+        let end = tail.find(['"', '\'', ')']).unwrap_or(tail.len());
+        let (url, after) = tail.split_at(end);
+        match (url.rfind('-'), url.rfind('.')) {
+            (Some(dash), Some(dot))
+                if dash < dot
+                    && dot - dash > 8
+                    && url[dash + 1..dot].chars().all(|c| c.is_ascii_hexdigit()) =>
+            {
+                result.push_str(&url[..dash]);
+                result.push_str(&url[dot..]);
+            }
+            _ => result.push_str(url),
+        }
+        rest = after;
+    }
+    result.push_str(rest);
+    result
+}
+
+/// Compares the `<body>` of a whole page with what Sure rendered. The head differs by design
+/// (asset digests, import map), so it is checked structurally in the layout tests instead.
+#[track_caller]
+pub fn assert_golden_body(case: &str, actual: &Html) {
+    let expected = GOLDEN
+        .get(case)
+        .unwrap_or_else(|| panic!("no golden case {case}"));
+    assert!(
+        !expected.starts_with("ERROR"),
+        "golden {case} failed in Ruby: {expected}"
+    );
+    let expected = normalize(&scrub_document(body_of(expected)));
+    let actual_n = normalize(&scrub_document(body_of(actual.as_str())));
     assert_eq!(
         actual_n,
         expected,

@@ -1,0 +1,10 @@
+zh-CN:
+  users:
+    user_menu:
+      aria_label: 打开账户菜单
+      version: 版本
+      settings: 设置
+      changelog: 更新日志
+      feedback: 反馈
+      contact: 联系我们
+      log_out: 退出登录
