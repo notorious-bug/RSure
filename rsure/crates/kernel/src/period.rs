@@ -562,15 +562,27 @@ pub fn current_custom_month_period(month_start_day: u32, today: NaiveDate) -> Pe
     }
 }
 
-/// "Today" in a family's time zone (an IANA name such as `Europe/Rome`). A blank or unknown zone
-/// falls back to UTC, which is Sure's default `Time.zone`.
+/// "Today" in a family's time zone: an IANA name (`Europe/Rome`) or a Rails friendly name (`Rome`). A blank or unknown zone
+/// falls back to UTC, the `Time.zone` of Sure's config (it never sets `config.time_zone`).
 pub fn today_in(timezone: &str) -> NaiveDate {
     today_in_at(timezone, Utc::now())
 }
 
 pub fn today_in_at(timezone: &str, now: DateTime<Utc>) -> NaiveDate {
-    match timezone.parse::<chrono_tz::Tz>() {
-        Ok(zone) => now.with_timezone(&zone).date_naive(),
-        Err(_) => now.date_naive(),
+    match resolve_zone(timezone) {
+        Some(zone) => now.with_timezone(&zone).date_naive(),
+        None => now.date_naive(),
     }
+}
+
+/// `ActiveSupport::TimeZone[name]`: an IANA name, or one of Rails' friendly names
+/// (`ActiveSupport::TimeZone::MAPPING`, in `data/time_zone_mapping.txt`).
+fn resolve_zone(name: &str) -> Option<chrono_tz::Tz> {
+    let name = name.trim();
+    let iana = include_str!("../data/time_zone_mapping.txt")
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .find_map(|(friendly, iana)| (friendly == name).then_some(iana))
+        .unwrap_or(name);
+    iana.parse().ok()
 }

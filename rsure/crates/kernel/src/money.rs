@@ -58,6 +58,21 @@ impl fmt::Display for CurrencyMismatchError {
 impl std::error::Error for CurrencyMismatchError {}
 
 /// An amount in a currency. Amounts keep full precision; `for_display` and `format` round.
+///
+/// Only the commutative `number + money` and `number * money` exist. `number - money` and
+/// `number / money` do not compile; write `money - number` (and a ratio of two `Money`s) instead.
+///
+/// ```compile_fail
+/// use kernel::money::Money;
+/// use rust_decimal::Decimal;
+/// let _ = Decimal::ONE - Money::new(Decimal::ONE, "USD");
+/// ```
+///
+/// ```compile_fail
+/// use kernel::money::Money;
+/// use rust_decimal::Decimal;
+/// let _ = Decimal::ONE / Money::new(Decimal::ONE, "USD");
+/// ```
 #[derive(Debug, Clone, Copy)]
 pub struct Money {
     amount: Decimal,
@@ -252,15 +267,6 @@ impl Sub<Decimal> for Money {
             amount: self.amount - other,
             ..self
         }
-    }
-}
-
-/// Mirrors Sure: `number - money` is `money - number` (Ruby's `coerce` swaps the operands), so
-/// the order of the operands does not matter. Prefer writing `money - number`.
-impl Sub<Money> for Decimal {
-    type Output = Money;
-    fn sub(self, other: Money) -> Money {
-        other - self
     }
 }
 
