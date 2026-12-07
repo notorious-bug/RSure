@@ -181,7 +181,7 @@ pub fn has_key(locale: &str, key: &str) -> bool {
 }
 
 /// The value at `key` for the first locale of the fallback chain that defines it.
-fn find(locale: &str, key: &str) -> Option<Value> {
+pub(crate) fn find(locale: &str, key: &str) -> Option<Value> {
     let store = STORE.read().expect("locale store poisoned");
     fallback_chain(locale)
         .iter()
