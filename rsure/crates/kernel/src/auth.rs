@@ -9,4 +9,5 @@ pub mod users;
 
 pub use current_user::{
     CurrentUser, Rejection, SESSION_COOKIE, cookie_key, require_login, session_cookie,
+    sign_in_cookie, sign_out,
 };

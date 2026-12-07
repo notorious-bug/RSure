@@ -35,6 +35,21 @@ pub fn session_cookie(session_id: Uuid) -> Cookie<'static> {
         .build()
 }
 
+/// Adds the session cookie to the response jar after a successful sign-in.
+pub fn sign_in_cookie(jar: SignedCookieJar, session: &Session) -> SignedCookieJar {
+    jar.add(session_cookie(session.id))
+}
+
+/// Ends the session and clears its cookie (`SessionsController#destroy`).
+pub async fn sign_out(
+    db: &crate::db::Db,
+    jar: SignedCookieJar,
+    session_id: Uuid,
+) -> sqlx::Result<SignedCookieJar> {
+    Session::destroy(db, session_id).await?;
+    Ok(jar.remove(Cookie::build(SESSION_COOKIE).path("/").build()))
+}
+
 /// The session behind a request, with the user and family it belongs to.
 #[derive(Debug, Clone)]
 pub struct CurrentUser {

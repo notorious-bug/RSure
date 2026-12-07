@@ -212,6 +212,20 @@ async fn dev_autologin_acts_as_the_first_user() {
     );
 }
 
+#[tokio::test]
+async fn sign_out_ends_the_session_and_clears_the_cookie() {
+    let db = fixture_db().await;
+    let session = open_session(&db, "family_admin").await;
+    let jar = SignedCookieJar::new(cookie_key(SECRET));
+
+    let jar = kernel::auth::sign_in_cookie(jar, &session);
+    assert!(jar.get("session_token").is_some());
+    let jar = kernel::auth::sign_out(&db, jar, session.id).await.unwrap();
+
+    assert!(jar.get("session_token").is_none());
+    assert!(Session::find(&db, session.id).await.unwrap().is_none());
+}
+
 #[test]
 fn the_session_cookie_is_http_only_lax_and_long_lived() {
     let cookie = session_cookie(Uuid::nil());
