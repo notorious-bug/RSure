@@ -125,3 +125,13 @@ fn localizes_dates_and_times_like_rails() {
         failures.join("\n")
     );
 }
+
+/// A bare `%b` is the locale's abbreviated month name (Ruby: `I18n.l(date, format: "%b", locale: ...)`).
+#[test]
+fn a_bare_percent_b_is_the_locales_abbreviated_month_name() {
+    i18n::ensure_loaded();
+    assert_eq!(i18n::l_date_in("de", date(2026, 12, 31), "%b"), "Dez");
+    assert_eq!(i18n::l_date_in("fr", date(2026, 12, 31), "%b"), "déc.");
+    assert_eq!(i18n::l_date_in("fr", date(2024, 2, 29), "%b"), "fév.");
+    assert_eq!(i18n::l_date_in("en", date(2026, 12, 31), "%b"), "Dec");
+}

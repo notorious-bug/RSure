@@ -57,6 +57,37 @@ impl fmt::Display for CurrencyMismatchError {
 
 impl std::error::Error for CurrencyMismatchError {}
 
+/// No usable rate converts between the currencies on the date.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConversionError {
+    pub from_currency: String,
+    pub to_currency: String,
+    pub date: chrono::NaiveDate,
+}
+
+impl fmt::Display for ConversionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Couldn't find exchange rate from {} to {} on {}",
+            self.from_currency, self.to_currency, self.date
+        )
+    }
+}
+
+impl std::error::Error for ConversionError {}
+
+/// Why [`Money::exchange_to`] failed.
+#[derive(Debug, thiserror::Error)]
+pub enum ExchangeError {
+    #[error(transparent)]
+    Conversion(#[from] ConversionError),
+    #[error(transparent)]
+    UnknownCurrency(#[from] UnknownCurrencyError),
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+}
+
 /// An amount in a currency. Amounts keep full precision; `for_display` and `format` round.
 ///
 /// Only the commutative `number + money` and `number * money` exist. `number - money` and
@@ -134,6 +165,54 @@ impl Money {
     /// How many mismatches were reported since the last reset.
     pub fn reported_mismatches() -> usize {
         REPORT_COUNT.load(AtomicOrdering::Relaxed)
+    }
+
+    /// Converts at `rate`. The same currency returns the amount unchanged, whatever the rate;
+    /// otherwise a missing rate, or one that is zero or negative, is a [`ConversionError`].
+    pub fn exchange_with(
+        &self,
+        other_currency: &str,
+        rate: Option<Decimal>,
+        date: chrono::NaiveDate,
+    ) -> Result<Money, ExchangeError> {
+        let other = Currency::find(other_currency)
+            .ok_or_else(|| UnknownCurrencyError(other_currency.to_string()))?;
+        if self.currency.iso_code == other.iso_code {
+            return Ok(*self);
+        }
+        match rate {
+            Some(rate) if rate > Decimal::ZERO => Ok(Money {
+                amount: self.amount * rate,
+                currency: other,
+            }),
+            _ => Err(ConversionError {
+                from_currency: self.currency.iso_code.clone(),
+                to_currency: other.iso_code.clone(),
+                date,
+            }
+            .into()),
+        }
+    }
+
+    /// Converts into `other_currency` on `date`: at `custom_rate` when given (an unusable one
+    /// fails), else at the stored rate (see [`crate::fx::find_rate`]).
+    pub async fn exchange_to(
+        &self,
+        db: &crate::db::Db,
+        other_currency: &str,
+        date: chrono::NaiveDate,
+        custom_rate: Option<Decimal>,
+    ) -> Result<Money, ExchangeError> {
+        let other = Currency::find(other_currency)
+            .ok_or_else(|| UnknownCurrencyError(other_currency.to_string()))?;
+        if self.currency.iso_code == other.iso_code {
+            return Ok(*self);
+        }
+        let rate = match custom_rate {
+            Some(rate) => Some(rate),
+            None => crate::fx::rate(db, &self.currency.iso_code, &other.iso_code, date).await?,
+        };
+        self.exchange_with(other_currency, rate, date)
     }
 
     pub fn abs(&self) -> Money {

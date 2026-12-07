@@ -646,14 +646,78 @@ time|hu|short|2027-01-05T14:07:09|jan.  5., 14:07
 time|hu|short|2026-12-31T00:30:00|dec. 31., 00:30
 time|hu|short|2026-09-14T23:59:59|szept. 14., 23:59
 time|hu|short|2026-09-14T12:00:00|szept. 14., 12:00
+date|de|%b|2027-01-05|Jan
+date|de|%b|2026-12-31|Dez
+date|de|%b|2024-02-29|Feb
+date|de|%b|2026-09-14|Sep
+date|fr|%b|2027-01-05|jan.
+date|fr|%b|2026-12-31|déc.
+date|fr|%b|2024-02-29|fév.
+date|fr|%b|2026-09-14|sept.
+date|es|%b|2027-01-05|ene
+date|es|%b|2026-12-31|dic
+date|es|%b|2024-02-29|feb
+date|es|%b|2026-09-14|sep
+date|ru|%b|2027-01-05|янв.
+date|ru|%b|2026-12-31|дек.
+date|ru|%b|2024-02-29|февр.
+date|ru|%b|2026-09-14|сент.
+date|ja|%b|2027-01-05|1月
+date|ja|%b|2026-12-31|12月
+date|ja|%b|2024-02-29|2月
+date|ja|%b|2026-09-14|9月
+date|pl|%b|2027-01-05|sty
+date|pl|%b|2026-12-31|gru
+date|pl|%b|2024-02-29|lut
+date|pl|%b|2026-09-14|wrz
 date|de|%A %a %B %b %d %e %-d %j %y %Y %m %-m|2027-01-05|Dienstag Di Januar Jan 05  5 5 005 27 2027 01 1
 date|de|%A %a %B %b %d %e %-d %j %y %Y %m %-m|2026-12-31|Donnerstag Do Dezember Dez 31 31 31 365 26 2026 12 12
 date|de|%A %a %B %b %d %e %-d %j %y %Y %m %-m|2024-02-29|Donnerstag Do Februar Feb 29 29 29 060 24 2024 02 2
 date|de|%A %a %B %b %d %e %-d %j %y %Y %m %-m|2026-09-14|Montag Mo September Sep 14 14 14 257 26 2026 09 9
+date|fr|%A %a %B %b %d %e %-d %j %y %Y %m %-m|2027-01-05|mardi mar janvier jan. 05  5 5 005 27 2027 01 1
+date|fr|%A %a %B %b %d %e %-d %j %y %Y %m %-m|2026-12-31|jeudi jeu décembre déc. 31 31 31 365 26 2026 12 12
+date|fr|%A %a %B %b %d %e %-d %j %y %Y %m %-m|2024-02-29|jeudi jeu février fév. 29 29 29 060 24 2024 02 2
+date|fr|%A %a %B %b %d %e %-d %j %y %Y %m %-m|2026-09-14|lundi lun septembre sept. 14 14 14 257 26 2026 09 9
+date|es|%A %a %B %b %d %e %-d %j %y %Y %m %-m|2027-01-05|martes mar enero ene 05  5 5 005 27 2027 01 1
+date|es|%A %a %B %b %d %e %-d %j %y %Y %m %-m|2026-12-31|jueves jue diciembre dic 31 31 31 365 26 2026 12 12
+date|es|%A %a %B %b %d %e %-d %j %y %Y %m %-m|2024-02-29|jueves jue febrero feb 29 29 29 060 24 2024 02 2
+date|es|%A %a %B %b %d %e %-d %j %y %Y %m %-m|2026-09-14|lunes lun septiembre sep 14 14 14 257 26 2026 09 9
+date|ru|%A %a %B %b %d %e %-d %j %y %Y %m %-m|2027-01-05|вторник Вт января янв. 05  5 5 005 27 2027 01 1
+date|ru|%A %a %B %b %d %e %-d %j %y %Y %m %-m|2026-12-31|четверг Чт декабря дек. 31 31 31 365 26 2026 12 12
+date|ru|%A %a %B %b %d %e %-d %j %y %Y %m %-m|2024-02-29|четверг Чт февраля февр. 29 29 29 060 24 2024 02 2
+date|ru|%A %a %B %b %d %e %-d %j %y %Y %m %-m|2026-09-14|понедельник Пн сентября сент. 14 14 14 257 26 2026 09 9
+date|ja|%A %a %B %b %d %e %-d %j %y %Y %m %-m|2027-01-05|火曜日 火 1月 1月 05  5 5 005 27 2027 01 1
+date|ja|%A %a %B %b %d %e %-d %j %y %Y %m %-m|2026-12-31|木曜日 木 12月 12月 31 31 31 365 26 2026 12 12
+date|ja|%A %a %B %b %d %e %-d %j %y %Y %m %-m|2024-02-29|木曜日 木 2月 2月 29 29 29 060 24 2024 02 2
+date|ja|%A %a %B %b %d %e %-d %j %y %Y %m %-m|2026-09-14|月曜日 月 9月 9月 14 14 14 257 26 2026 09 9
+date|pl|%A %a %B %b %d %e %-d %j %y %Y %m %-m|2027-01-05|wtorek wto stycznia sty 05  5 5 005 27 2027 01 1
+date|pl|%A %a %B %b %d %e %-d %j %y %Y %m %-m|2026-12-31|czwartek czw grudnia gru 31 31 31 365 26 2026 12 12
+date|pl|%A %a %B %b %d %e %-d %j %y %Y %m %-m|2024-02-29|czwartek czw lutego lut 29 29 29 060 24 2024 02 2
+date|pl|%A %a %B %b %d %e %-d %j %y %Y %m %-m|2026-09-14|poniedziałek pon września wrz 14 14 14 257 26 2026 09 9
 date|de|%^a %^B %e;%-e;%_d;%03d|2027-01-05|DI JANUAR  5;5; 5;005
 date|de|%^a %^B %e;%-e;%_d;%03d|2026-12-31|DO DEZEMBER 31;31;31;031
 date|de|%^a %^B %e;%-e;%_d;%03d|2024-02-29|DO FEBRUAR 29;29;29;029
 date|de|%^a %^B %e;%-e;%_d;%03d|2026-09-14|MO SEPTEMBER 14;14;14;014
+date|fr|%^a %^B %e;%-e;%_d;%03d|2027-01-05|MAR JANVIER  5;5; 5;005
+date|fr|%^a %^B %e;%-e;%_d;%03d|2026-12-31|JEU DÉCEMBRE 31;31;31;031
+date|fr|%^a %^B %e;%-e;%_d;%03d|2024-02-29|JEU FÉVRIER 29;29;29;029
+date|fr|%^a %^B %e;%-e;%_d;%03d|2026-09-14|LUN SEPTEMBRE 14;14;14;014
+date|es|%^a %^B %e;%-e;%_d;%03d|2027-01-05|MAR ENERO  5;5; 5;005
+date|es|%^a %^B %e;%-e;%_d;%03d|2026-12-31|JUE DICIEMBRE 31;31;31;031
+date|es|%^a %^B %e;%-e;%_d;%03d|2024-02-29|JUE FEBRERO 29;29;29;029
+date|es|%^a %^B %e;%-e;%_d;%03d|2026-09-14|LUN SEPTIEMBRE 14;14;14;014
+date|ru|%^a %^B %e;%-e;%_d;%03d|2027-01-05|ВТ ЯНВАРЯ  5;5; 5;005
+date|ru|%^a %^B %e;%-e;%_d;%03d|2026-12-31|ЧТ ДЕКАБРЯ 31;31;31;031
+date|ru|%^a %^B %e;%-e;%_d;%03d|2024-02-29|ЧТ ФЕВРАЛЯ 29;29;29;029
+date|ru|%^a %^B %e;%-e;%_d;%03d|2026-09-14|ПН СЕНТЯБРЯ 14;14;14;014
+date|ja|%^a %^B %e;%-e;%_d;%03d|2027-01-05|火 1月  5;5; 5;005
+date|ja|%^a %^B %e;%-e;%_d;%03d|2026-12-31|木 12月 31;31;31;031
+date|ja|%^a %^B %e;%-e;%_d;%03d|2024-02-29|木 2月 29;29;29;029
+date|ja|%^a %^B %e;%-e;%_d;%03d|2026-09-14|月 9月 14;14;14;014
+date|pl|%^a %^B %e;%-e;%_d;%03d|2027-01-05|WTO STYCZNIA  5;5; 5;005
+date|pl|%^a %^B %e;%-e;%_d;%03d|2026-12-31|CZW GRUDNIA 31;31;31;031
+date|pl|%^a %^B %e;%-e;%_d;%03d|2024-02-29|CZW LUTEGO 29;29;29;029
+date|pl|%^a %^B %e;%-e;%_d;%03d|2026-09-14|PON WRZEŚNIA 14;14;14;014
 time|es|%H:%M:%S %I %l %p %P %z %Z %-H %y|2027-01-05T14:07:09|14:07:09 02  2 PM pm +0000 UTC 14 27
 time|es|%H:%M:%S %I %l %p %P %z %Z %-H %y|2026-12-31T00:30:00|00:30:00 12 12 AM am +0000 UTC 0 26
 time|es|%H:%M:%S %I %l %p %P %z %Z %-H %y|2026-09-14T23:59:59|23:59:59 11 11 PM pm +0000 UTC 23 26
