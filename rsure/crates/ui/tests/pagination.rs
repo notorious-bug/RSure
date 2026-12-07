@@ -44,16 +44,38 @@ fn inspect(series: &[Slot]) -> String {
 
 #[test]
 fn collapses_the_middle_of_a_long_series_behind_an_ellipsis() {
-    let series = [Page(1), Gap, Page(3), Page(4), Current(5), Page(6), Page(7), Gap, Page(760)];
+    let series = [
+        Page(1),
+        Gap,
+        Page(3),
+        Page(4),
+        Current(5),
+        Page(6),
+        Page(7),
+        Gap,
+        Page(760),
+    ];
     assert_eq!("1 … 5 … 760", mobile_render(&series));
 }
 
 #[test]
 fn keeps_the_first_and_last_page_of_a_long_series() {
-    let plan = pagination_mobile_plan(&[Current(1), Page(2), Page(3), Page(4), Page(5), Gap, Page(760)]);
+    let plan = pagination_mobile_plan(&[
+        Current(1),
+        Page(2),
+        Page(3),
+        Page(4),
+        Page(5),
+        Gap,
+        Page(760),
+    ]);
 
     assert_eq!(MobileState::Visible, plan[0], "first page must stay");
-    assert_eq!(MobileState::Visible, *plan.last().unwrap(), "last page must stay");
+    assert_eq!(
+        MobileState::Visible,
+        *plan.last().unwrap(),
+        "last page must stay"
+    );
 }
 
 #[test]
@@ -63,7 +85,15 @@ fn leaves_a_short_series_untouched() {
 
 #[test]
 fn a_collapsed_run_away_from_any_gap_gets_its_own_ellipsis() {
-    let series = [Page(1), Page(2), Current(3), Page(4), Page(5), Gap, Page(760)];
+    let series = [
+        Page(1),
+        Page(2),
+        Current(3),
+        Page(4),
+        Page(5),
+        Gap,
+        Page(760),
+    ];
     assert_eq!("1 … 3 … 760", mobile_render(&series));
 }
 
@@ -75,7 +105,15 @@ fn a_gapless_series_still_marks_the_pages_it_drops() {
 
 #[test]
 fn does_not_double_up_on_an_ellipsis_pagy_already_emitted() {
-    let series = [Current(1), Page(2), Page(3), Page(4), Page(5), Gap, Page(760)];
+    let series = [
+        Current(1),
+        Page(2),
+        Page(3),
+        Page(4),
+        Page(5),
+        Gap,
+        Page(760),
+    ];
     assert_eq!("1 … 760", mobile_render(&series));
 }
 
@@ -101,11 +139,45 @@ fn never_hides_a_gap_or_the_current_page() {
 #[test]
 fn no_surviving_pair_of_pages_reads_as_adjacent_unless_it_is() {
     let all: Vec<Vec<Slot>> = vec![
-        vec![Page(1), Page(2), Current(3), Page(4), Page(5), Gap, Page(760)],
+        vec![
+            Page(1),
+            Page(2),
+            Current(3),
+            Page(4),
+            Page(5),
+            Gap,
+            Page(760),
+        ],
         vec![Current(1), Page(2), Page(3), Page(4), Page(5), Page(6)],
-        vec![Page(1), Gap, Page(3), Page(4), Current(5), Page(6), Page(7), Gap, Page(760)],
-        vec![Page(1), Page(2), Page(3), Page(4), Current(5), Page(6), Page(7)],
-        vec![Page(1), Gap, Page(756), Page(757), Page(758), Page(759), Current(760)],
+        vec![
+            Page(1),
+            Gap,
+            Page(3),
+            Page(4),
+            Current(5),
+            Page(6),
+            Page(7),
+            Gap,
+            Page(760),
+        ],
+        vec![
+            Page(1),
+            Page(2),
+            Page(3),
+            Page(4),
+            Current(5),
+            Page(6),
+            Page(7),
+        ],
+        vec![
+            Page(1),
+            Gap,
+            Page(756),
+            Page(757),
+            Page(758),
+            Page(759),
+            Current(760),
+        ],
         vec![Page(1), Current(2), Page(3), Page(4), Page(5), Page(6)],
     ];
     let mut checked = 0;
@@ -119,11 +191,18 @@ fn no_surviving_pair_of_pages_reads_as_adjacent_unless_it_is() {
             }
             checked += 1;
             let (a, b): (u32, u32) = (pair[0].parse().unwrap(), pair[1].parse().unwrap());
-            assert_eq!(a + 1, b, "{series:?} rendered {rendered}: {a} and {b} are not consecutive");
+            assert_eq!(
+                a + 1,
+                b,
+                "{series:?} rendered {rendered}: {a} and {b} are not consecutive"
+            );
         }
     }
 
-    assert!(checked > 0, "every pair was separated by an ellipsis, so this asserted nothing");
+    assert!(
+        checked > 0,
+        "every pair was separated by an ellipsis, so this asserted nothing"
+    );
 }
 
 #[test]
@@ -144,7 +223,11 @@ fn the_series_matches_what_pagy_builds() {
                 Gap => Value::from("gap"),
             })
             .collect();
-        assert_eq!(expected.as_array().unwrap(), &actual, "series for page {page} of {last}");
+        assert_eq!(
+            expected.as_array().unwrap(),
+            &actual,
+            "series for page {page} of {last}"
+        );
     }
 }
 

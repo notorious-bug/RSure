@@ -17,6 +17,19 @@ static GOLDEN: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
     all
 });
 
+/// The text Sure's Ruby rendered for `case`, entities decoded.
+pub fn golden_text(case: &str) -> String {
+    let html = GOLDEN
+        .get(case)
+        .unwrap_or_else(|| panic!("no golden case {case}"));
+    Dom::parse_fragment(html)
+        .root_element()
+        .text()
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
 pub fn dom(html: &Html) -> Dom {
     Dom::parse_fragment(html.as_str())
 }
