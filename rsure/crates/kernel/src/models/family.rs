@@ -96,6 +96,18 @@ impl Family {
         .await
     }
 
+    /// Date of the family's oldest entry of any kind, or `today` when it has none.
+    pub async fn oldest_entry_date(db: &Db, id: Uuid, today: NaiveDate) -> sqlx::Result<NaiveDate> {
+        let oldest: Option<NaiveDate> = sqlx::query_scalar(
+            "SELECT min(e.date) FROM entries e JOIN accounts a ON a.id = e.account_id \
+             WHERE a.family_id = $1",
+        )
+        .bind(id)
+        .fetch_one(db)
+        .await?;
+        Ok(oldest.unwrap_or(today))
+    }
+
     /// Date of the family's oldest transaction or trade; valuations don't count.
     pub async fn earliest_activity_date(db: &Db, id: Uuid) -> sqlx::Result<Option<NaiveDate>> {
         sqlx::query_scalar(

@@ -230,6 +230,27 @@ async fn earliest_activity_date_ignores_valuations_using_earliest_transaction_or
 }
 
 #[tokio::test]
+async fn oldest_entry_date_counts_every_entry_type_and_falls_back_to_today() {
+    let db = fixture_db().await;
+    let id = identify("empty");
+    let today = NaiveDate::from_ymd_opt(2026, 12, 7).unwrap();
+    let account = account_for_empty_family(&db).await;
+
+    assert_eq!(
+        Family::oldest_entry_date(&db, id, today).await.unwrap(),
+        today
+    );
+
+    entry(&db, account, (2025, 3, 10), "Transaction").await;
+    entry(&db, account, (2000, 1, 15), "Valuation").await;
+
+    assert_eq!(
+        Family::oldest_entry_date(&db, id, today).await.unwrap(),
+        NaiveDate::from_ymd_opt(2000, 1, 15).unwrap()
+    );
+}
+
+#[tokio::test]
 async fn earliest_activity_date_returns_nil_when_family_has_no_transaction_or_trade_entries() {
     let db = fixture_db().await;
     let account = account_for_empty_family(&db).await;
