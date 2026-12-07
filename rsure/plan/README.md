@@ -45,6 +45,7 @@ Change a decision here first, then tell every running agent.
 | Live updates | Turbo Streams over Server-Sent Events | Replaces ActionCable and Redis |
 | Translations | Sure's YAML locale files, loaded at startup | Reuses every existing translation |
 | Login | One user: password plus database sessions. Passwords stay bcrypt, like Sure's. | The same password works in RSure and Sure. No email, SSO or 2FA in v1. |
+| Encrypted columns | `users.email`, `unconfirmed_email`, `first_name`, `last_name` and `sessions.user_agent` use Rails' ActiveRecord encryption format, with Sure's keys: the `ACTIVE_RECORD_ENCRYPTION_*` values, or keys derived from Sure's `SECRET_KEY_BASE` as Sure derives them. Email stays deterministic, so login can look it up. | Self-hosted Sure encrypts these columns by default, so this keeps a copy of a Sure database readable in RSure and in Sure. |
 | Runtime services | The binary and PostgreSQL | No Redis, Sidekiq or Node |
 
 **Why PostgreSQL rather than SQLite:** the SQL behind the riskiest workstreams (balances, cost basis, bill matching) ports almost verbatim, money stays exact without a custom encoding, and moving your data is a dump and restore. The cost is a second service: Postgres idles at about 50–100 MB, so RSure plus Postgres should idle at about 80–160 MB, against roughly 1 GB for Sure's web and worker processes.

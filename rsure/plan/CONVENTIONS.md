@@ -137,6 +137,8 @@ Stubs are fine at first, but every signature below must exist before Wave 1 star
 - Columns keep Sure's types: `decimal(19,4)` money amounts, `decimal(34,18)` quantities, `decimal(19,10)` prices, unbounded `numeric` exchange rates. Read and write them as `rust_decimal::Decimal`; never `f64`.
 - Sums and FX conversions can stay in SQL where Sure does them there; `NUMERIC` arithmetic is exact.
 - **Rounding:** Ruby's `BigDecimal#round` and Postgres `ROUND(numeric)` round halves away from zero, but `rust_decimal`'s `round_dp` rounds halves to even. Round with `kernel::money::round`, which uses `RoundingStrategy::MidpointAwayFromZero`.
+- `kernel::money::Money` has no `number - Money` (or other `number op Money` whose Ruby form goes through Sure's operand-swapping `coerce`): Sure computes `100 - Money(30)` as −70. Write the operation the right way round.
+- `Money::new` panics on an unknown currency, like Sure's `UnknownCurrencyError`. Use it for currencies read from the database; use `Money::try_new` for anything a user typed. The app turns a handler panic into a 500 page.
 - `rust_decimal` holds at most 28 significant digits, while a `decimal(34,18)` value can hold up to 34. Real quantities fit; WS-02 checks your data, and a decode error is the sign of a value that doesn't.
 - WS-00 lists the Rust type of every in-scope column in `schema/README.md`.
 
