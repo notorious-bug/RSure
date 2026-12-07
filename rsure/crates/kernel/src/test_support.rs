@@ -4,6 +4,10 @@
 //! and RSure's migrations. The template is built once and reused by every test process
 //! until the schema or a migration changes.
 
+mod fixture_loader;
+
+pub use fixture_loader::{fixtures_dir, identify};
+
 use std::ops::Deref;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -13,6 +17,9 @@ use sqlx::{Connection, PgConnection};
 use tokio::sync::OnceCell;
 
 use crate::db::{self, Db};
+
+/// The password of every fixture user that has one (`user_password_test` in `test/test_helper.rb`).
+pub const USER_PASSWORD: &str = "maybetestpassword817983172";
 
 const TEMPLATE_LOCK: i64 = 7_240_001;
 const STALE_TEST_DATABASE_SECS: u64 = 3600;
@@ -70,6 +77,16 @@ impl Drop for TestDb {
 pub async fn test_db() -> TestDb {
     let template = TEMPLATE.get_or_init(build_template).await;
     create_database(Some(template)).await
+}
+
+/// Loads Sure's fixtures (`tests/fixtures/sure`) into the database.
+pub async fn fixtures(db: &Db) -> anyhow::Result<()> {
+    fixtures_at(db, chrono::Utc::now().naive_utc()).await
+}
+
+/// Like [`fixtures`], with the clock the ERB date expressions and default timestamps use.
+pub async fn fixtures_at(db: &Db, now: chrono::NaiveDateTime) -> anyhow::Result<()> {
+    fixture_loader::load(db, now).await
 }
 
 /// An empty database, for tests of the start-up check itself.
