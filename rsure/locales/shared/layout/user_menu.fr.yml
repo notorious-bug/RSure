@@ -1,0 +1,10 @@
+fr:
+  users:
+    user_menu:
+      aria_label: Ouvrir le menu du compte
+      changelog: Journal des modifications
+      contact: Contacter
+      feedback: Commentaires
+      log_out: Se déconnecter
+      settings: Paramètres
+      version: Version

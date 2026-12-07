@@ -1,0 +1,10 @@
+pl:
+  users:
+    user_menu:
+      aria_label: Otwórz menu konta
+      changelog: Lista zmian
+      contact: Kontakt
+      feedback: Opinia
+      log_out: Wyloguj się
+      settings: Ustawienia
+      version: Wersja

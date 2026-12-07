@@ -1,0 +1,10 @@
+zh-TW:
+  users:
+    user_menu:
+      aria_label: 開啟帳號選單
+      version: 版本
+      settings: 設定
+      changelog: 更新日誌
+      feedback: 意見回饋
+      contact: 聯絡我們
+      log_out: 登出

@@ -1,0 +1,10 @@
+pt-BR:
+  users:
+    user_menu:
+      aria_label: Abrir menu da conta
+      version: Versão
+      settings: Configurações
+      changelog: Novidades da versão
+      feedback: Feedback
+      contact: Contato
+      log_out: Sair

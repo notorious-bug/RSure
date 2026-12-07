@@ -1,0 +1,10 @@
+uk:
+  users:
+    user_menu:
+      aria_label: Відкрити меню облікового запису
+      version: Версія
+      settings: Налаштування
+      changelog: Журнал змін
+      feedback: Зворотний зв'язок
+      contact: Контакти
+      log_out: Вийти

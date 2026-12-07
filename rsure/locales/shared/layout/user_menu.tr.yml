@@ -1,0 +1,10 @@
+tr:
+  users:
+    user_menu:
+      aria_label: Hesap menüsünü aç
+      changelog: Yenilikler
+      contact: İletişim
+      feedback: Geri bildirim
+      log_out: Çıkış yap
+      settings: Ayarlar
+      version: Sürüm
