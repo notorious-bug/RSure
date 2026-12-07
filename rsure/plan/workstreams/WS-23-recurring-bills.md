@@ -74,7 +74,7 @@ POST /transfers/:id/mark_as_recurring
 
 ## Done when
 
-- [ ] Parity check `ws23`: on your imported data, the generated occurrences for the next 90 days, plus every existing allocation re-derived from history, match Sure's.
+- [ ] Parity check `ws23`: on the copy of your data, the generated occurrences for the next 90 days, plus every existing allocation re-derived from history, match Sure's.
 - [ ] Detection proposes the same candidate series as Sure's `identify` on your data.
 - [ ] Every bills view matches Sure; the ICS feed imports into a calendar app.
 - [ ] The listed tests are ported and pass. Skip the AI-only ones and list them in the PR.

@@ -1,6 +1,6 @@
 # RSure: Rust rewrite plan
 
-A single-binary, single-user rewrite of the parts of [Sure](https://github.com/we-promise/sure) you use, for a home server.
+A single-user rewrite of the parts of [Sure](https://github.com/we-promise/sure) you use, for a home server: one Rust binary on top of the PostgreSQL database Sure already uses.
 Same UI and design as Sure. **No AI anywhere.** Bank and market-data integrations come later.
 
 Source of truth for behaviour: the Ruby app at the root of this repository, which is Sure `main` at commit `6cc5d94` (2026-12-07). Every workstream file lists the exact Sure files and tests it ports. Those paths are relative to the repository root.
@@ -22,7 +22,7 @@ Source of truth for behaviour: the Ruby app at the root of this repository, whic
 | Planning | Budgets, recurring transactions and bills (including the bill calendar and paycheck view) |
 | Insight | Dashboard, reports page |
 | Data entry | Manual only, one user, one household |
-| Migration | Import your existing Sure database so you can switch over and verify the numbers |
+| Migration | Start from a copy of your Sure database (dump and restore) so you can switch over and verify the numbers; go back to Sure at any time |
 
 Everything else (CSV import, rules, splits, attachments, goals, crypto, household members, mobile API, 2FA, SSO, AI, integrations) is in [BACKLOG.md](BACKLOG.md).
 
@@ -37,14 +37,17 @@ Change a decision here first, then tell every running agent.
 | Templates | askama, one template folder per feature crate | Compile-time checked, so agents catch template errors at build time |
 | Front end | Sure's Tailwind CSS, Stimulus controllers, Turbo and D3 code copied unchanged, served through an import map | The UI stays identical and the JS needs no porting |
 | CSS build | Tailwind standalone CLI at build time | No Node at runtime |
-| Database | SQLite in WAL mode via sqlx, compile-time checked queries (`.sqlx` offline data committed) | One file, no extra service |
-| Money | Money amounts as `INTEGER` × 10⁴; quantities, prices, rates and percentages as `TEXT` decimals parsed into `rust_decimal` | SQLite has no exact decimal type. See CONVENTIONS.md. |
-| IDs | UUIDs as `TEXT`, keeping Sure's ids on import | Rows stay comparable with Sure during parity checks |
-| Background work | A `jobs` table, tokio workers and a cron list in code | Replaces Sidekiq and Redis |
+| Database | PostgreSQL 18, as in Sure's `compose.example.yml`, via sqlx with compile-time checked queries (`.sqlx` offline data committed) | Sure's SQL, exact decimals and advisory locks carry over unchanged |
+| Schema | Sure's schema at `6cc5d94`, all 167 tables, unchanged. RSure only adds `rsure_*` tables and indexes; it never alters or drops Sure's. | A copy of your Sure database works as is, parity checks compare like with like, and you can point Sure back at the database |
+| Money | Sure's `NUMERIC` columns read as `rust_decimal::Decimal`, never `f64` | Exact, with Sure's rounding. See CONVENTIONS.md. |
+| IDs | Sure's `uuid` columns as `uuid::Uuid` | Rows keep Sure's ids, so they stay comparable during parity checks |
+| Background work | An `rsure_jobs` table claimed with `FOR UPDATE SKIP LOCKED`, tokio workers and a cron list in code | Replaces Sidekiq and Redis |
 | Live updates | Turbo Streams over Server-Sent Events | Replaces ActionCable and Redis |
 | Translations | Sure's YAML locale files, loaded at startup | Reuses every existing translation |
-| Login | One user: password plus database sessions. Sure's bcrypt hashes are accepted on import; new hashes use argon2. | No email, SSO or 2FA in v1 |
-| Runtime services | None besides the binary | No Redis, Postgres or Node |
+| Login | One user: password plus database sessions. Passwords stay bcrypt, like Sure's. | The same password works in RSure and Sure. No email, SSO or 2FA in v1. |
+| Runtime services | The binary and PostgreSQL | No Redis, Sidekiq or Node |
+
+**Why PostgreSQL rather than SQLite:** the SQL behind the riskiest workstreams (balances, cost basis, bill matching) ports almost verbatim, money stays exact without a custom encoding, and moving your data is a dump and restore. The cost is a second service: Postgres idles at about 50–100 MB, so RSure plus Postgres should idle at about 80–160 MB, against roughly 1 GB for Sure's web and worker processes.
 
 ## Waves and dependencies
 
@@ -52,7 +55,7 @@ Change a decision here first, then tell every running agent.
 Wave 0   WS-00 Kernel & schema ──────────┬───────────────┐
          WS-01 Design system & layout ───┤               │
                                          ▼               ▼
-Wave 1   WS-02 Sure import & parity   WS-10 Accounts   WS-11 Transactions & valuations
+Wave 1   WS-02 Sure copy & parity   WS-10 Accounts   WS-11 Transactions & valuations
          WS-12 Balance engine         WS-13 Categories, tags, merchants
          WS-14 Transfers              WS-15 Analytics queries     WS-16 Settings & onboarding
                                          │
@@ -67,7 +70,7 @@ Wave 3   WS-30 Market data (FX + prices)   WS-90 Release & cut-over
 - **Wave 1** has 8 agents in parallel. They need only Wave 0.
 - **Wave 2** has 6 workstreams (7 agents, because WS-23 splits in two). Each starts as soon as its hard dependencies are merged.
 - **Hard dependency** means the workstream calls that workstream's code.
-- **Data dependencies** don't block anything. Every agent loads Sure's own test fixtures into SQLite, so the dashboard can render balances before the balance engine that computes them exists.
+- **Data dependencies** don't block anything. Every agent loads Sure's own test fixtures into a test database, so the dashboard can render balances before the balance engine that computes them exists.
 
 ## Workstreams
 
@@ -75,7 +78,7 @@ Wave 3   WS-30 Market data (FX + prices)   WS-90 Release & cut-over
 |---|---|---|---|---|---|
 | [WS-00](workstreams/WS-00-kernel.md) | Kernel, schema, auth, jobs, events | 0 | — | ~10.8k lines | ~7.1k lines |
 | [WS-01](workstreams/WS-01-design-system.md) | Design system, layout, assets, i18n plumbing | 0 | — | ~6.5k lines (+2.1 MB JS/CSS copied) | ~18.1k lines |
-| [WS-02](workstreams/WS-02-sure-import-parity.md) | Import from Sure + parity checker | 1 | 00 | new code | — |
+| [WS-02](workstreams/WS-02-sure-import-parity.md) | Copy from Sure + parity checker | 1 | 00 | new code | — |
 | [WS-10](workstreams/WS-10-accounts.md) | Accounts and simple account types | 1 | 00, 01 | ~7.9k | ~10.6k |
 | [WS-11](workstreams/WS-11-transactions.md) | Transactions, valuations, activity feed | 1 | 00, 01 | ~8.7k | ~9.7k |
 | [WS-12](workstreams/WS-12-balance-engine.md) | Balance engine and account sync | 1 | 00 | ~2.7k | ~7.0k |
@@ -106,12 +109,12 @@ WS-30 adds about 3k lines.
 
 ## Estimate
 
-- **With 6–8 agents in parallel:** about 3–4 months calendar time. The pace is set by how fast you review and check parity, not by how fast agents type.
-  - Wave 0: 2–3 weeks
-  - Wave 1: 3–5 weeks
-  - Wave 2: 3–5 weeks
-  - Wave 3: 2–3 weeks
-- **One agent at a time:** about 6–9 months.
+- **With 6–8 agents in parallel:** about 2.5–3.5 months calendar time. The pace is set by how fast you review and check parity, not by how fast agents type.
+  - Wave 0: 1.5–2.5 weeks (the schema is Sure's, so there is nothing to translate)
+  - Wave 1: 3–4 weeks
+  - Wave 2: 3–4.5 weeks
+  - Wave 3: 1.5–2.5 weeks
+- **One agent at a time:** about 5–8 months.
 - **The biggest correctness risks:**
   - WS-12 (balances)
   - WS-24 (cost basis)

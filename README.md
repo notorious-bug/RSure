@@ -11,7 +11,7 @@ A lightweight, self-hosted personal finance app for a home server: a Rust rewrit
 
 RSure rewrites the parts of Sure that one household needs as a single Rust binary:
 
-- One process and one SQLite file: no Redis, no Postgres.
+- One Rust process on top of PostgreSQL, using Sure's own database schema: no Redis, no Sidekiq. A copy of your Sure database works as is, and Sure can run on RSure's database if you want to go back.
 - The same UI and design as Sure.
 - No AI features.
 - Manual data entry first; bank and market-data integrations later.

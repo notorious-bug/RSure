@@ -4,7 +4,7 @@
 |---|---|
 | Wave | 0 (start immediately, in parallel with WS-01) |
 | Hard deps | none |
-| Owns | `Cargo.toml`, `crates/app/`, `crates/kernel/`, `migrations/`, `tests/fixtures/sure/`, CI config, and the empty stubs of every other crate |
+| Owns | `Cargo.toml`, `crates/app/`, `crates/kernel/`, `schema/`, `migrations/` (the folder and the migration runner; each workstream adds its own files), `tests/fixtures/sure/`, CI config, and the empty stubs of every other crate |
 
 ## Goal
 
@@ -14,35 +14,36 @@ Everything the other workstreams build on, so that from Wave 1 on nobody edits `
 
 1. **Workspace and stubs.**
    - Create every crate listed in CONVENTIONS.md with `routes()`, `register_jobs()` and `register_hooks()` returning empty values, already mounted in `app`.
-   - Add config: bind address, data directory and secret key, from a TOML file plus environment variables.
+   - Add config: bind address, `DATABASE_URL`, data directory (backups) and secret key, from a TOML file plus environment variables.
    - Add `tracing` logging, graceful shutdown and a `GET /up` health check.
-2. **Baseline schema** (`migrations/0000_baseline.sql`).
-   - Port these 43 tables from Sure's `db/schema.rb` with their indexes, foreign keys, defaults and generated columns:
+2. **Baseline schema** (`schema/sure_6cc5d94.sql`).
+   - Take Sure's schema as it is at commit `6cc5d94` (schema version `2026_12_05_005000`): load `db/schema.rb` with the reference app into a throwaway PostgreSQL 18 database (`bin/rails db:schema:load`), then `pg_dump --schema-only --no-owner --no-privileges`. Append the `schema_migrations` and `ar_internal_metadata` rows, so Sure's own `bin/rails db:migrate` sees an up-to-date database.
+   - Keep all 167 tables, including the AI, provider and import tables RSure never touches. A copy of a Sure database then restores as is, and integrations can be added later without migrations.
+   - **Start-up check** (`kernel::db::prepare`):
+     - empty database: load the baseline, then run RSure's migrations
+     - Sure's tables present: require the `schema_migrations` version `2026_12_05_005000`, then run RSure's migrations; on any other version, refuse to start and say which version was found
+   - RSure's own migrations (`migrations/`, run with `sqlx::migrate!`) follow the database rules in CONVENTIONS.md. WS-00 adds the first one: `rsure_jobs`.
+   - The 43 tables in scope for v1 are:
      `families users sessions settings syncs accounts depositories credit_cards investments properties vehicles loans other_assets other_liabilities addresses balances entries transactions valuations trades transfers rejected_transfers categories tags taggings merchants family_merchant_associations budgets budget_categories recurring_transactions recurrence_rules recurring_occurrences recurring_allocations recurring_match_rejections recurring_price_changes securities security_prices security_splits holdings holding_lots holding_lot_disposals exchange_rates exchange_rate_pairs`.
-   - Keep columns that only AI or providers use (`plaid_account_id`, `external_id`, `ai_*`, …) as nullable, so WS-02 can import rows unchanged and integrations can be added later without migrations.
-   - Write `migrations/README.md` with the type of every column (see the money rules in CONVENTIONS.md). Sure's non-standard precisions:
-     - `holdings.qty`, `trades.qty`, `holding_lots.qty`: decimal(34,18) → TEXT
-     - `trades.price`: decimal(19,10) → TEXT
-     - `holding_lots.unit_cost`: decimal(25,10) → TEXT
-     - `exchange_rates.rate`: unbounded → TEXT
-     - `loans.interest_rate`, `credit_cards.apr` and other rates or percentages → TEXT
+   - Write `schema/README.md`: for each in-scope table, the Rust type of every column whose mapping isn't obvious (each `numeric` precision, `jsonb`, string enums, arrays).
 3. **Models** (`kernel::models`).
-   - One row struct per table, with `sqlx::FromRow`.
+   - One row struct per in-scope table, with `sqlx::FromRow`; `uuid::Uuid`, `rust_decimal::Decimal`, `chrono` and `serde_json::Value` for Sure's column types.
    - Typed enums for Sure's string enums: `accounts.status`, `transactions.kind`, `valuations.kind`, `syncs.status`, `transfers.status`, `recurring_*` statuses.
    - Delegated types as Rust enums: `Accountable` (Depository, CreditCard, Investment, Property, Vehicle, Loan, OtherAsset, OtherLiability) and `Entryable` (Transaction, Valuation, Trade).
    - Basic finders scoped by `family_id`.
 4. **Money and time.**
    - `Money`, `Currency` (from `config/currencies.yml`), formatting identical to Sure's `lib/money/formatting.rb`.
+   - `kernel::money::round`, rounding halves away from zero like Ruby's `BigDecimal` and Postgres `ROUND` (see CONVENTIONS.md).
    - `Period` with Sure's presets and parsing, plus `Series`/`Trend` value types.
    - "Today" in `families.timezone`; month boundaries from `families.month_start_day`.
 5. **Auth (logic only; the pages are WS-16).**
-   - Users, sessions table and signed session cookie (HttpOnly, SameSite=Lax), CSRF tokens and flash messages.
-   - Passwords: verify bcrypt (hashes imported from Sure) and argon2; rehash to argon2 on successful login.
+   - Users, Sure's `sessions` table and a signed session cookie (HttpOnly, SameSite=Lax), CSRF tokens and flash messages.
+   - Passwords: bcrypt, verified and written exactly as Sure's `has_secure_password` does (same cost), so the same password works in both apps.
    - CLI `rsure user create` and `rsure user reset-password`.
    - `SURE_DEV_AUTOLOGIN=1` logs in the first user automatically, so Wave 1 agents can look at pages before WS-16 ships the login page.
 6. **Jobs** (`kernel::jobs`).
-   - A `jobs` table with: name, args JSON, unique key, run_at, attempts, last_error, state.
-   - N tokio workers, exponential backoff and a cron list registered by crates.
+   - An `rsure_jobs` table with: name, args JSON, unique key, run_at, attempts, last_error, state. A partial unique index on the key enforces uniqueness for pending jobs.
+   - N tokio workers claiming jobs with `FOR UPDATE SKIP LOCKED`, exponential backoff and a cron list registered by crates.
    - Jobs that come due while the server is down run once on start-up (Sure's `SIDEKIQ_CRON_GRACE_PERIOD_SECONDS`).
 7. **Sync request and hooks.**
    - `kernel::sync::request(account_id, window_start)` creates a `syncs` row and enqueues `sync_account` with unique key = account id. Window starts merge to the earliest date.
@@ -50,7 +51,7 @@ Everything the other workstreams build on, so that from Wave 1 on nobody edits `
      - `AccountTabs` (keyed by accountable type)
      - `LayoutSlots` (sidebar accounts, sync toast)
      - `HoldingsMaterializer` (filled by WS-24)
-   - A per-family async mutex replaces Sure's `pg_advisory_lock`.
+   - `kernel::db::advisory_xact_lock(tx, namespace, key)` wraps `pg_advisory_xact_lock` (and the `try` variant), so feature crates port Sure's locks with the same keys.
 8. **Live updates.**
    - `kernel::events::publish(stream, html)` on a `tokio::sync::broadcast` channel.
    - `GET /streams/:signed_stream` serves it as SSE.
@@ -66,7 +67,7 @@ Everything the other workstreams build on, so that from Wave 1 on nobody edits `
       - UUID per label via `ActiveRecord::FixtureSet.identify(label, :uuid)`. Confirm the algorithm in the Rails source for the version in Sure's `Gemfile.lock`.
       - label references and polymorphic `*_type` columns
       - the date expressions used in the fixtures
-12. **CI:** fmt, clippy, test, `sqlx prepare --check`.
+12. **CI:** fmt, clippy, test against a PostgreSQL 18 service container, `sqlx prepare --check`.
 
 ## Out of scope
 
@@ -79,19 +80,22 @@ None of its own except `GET /up` and `GET /streams/:signed_stream`. WS-16 owns t
 
 ## Watch out for
 
-- `accounts.classification` and `balances.start_balance`/`end_*` are generated columns in Sure. Recreate them as SQLite `GENERATED ALWAYS ... STORED` with the same expressions.
+- `accounts.classification` and `balances.start_balance`/`end_*` are generated columns. They come with the schema; leave them out of every `INSERT` and `UPDATE`.
+- `pg_dump` output depends on the server version. Dump with PostgreSQL 18 and commit the file, so every agent loads the same schema.
 - Sure's `entries.amount` sign convention: outflows are **positive**, inflows negative. Keep it.
 - `users.preferences`, `families.*` JSON settings and the `settings` table (rails-settings-cached) hold UI and app settings that other workstreams read. Expose typed getters.
 
 ## Done when
 
-- [ ] `cargo run` with an empty data dir creates the DB, runs migrations and serves `/up`.
+- [ ] `cargo run` against an empty database loads the baseline, runs RSure's migrations and serves `/up`.
+- [ ] `cargo run` against a restored copy of a Sure database at `6cc5d94` runs only RSure's migrations, and refuses a copy at another schema version.
+- [ ] The reference app, pointed at a database RSure created, starts with no pending migrations.
 - [ ] Every crate stub compiles and is mounted.
 - [ ] The listed tests are ported and pass. That includes money, period, family settings, session/user model tests and the i18n pluralisation tests.
 - [ ] `kernel::test_support::fixtures()` loads every in-scope fixture, and a test asserts the UUID of a known label (for example `accounts(:depository)`).
 - [ ] A job enqueued twice with the same unique key runs once; a failing job retries with backoff; a cron entry fires.
 - [ ] A test client receives an SSE event published through `kernel::events`.
-- [ ] `migrations/README.md` documents every column's type.
+- [ ] `schema/README.md` documents the Rust type of every in-scope column that needs one.
 
 ## Sure source map
 

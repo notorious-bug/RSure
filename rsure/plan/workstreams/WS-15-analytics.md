@@ -44,15 +44,15 @@ None. `GET /dashboard/cash_flow` is WS-20.
 
 ## Watch out for
 
-- These are SQL-heavy in Sure: aggregates with FX joins and category roll-ups. Translate carefully with the Postgres → SQLite cheat sheet.
-- **Money arithmetic:** amounts are integers ×10⁴, so `SUM` is exact. FX multiplication follows the rounding rule in CONVENTIONS.md.
+- These are SQL-heavy in Sure: aggregates with FX joins and category roll-ups. Port the SQL as it is (see "SQL from Sure" in CONVENTIONS.md) rather than rewriting it.
+- **Money arithmetic:** amounts are `NUMERIC`, so `SUM` and FX multiplication in SQL are exact. Round where Sure rounds, with the rule in CONVENTIONS.md.
 - **Parent categories** include their subcategories' totals ("category netting"). Port those tests first.
 
 ## Done when
 
 - [ ] Every listed test passes, including the legacy-comparison helpers.
 - [ ] Parity check `ws15`: for each of the last 24 months, income, expense and per-category totals in the family currency match Sure within 0.01.
-- [ ] No query takes more than 50 ms on your imported data, measured in a test with `tracing` timings.
+- [ ] No query takes more than 50 ms on the copy of your data, measured in a test with `tracing` timings.
 
 ## Sure source map
 

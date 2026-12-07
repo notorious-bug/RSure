@@ -45,7 +45,7 @@ GET   /reports/picker
 
 ## Done when
 
-- [ ] For monthly, quarterly, year-to-date, last 6 months and all time, every section matches Sure on your imported data.
+- [ ] For monthly, quarterly, year-to-date, last 6 months and all time, every section matches Sure on the copy of your data.
 - [ ] The CSV export has the same columns and values as Sure's.
 - [ ] The listed tests are ported and pass.
 

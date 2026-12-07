@@ -48,7 +48,7 @@ PATCH /dashboard/sections/:section_key/hidden
 
 ## Done when
 
-- [ ] On your imported data, every section shows the same numbers and charts as Sure for the same period, side by side at desktop and mobile widths.
+- [ ] On the copy of your data, every section shows the same numbers and charts as Sure for the same period, side by side at desktop and mobile widths.
 - [ ] Reordering, hiding and resizing sections persists across reloads.
 - [ ] The listed tests are ported and pass.
 

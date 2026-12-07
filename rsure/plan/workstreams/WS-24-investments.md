@@ -30,7 +30,7 @@ Brokerage accounts entered by hand: record buys and sells, see holdings with qua
 - **Securities:**
   - search over the local `securities` table (`securities#index` combobox)
   - creating an offline or custom security
-  - prices from `security_prices` (imported from Sure or entered by hand: `Security::ManualPriceImport`, `Security::Price::Search`)
+  - prices from `security_prices` (copied from Sure or entered by hand: `Security::ManualPriceImport`, `Security::Price::Search`)
 - **Portfolio page:** `portfolios#show` with accounts, holdings and positions, plus `update_preferences`. Uses WS-15's investment statement and XIRR.
 
 ## Out of scope

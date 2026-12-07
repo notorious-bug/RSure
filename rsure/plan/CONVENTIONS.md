@@ -30,9 +30,10 @@ rsure/
     feat-loans/                  WS-25
     market-data/                 WS-30
   tools/
-    sure-import/                 WS-02
+    sure-copy/                   WS-02
     parity/                      WS-02 (every workstream adds its own check module under parity/src/checks/<ws>.rs)
-  migrations/                    0000_baseline.sql by WS-00; later files named <timestamp>_ws<id>_<what>.sql
+  schema/                        WS-00: sure_6cc5d94.sql (Sure's schema, loaded into an empty database) and README.md
+  migrations/                    RSure's own migrations, named <timestamp>_ws<id>_<what>.sql (see "Database rules")
   static/
     css/                         WS-01 (Sure's app/assets/tailwind, unchanged)
     vendor/                      WS-01 (Turbo, Stimulus, D3, floating-ui, hotkey, pickr, combobox)
@@ -98,7 +99,8 @@ Stubs are fine at first, but every signature below must exist before Wave 1 star
 | `kernel::events::publish(stream, turbo_stream_html)` and `GET /streams/:signed` | Turbo Streams over SSE | `broadcast_*`, `turbo_stream_from` |
 | `kernel::jobs::{Registry, enqueue, cron}` | Durable jobs table, retries with backoff, uniqueness key, cron entries | Sidekiq, sidekiq-cron, sidekiq-unique-jobs |
 | `kernel::i18n::{t, l}` | Translations with `%{var}` interpolation and pluralisation; dates and numbers per locale | Rails I18n + rails-i18n |
-| `kernel::test_support::fixtures()` | Loads `tests/fixtures/sure/*.yml` into a fresh SQLite DB with Rails fixture semantics | Rails fixtures |
+| `kernel::db::{Db, advisory_xact_lock}` | Connection pool and transactions; transaction-scoped advisory locks with Sure's namespaces and keys | ActiveRecord connection, `pg_advisory_xact_lock` calls |
+| `kernel::test_support::fixtures(&pool)` | Loads `tests/fixtures/sure/*.yml` into the test's fresh database with Rails fixture semantics | Rails fixtures |
 
 ## Porting rules
 
@@ -119,37 +121,31 @@ Stubs are fine at first, but every signature below must exist before Wave 1 star
 - Rails helpers (`number_to_currency`, `l(date)`, `icon`, `link_to`, `button_to`, `turbo_frame_tag`, `form_with` with `StyledFormBuilder`) become askama filters and macros provided by `ui`. If a helper you need is missing, ask WS-01 rather than writing your own.
 - Partials become askama `{% include %}` or macros. Keep Sure's partial names in the file names so reviewers can map them.
 
-**Postgres → SQLite cheat sheet:**
+**SQL from Sure.** RSure runs on the same PostgreSQL schema, so Sure's SQL carries over.
+- Copy raw SQL (`find_by_sql`, SQL heredocs in calculators and statements, `Arel.sql` fragments) as it is into `sqlx::query!` / `query_as!`, changing only bind parameters (`?` and `:name` → `$1`, `$2`, …).
+- Rewrite ActiveRecord scopes and query chains as explicit SQL. When a chain is hard to read, print its SQL with `.to_sql` in the reference app's `bin/rails console` and start from that.
+- Port Sure's advisory locks (`pg_advisory_xact_lock`, `pg_try_advisory_xact_lock`) with the same namespaces and keys, through `kernel::db::advisory_xact_lock`. Budget rollover (WS-22), transfer auto-matching (WS-14) and recurring allocation (WS-23) depend on them.
+- Never compute "today" in SQL (`NOW()`, `CURRENT_DATE`): the server's time zone isn't the family's. Pass it in from `kernel::period`.
 
-| Sure (Postgres) | RSure (SQLite) |
-|---|---|
-| `uuid` | `TEXT` (lowercase hyphenated) |
-| `decimal(19,4)` and other money amounts | `INTEGER` × 10⁴ via `kernel::money::Amount` |
-| `decimal` quantities, prices, rates, percentages | `TEXT` canonical decimal → `rust_decimal::Decimal` |
-| `jsonb` | `TEXT` JSON; query with `json_extract`, `json_each` |
-| `datetime` | `TEXT` ISO-8601 UTC |
-| `date` | `TEXT` `YYYY-MM-DD` |
-| `boolean` | `INTEGER` 0/1 |
-| generated `virtual ... stored` columns | `GENERATED ALWAYS AS (...) STORED` (works for `accounts.classification` and the `balances.end_*` columns) |
-| `generate_series(d1, d2, '1 day')` | recursive CTE `WITH RECURSIVE days(d) AS (...)` |
-| `DISTINCT ON (x)` | `ROW_NUMBER() OVER (PARTITION BY x ORDER BY ...) = 1` |
-| `ILIKE` | `LIKE` (ASCII only) or `lower(a) LIKE lower(b)` |
-| `date_trunc('month', d)` | `strftime('%Y-%m-01', d)` |
-| `pg_advisory_lock` | per-family `tokio::sync::Mutex` in `kernel` (one process) |
-| `NOW()` / `CURRENT_DATE` | pass "today" in from Rust, computed in the family's time zone (`families.timezone`) |
-| `amount * rate` in SQL | `CAST(ROUND(amount * CAST(rate AS REAL)) AS INTEGER)`; differences from Sure stay below 0.0001 |
+**Database rules.**
+- Sure's tables and columns are read-only as a structure: no `ALTER`, `DROP` or `RENAME` on them. That keeps a copy of a Sure database usable, and keeps the way back to Sure open.
+- New tables are named `rsure_<what>`. New indexes on Sure's tables are allowed and named `rsure_<table>_<columns>_idx`.
+- Write rows Sure can read: the same enum strings, sign conventions (`entries.amount` is positive for outflows), `created_at`/`updated_at`, and every NOT NULL column Sure fills, even ones RSure doesn't use.
+- Never write to generated columns (`accounts.classification`, the `balances` start and end columns).
 
 **Money and precision.**
-- Money columns hold exact integers (1.2345 USD is stored as `12345`), so SQL `SUM` stays exact.
-- Quantities (`holdings.qty`, `trades.qty`: Sure uses 18 decimal places) and prices (10 decimal places) never get summed in SQL. Do that math in Rust with `rust_decimal`, then round results to money with Sure's rounding.
-- WS-00 publishes the full column → type mapping in `migrations/README.md`.
+- Columns keep Sure's types: `decimal(19,4)` money amounts, `decimal(34,18)` quantities, `decimal(19,10)` prices, unbounded `numeric` exchange rates. Read and write them as `rust_decimal::Decimal`; never `f64`.
+- Sums and FX conversions can stay in SQL where Sure does them there; `NUMERIC` arithmetic is exact.
+- **Rounding:** Ruby's `BigDecimal#round` and Postgres `ROUND(numeric)` round halves away from zero, but `rust_decimal`'s `round_dp` rounds halves to even. Round with `kernel::money::round`, which uses `RoundingStrategy::MidpointAwayFromZero`.
+- `rust_decimal` holds at most 28 significant digits, while a `decimal(34,18)` value can hold up to 34. Real quantities fit; WS-02 checks your data, and a decode error is the sign of a value that doesn't.
+- WS-00 lists the Rust type of every in-scope column in `schema/README.md`.
 
 **Time.** "Today" and month boundaries depend on `families.timezone` and `families.month_start_day`. Always get them from `kernel::period`, never from the system clock.
 
 ## Testing
 
 - **Port the tests listed in your workstream file.** Use the same fixtures and expected values. Name each Rust test after the Sure test (`test "forward calculator handles opening anchor"` → `fn forward_calculator_handles_opening_anchor`).
-- **Fixtures:** `kernel::test_support::fixtures()` gives every test a fresh in-memory SQLite with Sure's fixtures loaded. It reproduces Rails semantics:
+- **Fixtures:** every test gets its own fresh database with Sure's schema and RSure's migrations (`kernel::test_support`, built on `#[sqlx::test]`), and `kernel::test_support::fixtures(&pool)` loads Sure's fixtures into it. Tests need a PostgreSQL 18 server reachable through `DATABASE_URL`, with permission to create databases. The loader reproduces Rails semantics:
   - label → UUID with `ActiveRecord::FixtureSet.identify(label, :uuid)`
   - label references and polymorphic `*_type` columns
   - the date expressions used in the fixtures (`<%= 3.days.ago.to_date %>`, `Date.current.beginning_of_month`, …)
@@ -158,18 +154,19 @@ Stubs are fine at first, but every signature below must exist before Wave 1 star
   - assert the important DOM (ids, data attributes, amounts)
   - keep an HTML snapshot (`insta`) to catch regressions
 - **System tests in Sure (Capybara):** port them as browser tests only for flows that depend on JavaScript (forms with Stimulus behaviour). Use the built-in browser or Playwright; keep them few.
-- **Parity:** add a check module in `tools/parity/src/checks/<ws>.rs`. It compares your feature's numbers between Sure's database and RSure on the same imported data (see WS-02).
+- **Parity:** add a check module in `tools/parity/src/checks/<ws>.rs`. It compares your feature's numbers between Sure's database and RSure's copy of it (see WS-02).
 - **CI gate:**
   - `cargo fmt --check`
   - `cargo clippy -- -D warnings`
-  - `cargo test`
+  - `cargo test` against a PostgreSQL 18 service container
   - `cargo sqlx prepare --check`
   - Tailwind build
 
 ## Definition of done (every workstream)
 
 - [ ] Every route in the workstream file works with the same URL, method and params as Sure.
-- [ ] Every page matches Sure side by side at desktop and mobile widths, on the same imported data.
+- [ ] Every page matches Sure side by side at desktop and mobile widths, on the same copy of your data.
+- [ ] Your migrations follow the database rules: nothing altered, dropped or renamed in Sure's tables.
 - [ ] Every listed test is ported and passing. Any test deliberately skipped is listed in the PR with the reason (usually: it tests something in BACKLOG.md).
 - [ ] Parity checks for your data pass within 0.01 in the account currency.
 - [ ] English strings are complete; other languages are copied from Sure unchanged.

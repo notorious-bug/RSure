@@ -51,7 +51,7 @@ GET    /auto_matches              index (+ the member/collection actions in Sure
 ## Done when
 
 - [ ] You can create a transfer between two accounts in different currencies; both balances update; the transfer shows on both accounts' activity and not in spending.
-- [ ] Auto-matching proposes the same pairs as Sure on imported data; reject and confirm work.
+- [ ] Auto-matching proposes the same pairs as Sure on the copy of your data; reject and confirm work.
 - [ ] The listed tests are ported and pass.
 
 ## Sure source map

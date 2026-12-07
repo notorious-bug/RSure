@@ -11,8 +11,8 @@
 Exchange rates and security prices update by themselves every day, like in Sure, so your investment accounts and foreign-currency accounts stay current without manual entry.
 
 Until this lands:
-- **Exchange rates and prices** come from the Sure import (WS-02) or manual entry.
-- **Investment values** freeze at the last imported price.
+- **Exchange rates and prices** come from the copy of your Sure database (WS-02) or manual entry.
+- **Investment values** freeze at the last price in that copy.
 
 ## In scope
 

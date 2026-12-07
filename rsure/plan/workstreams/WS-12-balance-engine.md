@@ -62,7 +62,7 @@ None besides anything in `syncs_controller` that the sync toast uses.
 ## Done when
 
 - [ ] Every listed calculator, materialiser, series and balance sheet test passes.
-- [ ] The parity check `ws12` passes on your imported data: after wiping and recomputing, every account's daily `balances` rows (`end_balance`, `end_cash_balance`, `end_non_cash_balance`) and the family net-worth series match Sure within 0.01. Investment accounts are checked once WS-24 lands.
+- [ ] The parity check `ws12` passes on the copy of your data: after wiping and recomputing, every account's daily `balances` rows (`end_balance`, `end_cash_balance`, `end_non_cash_balance`) and the family net-worth series match Sure within 0.01. Investment accounts are checked once WS-24 lands.
 - [ ] Creating a transaction in the UI updates the account's balances, and the sync toast appears and disappears.
 
 ## Sure source map

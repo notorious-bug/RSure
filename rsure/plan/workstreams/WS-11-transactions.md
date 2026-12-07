@@ -84,7 +84,7 @@ Sure's `direct :entry` helper picks the right show URL per entry type. Port it a
 ## Done when
 
 - [ ] You can create, edit and delete transactions and valuations from the UI, and the account balance updates after the sync job runs (once WS-12 is in; until then the sync row is created).
-- [ ] Search and every filter give the same results as Sure on imported data.
+- [ ] Search and every filter give the same results as Sure on the copy of your data.
 - [ ] The listed tests are ported and pass.
 
 ## Sure source map

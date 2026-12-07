@@ -92,7 +92,7 @@ GET    /accountable_sparklines/:accountable_type
 
 ## Done when
 
-- [ ] Every route above works and every page matches Sure on imported data (desktop and mobile).
+- [ ] Every route above works and every page matches Sure on the copy of your data (desktop and mobile).
 - [ ] Creating each account type with an opening balance writes the same anchor valuation Sure writes. Checked by the ported `opening_balance_manager` and `current_balance_manager` tests.
 - [ ] The account page shows tabs registered by other crates. Use a dummy tab in a test.
 - [ ] The listed tests are ported and pass.
