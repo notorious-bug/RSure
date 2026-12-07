@@ -1,0 +1,13 @@
+[package]
+name = "sure-copy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+kernel.workspace = true
+anyhow.workspace = true
+
+[lints]
+workspace = true
