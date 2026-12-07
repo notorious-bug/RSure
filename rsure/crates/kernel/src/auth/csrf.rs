@@ -176,3 +176,40 @@ fn rejected() -> Response {
     )
         .into_response()
 }
+
+/// The CSRF token for a page being rendered, for `Layout::csrf_token` and form fields: the
+/// session's token for a signed-in request (after [`super::require_login`]), otherwise the
+/// browser's anonymous one, created on first use. Return [`PageCsrf::into_parts`]'s jar in the
+/// response so a new anonymous token reaches the browser.
+pub struct PageCsrf {
+    pub token: String,
+    jar: SignedCookieJar,
+}
+
+impl PageCsrf {
+    pub fn into_parts(self) -> (SignedCookieJar, String) {
+        (self.jar, self.token)
+    }
+}
+
+impl axum::extract::FromRequestParts<AppState> for PageCsrf {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let jar = SignedCookieJar::from_headers(
+            &parts.headers,
+            cookie_key(&state.config.secret_key_base),
+        );
+        if let Some(current) = parts.extensions.get::<CurrentUser>() {
+            return Ok(Self {
+                token: current.csrf_token(&state.config.secret_key_base),
+                jar,
+            });
+        }
+        let (jar, token) = anonymous_token(jar);
+        Ok(Self { token, jar })
+    }
+}

@@ -363,6 +363,28 @@ impl User {
         Ok(result)
     }
 
+    /// `update_column(:locale, ...)`: no validations, no `updated_at`.
+    pub async fn set_locale(db: &Db, id: Uuid, locale: &str) -> sqlx::Result<()> {
+        sqlx::query("UPDATE users SET locale = $2 WHERE id = $1")
+            .bind(id)
+            .bind(locale)
+            .execute(db)
+            .await
+            .map(|_| ())
+    }
+
+    /// The period the user last picked, restored on their next visit.
+    pub async fn set_default_period(db: &Db, id: Uuid, key: &str) -> sqlx::Result<()> {
+        sqlx::query(
+            "UPDATE users SET default_period = $2, updated_at = (now() AT TIME ZONE 'utc') WHERE id = $1",
+        )
+        .bind(id)
+        .bind(key)
+        .execute(db)
+        .await
+        .map(|_| ())
+    }
+
     pub async fn update_show_balance_updates(db: &Db, id: Uuid, value: &str) -> sqlx::Result<()> {
         let shown = cast_boolean(&Value::String(value.to_string()));
         Self::with_locked_preferences(db, id, |prefs| {

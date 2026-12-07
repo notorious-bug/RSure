@@ -62,7 +62,7 @@ fn the_environment_alone_is_enough_and_defaults_fill_the_rest() {
 fn the_file_provides_values_and_the_environment_overrides_them() {
     let toml = file(
         r#"
-        bind = "0.0.0.0:8080"
+        bind = "127.0.0.1:8080"
         database_url = "postgres://file/db"
         secret_key_base = "from-file"
         data_dir = "/var/rsure"
@@ -83,7 +83,7 @@ fn the_file_provides_values_and_the_environment_overrides_them() {
     )
     .unwrap();
 
-    assert_eq!(from_file_only.bind.to_string(), "0.0.0.0:8080");
+    assert_eq!(from_file_only.bind.to_string(), "127.0.0.1:8080");
     assert_eq!(from_file_only.database_url, "postgres://file/db");
     assert_eq!(from_file_only.secret_key_base, "from-file");
     assert_eq!(

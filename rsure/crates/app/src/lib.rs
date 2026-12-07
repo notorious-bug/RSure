@@ -32,9 +32,9 @@ macro_rules! for_each_crate {
     };
 }
 
-/// Every crate's routes, plus the kernel's `/up` and `/streams/{signed_stream}`.
-pub fn router() -> Router<AppState> {
-    let mut router = Router::new().merge(kernel::routes());
+/// The feature crates' routes.
+fn feature_routes() -> Router<AppState> {
+    let mut router = Router::new();
     macro_rules! mount {
         ($c:ident) => {
             router = router.merge($c::routes());
@@ -42,6 +42,13 @@ pub fn router() -> Router<AppState> {
     }
     for_each_crate!(mount);
     router
+}
+
+/// Every crate's routes, plus the kernel's own (`/up`, `/streams/{signed_stream}`, PWA files).
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .merge(kernel::routes())
+        .merge(feature_routes())
 }
 
 pub fn registries() -> (kernel::jobs::Registry, kernel::hooks::Hooks) {
@@ -65,9 +72,19 @@ pub fn with_layers(router: Router) -> Router {
         .layer(TraceLayer::new_for_http())
 }
 
-/// The whole application around a ready [`AppState`].
+/// The whole application around a ready [`AppState`]. Feature pages run in the request's locale
+/// and time zone; the health check, streams and PWA files don't touch the session.
 pub fn app(state: AppState) -> Router {
-    with_layers(router().with_state(state))
+    let features = feature_routes().layer(axum::middleware::from_fn_with_state(
+        state.clone(),
+        kernel::localize::localize,
+    ));
+    with_layers(
+        Router::new()
+            .merge(kernel::routes())
+            .merge(features)
+            .with_state(state),
+    )
 }
 
 fn panic_response(panic: Box<dyn std::any::Any + Send + 'static>) -> Response {
