@@ -6,6 +6,7 @@ pub mod ds;
 pub mod html;
 pub mod i18n;
 pub mod icons;
+pub mod shared;
 
 use kernel::AppState;
 

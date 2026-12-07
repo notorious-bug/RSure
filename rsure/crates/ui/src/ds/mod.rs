@@ -4,7 +4,12 @@
 pub mod alert;
 pub mod button;
 mod buttonish;
+pub mod controls;
+pub mod disclosure;
 pub mod link;
+pub mod overlays;
 pub mod pill;
 pub mod progress_ring;
+pub mod select;
 pub mod simple;
+pub mod table;

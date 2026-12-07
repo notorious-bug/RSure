@@ -1,0 +1,22 @@
+<details{{ self.details_attrs() }}>
+  <summary{{ self.summary_attrs() }}>
+    {% if let Some(summary) = self.summary_content %}
+      {% if self.summary_wrapped() %}<div class="w-full">{{ summary }}</div>{% else %}{{ summary }}{% endif %}
+    {% else %}
+      <div class="flex items-center gap-3">
+        {% if self.align_left %}{{ self.chevron("chevron-right", "rotate-90") }}{% endif %}
+        <span class="{{ self.title_class() }}">
+          {{ self.title.as_deref().unwrap_or("") }}
+        </span>
+      </div>
+      {% if !self.align_left %}{{ self.chevron("chevron-down", "rotate-180") }}{% endif %}
+    {% endif %}
+  </summary>
+  {% if self.bare() %}
+    {{ self.content }}
+  {% else %}
+    <div{{ self.body_attrs() }}>
+      {{ self.content }}
+    </div>
+  {% endif %}
+</details>

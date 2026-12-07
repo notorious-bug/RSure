@@ -1,0 +1,46 @@
+<div class="relative" data-controller="select {% if self.searchable %}list-filter {% endif %}form-dropdown" data-select-menu-placement-value="{{ self.menu_placement }}" data-action="dropdown:select->form-dropdown#onSelect">
+  <div class="{{ self.form_field_class() }}">
+    <div class="form-field__body">
+      {% if let Some(label) = self.label_html() %}{{ label }}{% endif %}
+      {% if !self.disabled %}{{ self.hidden_field() }}{% endif %}
+      <button type="button" id="{{ self.trigger_id() }}" class="form-field__input w-full"{% if self.disabled %} disabled{% endif %} data-select-target="button" data-action="click->select#toggle focus->select#handleButtonFocus" aria-haspopup="listbox" aria-expanded="false" tabindex="0"{% if let Some(aria) = self.labelledby() %}{{ aria }}{% endif %}>
+        {% if self.trigger_logo() %}
+          {% if let Some(item) = self.selected_item() %}
+          <span class="flex items-center gap-2 min-w-0">
+            {{ self.logo_markup(item) }}
+            <span class="truncate">{{ self.selected_label() }}</span>
+          </span>
+          {% endif %}
+        {% else %}
+          {{ self.trigger_label() }}
+        {% endif %}
+      </button>
+    </div>
+  </div>
+  <div class="absolute z-50 p-1.5 w-full min-w-32 rounded-lg shadow-border-lg bg-container mt-1.5 transition duration-150 ease-out -translate-y-1 opacity-0 hidden" data-select-target="menu">
+    {% if self.searchable %}
+      <div class="flex items-center bg-container rounded-lg mb-1 focus-ring-within transition-shadow">
+        {{ self.search_input() }}
+      </div>
+    {% endif %}
+    <div data-list-filter-target="list" data-select-target="content" class="flex flex-col gap-0.5 max-h-64 overflow-auto" role="listbox" tabindex="-1">
+      {% for item in self.items %}
+        <div class="filterable-item text-primary text-sm cursor-pointer flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-container-inset-hover {% if self.is_selected(item) %}bg-container-inset{% endif %}" role="option" tabindex="-1" aria-selected="{{ self.is_selected(item) }}" data-select-target="option" data-action="click->select#select" data-value="{{ Self::value_text(item) }}" data-filter-name="{{ item.label }}">
+          <span class="check-icon {% if !self.is_selected(item) %}hidden{% endif %}">{{ self.check_icon() }}</span>
+          {% if self.is_child(item) %}{{ self.child_icon() }}{% endif %}
+          {% if self.variant == "logo" %}
+            {% if item.value.is_some() %}{{ self.logo_markup(item) }}{% endif %}
+            {{ item.label }}
+          {% else if self.variant == "badge" %}
+            <span class="flex items-center gap-2 text-sm font-medium rounded-full px-3 py-1 border truncate" style="background-color: color-mix(in oklab, {{ self.color_for(item) }} 10%, transparent); border-color: color-mix(in oklab, {{ self.color_for(item) }} 20%, transparent); color: {{ self.color_for(item) }};">
+              {% if let Some(icon) = self.icon_for(item) %}{{ icon }}{% else %}<span class="size-1.5 rounded-full" style="background-color: {{ self.color_for(item) }};"></span>{% endif %}
+              {{ item.label }}
+            </span>
+          {% else %}
+            {{ item.label }}
+          {% endif %}
+        </div>
+      {% endfor %}
+    </div>
+  </div>
+</div>
