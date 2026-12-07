@@ -100,6 +100,12 @@ Stubs are fine at first, but every signature below must exist before Wave 1 star
 | `kernel::jobs::{Registry, enqueue, cron}` | Durable jobs table, retries with backoff, uniqueness key, cron entries | Sidekiq, sidekiq-cron, sidekiq-unique-jobs |
 | `kernel::i18n::{t, l}` | Translations with `%{var}` interpolation and pluralisation; dates and numbers per locale | Rails I18n + rails-i18n |
 | `kernel::db::{Db, advisory_xact_lock}` | Connection pool and transactions; transaction-scoped advisory locks with Sure's namespaces and keys | ActiveRecord connection, `pg_advisory_xact_lock` calls |
+| `kernel::periodable::RequestPeriod` | Extractor: `start_date`/`end_date`/`period` query params → `Period`; saves a valid `period` as the user's default | `Periodable` |
+| `kernel::localize` middleware, `RequestLocale`, `RequestTimeZone` | Picks locale (param, user, family, Accept-Language) and time zone; runs the request in `i18n::scope`. Feature routes are wrapped in it | `Localize` |
+| `kernel::auth::csrf::PageCsrf` | CSRF token for any page with a form, including login and registration before a session exists. Return its cookie jar with the response | `protect_from_forgery`, login CSRF |
+| `kernel::pwa::routes()` | `/manifest.json`, `/service-worker.js`, icons, `offline.html`, `robots.txt` (mounted by `kernel::routes()`) | `PwaController`, `public/` |
+| `kernel::feature_flags`, `kernel::policy`, `kernel::uuid_format` | Feature guard (403), family/user policies, UUID validation; Rails env and app mode are passed in as arguments | `FeatureFlags`, Pundit policies, `UuidFormat` |
+| `SURE_DEV_AUTOLOGIN` | Signs in the first user; config refuses it unless the bind address is loopback | dev autologin |
 | `kernel::test_support::fixtures(&pool)` | Loads `tests/fixtures/sure/*.yml` into the test's fresh database with Rails fixture semantics | Rails fixtures |
 
 ## Porting rules
