@@ -304,10 +304,9 @@ impl Layout {
 
     /// `layouts/print`: a standalone document that opens the print dialog.
     pub fn print(&self, page: &Page) -> Html {
-        let title = page
-            .title
-            .clone()
-            .unwrap_or_else(|| t("reports.print.document_title"));
+        let title = page.title.clone().unwrap_or_else(|| {
+            crate::i18n::t_or("reports.print.document_title", "Financial Report")
+        });
         let csrf = self
             .csrf_token
             .as_ref()
@@ -324,11 +323,11 @@ impl Layout {
             })
             .unwrap_or_default();
         Html(format!(
-            "<!DOCTYPE html>\n<html lang=\"{}\" class=\"font-sans\"><head><title>{}</title>{csrf}{stylesheet}<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"robots\" content=\"noindex, nofollow\"></head><body class=\"bg-container text-primary antialiased print-body\"><div class=\"print-container\">{}</div><script{}>\n      // Auto-trigger print dialog when page loads\n      window.onload = function() {{\n        // Small delay to ensure styles are loaded\n        setTimeout(function() {{\n          window.print();\n        }}, 500);\n      }};\n    </script></body></html>",
+            "<!DOCTYPE html>\n<html lang=\"{}\" class=\"font-sans\"><head><title>{}</title>{csrf}{stylesheet}<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"robots\" content=\"noindex, nofollow\"></head><body class=\"bg-container text-primary antialiased print-body\"><div class=\"print-container\">{}</div><script{nonce}>\n      // Auto-trigger print dialog when page loads\n      window.onload = function() {{\n        // Small delay to ensure styles are loaded\n        setTimeout(function() {{\n          window.print();\n        }}, 500);\n      }};\n    </script></body></html>",
             escape(&self.locale),
             escape(&title),
             page.body,
-            self.nonce_attr(),
+            nonce = self.nonce_attr(),
         ))
     }
 }

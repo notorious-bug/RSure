@@ -13,8 +13,9 @@ pub mod parts;
 
 use chrono::Datelike;
 use kernel::{
-    AppState, events,
+    AppState,
     auth::{CurrentUser, flash::Flash},
+    events,
     hooks::LayoutContext,
 };
 use uuid::Uuid;
@@ -393,9 +394,9 @@ impl Layout {
 
     pub(crate) fn sidebar_preserve_script(&self) -> String {
         format!(
-            "<script{}>{}</script>",
-            self.nonce_attr(),
-            SIDEBAR_PRESERVE_JS.replace("__GROUP_KEYS__", ACCOUNT_GROUP_KEYS)
+            "<script{nonce}>{js}</script>",
+            nonce = self.nonce_attr(),
+            js = SIDEBAR_PRESERVE_JS.replace("__GROUP_KEYS__", ACCOUNT_GROUP_KEYS)
         )
     }
 

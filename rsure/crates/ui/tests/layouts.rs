@@ -5,14 +5,15 @@ mod common;
 
 use common::*;
 use kernel::{auth::flash::Flash, hooks::Hooks};
-use uuid::Uuid;
 use ui::{
     html::Html,
     layouts::{
-        AuthTab, Layout, LayoutUser, Legal, MenuUser, NavItem, Page, Slots, family_stream, layout_slots,
+        AuthTab, Layout, LayoutUser, Legal, MenuUser, NavItem, Page, Slots, family_stream,
+        layout_slots,
         parts::{footer, nav_item},
     },
 };
+use uuid::Uuid;
 
 fn legal(privacy: Option<&str>, terms: Option<&str>) -> Legal {
     Legal {
@@ -381,7 +382,10 @@ async fn slots_come_from_the_registered_hooks_and_the_family_stream() {
 
     let slots = layout_slots(&state, family, user).await;
 
-    assert_eq!(format!("<ul id='accounts-{user}'></ul>"), slots.sidebar_accounts.0);
+    assert_eq!(
+        format!("<ul id='accounts-{user}'></ul>"),
+        slots.sidebar_accounts.0
+    );
     assert_eq!(slots.sidebar_accounts, slots.sidebar_accounts_mobile);
     assert_eq!("<i id='toast'></i>", slots.sync_toast.0);
     assert_eq!(
