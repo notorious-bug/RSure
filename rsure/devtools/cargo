@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Runs cargo inside the rsure-dev Podman image, for the git worktree this is called from.
+#   rsure/devtools/cargo test -p kernel
+# Sources stay on the host (mounted at /work). Build output goes to a Podman volume per
+# worktree, so no compiled binaries are written to the Windows disk. Postgres is reached on
+# the host's ports through --network host; pass DATABASE_URL as usual.
+set -euo pipefail
+
+podman="${PODMAN:-/c/Users/daniele.corradossi/AppData/Local/Programs/Podman/podman.exe}"
+command -v "$podman" >/dev/null 2>&1 || podman=podman
+
+root="$(git rev-parse --show-toplevel)"
+root="$(cygpath -u "$root" 2>/dev/null || echo "$root")"
+rel="${PWD#"$root"}"
+if [[ "$rel" == "$PWD" ]]; then rel=""; fi
+host_root="$(cygpath -w "$root" 2>/dev/null || echo "$root")"
+
+# One target volume per worktree, named after its folder.
+name="$(basename "$root" | tr -c 'a-zA-Z0-9_.\n-' '-')"
+target_volume="rsure-target-${name}"
+
+if [[ -z "$("$podman" images -q localhost/rsure-dev)" ]]; then
+  scripts="$(cygpath -w "$root/rsure/devtools" 2>/dev/null || echo "$root/rsure/devtools")"
+  "$podman" build -t localhost/rsure-dev -f "$scripts/Containerfile.dev" "$scripts" >&2
+fi
+
+# The Podman VM restarts now and then, and containers don't come back with it.
+stopped="$("$podman" ps -a --filter name='^rsure-pg' --filter status=exited --format '{{.Names}}')"
+if [[ -n "$stopped" ]]; then
+  # shellcheck disable=SC2086
+  "$podman" start $stopped >/dev/null
+  sleep 3
+fi
+
+# Inside the container localhost resolves to ::1 only; the forwarded ports listen on IPv4.
+if [[ -n "${DATABASE_URL:-}" ]]; then
+  DATABASE_URL="${DATABASE_URL/@localhost:/@127.0.0.1:}"
+fi
+
+env_args=()
+for var in DATABASE_URL SQLX_OFFLINE RUST_LOG RUST_BACKTRACE TAILWINDCSS_BIN INSTA_UPDATE SURE_DEV_AUTOLOGIN; do
+  if [[ -n "${!var:-}" ]]; then env_args+=(-e "$var=${!var}"); fi
+done
+
+tty_args=()
+if [[ -t 0 && -t 1 ]]; then tty_args=(-it); fi
+
+MSYS_NO_PATHCONV=1 exec "$podman" run --rm "${tty_args[@]}" --network host \
+  -v "${host_root}:/work" \
+  -v "${target_volume}:/target" \
+  -v rsure-cargo-registry:/usr/local/cargo/registry \
+  -v rsure-cargo-git:/usr/local/cargo/git \
+  -w "/work${rel}" \
+  "${env_args[@]}" \
+  localhost/rsure-dev cargo "$@"

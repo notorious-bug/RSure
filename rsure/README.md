@@ -14,6 +14,19 @@ The Rust rewrite of Sure. The plan is in [plan/](plan/README.md); read it before
 
 - `DATABASE_URL` pointing at a database that has the baseline schema loaded, for sqlx's compile-time checked queries. Copy `.env.example` to `.env`. `#[sqlx::test]` creates a fresh database per test on the same server.
 
+## Building and testing on this Windows machine
+
+The antivirus quarantines freshly built test binaries (`*.exe` under `target/`). Build and test in Linux instead, through Podman:
+
+```sh
+export DATABASE_URL=postgres://postgres:postgres@localhost:5432/rsure_dev   # your own port
+devtools/cargo fmt --check
+devtools/cargo clippy --workspace --all-targets -- -D warnings
+devtools/cargo test --workspace
+```
+
+`devtools/cargo` runs cargo in the `localhost/rsure-dev` image (built from `devtools/Containerfile.dev` on first use). The sources are mounted from the current git worktree, and the build output goes to a Podman volume per worktree (`rsure-target-<folder>`), so no binaries are written to the Windows disk. It reaches PostgreSQL on the host's ports, and starts the `rsure-pg*` containers if the Podman VM restarted and left them stopped.
+
 ## Checks
 
 ```sh

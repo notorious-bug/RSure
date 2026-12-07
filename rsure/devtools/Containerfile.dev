@@ -1,0 +1,16 @@
+# Rust toolchain for building and testing RSure inside Podman.
+# Builds run in Linux so test binaries live on a Podman volume, never on the Windows disk.
+FROM docker.io/library/rust:1.100
+
+# rust-toolchain.toml asks for "stable"; install it here so containers don't download it on every run.
+RUN rustup toolchain install stable --profile minimal --component rustfmt,clippy \
+    && rustup default stable
+
+# Node runs Sure's JavaScript unit tests from the ui crate's tests.
+RUN apt-get update -qq \
+    && apt-get install --no-install-recommends -y nodejs \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV CARGO_TARGET_DIR=/target \
+    CARGO_HOME=/usr/local/cargo
+WORKDIR /work
