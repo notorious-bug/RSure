@@ -290,3 +290,30 @@ pub fn hidden_field_tag(name: &str, value: &str) -> Html {
 pub fn bool_str(b: bool) -> &'static str {
     if b { "true" } else { "false" }
 }
+
+/// `Hash#to_query`: `key=value` pairs sorted by key and CGI-escaped, joined with `&`.
+pub fn to_query(params: &[(String, String)]) -> String {
+    fn cgi_escape(s: &str) -> String {
+        let mut out = String::new();
+        for b in s.bytes() {
+            match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                    out.push(b as char)
+                }
+                b' ' => out.push('+'),
+                _ => out.push_str(&format!("%{b:02X}")),
+            }
+        }
+        out
+    }
+    let mut pairs: Vec<_> = params
+        .iter()
+        .map(|(k, v)| (cgi_escape(k), cgi_escape(v)))
+        .collect();
+    pairs.sort();
+    pairs
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("&")
+}

@@ -23,6 +23,7 @@ pub struct Icon {
     pub size: String,
     pub color: String,
     pub custom: bool,
+    pub as_button: bool,
     pub class: Option<String>,
     pub attrs: Attrs,
 }
@@ -34,6 +35,7 @@ impl Icon {
             size: "md".into(),
             color: "default".into(),
             custom: false,
+            as_button: false,
             class: None,
             attrs: Attrs::new(),
         }
@@ -51,6 +53,12 @@ impl Icon {
 
     pub fn custom(mut self, custom: bool) -> Self {
         self.custom = custom;
+        self
+    }
+
+    /// Renders an icon-only `DS::Button` instead of a bare svg.
+    pub fn as_button(mut self, as_button: bool) -> Self {
+        self.as_button = as_button;
         self
     }
 
@@ -74,6 +82,22 @@ impl Icon {
         ]);
         if self.custom {
             return custom_svg(&key, &classes, &self.attrs);
+        }
+        if self.as_button {
+            let mut button = crate::ds::button::Button::new()
+                .variant("icon")
+                .icon(&key)
+                .size(&self.size)
+                .attr("type", "button");
+            if let Some(class) = &self.class {
+                button = button.class(class);
+            }
+            for name in self.attrs.names().map(str::to_string).collect::<Vec<_>>() {
+                if let Some(value) = self.attrs.get(&name) {
+                    button = button.attr(&name, value);
+                }
+            }
+            return button.render();
         }
         let body = ICONS
             .get(key.as_str())
