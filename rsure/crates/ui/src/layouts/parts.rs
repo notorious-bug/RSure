@@ -436,9 +436,30 @@ pub struct MenuUser {
     pub settings_path: String,
 }
 
+/// A query-string value the way Rails' `to_query` writes it.
+fn query_escape(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
 /// `users/_user_menu` as the layouts use it (without the self-hosted version line, the
-/// changelog and the feedback entries, which belong to features RSure does not ship).
-pub fn user_menu(user: &MenuUser, placement: &str, offset: i32) -> Html {
+/// changelog and the feedback entries, which belong to features RSure does not ship). The
+/// settings link remembers the page it was opened from in `return_to`.
+pub fn user_menu(user: &MenuUser, return_to: &str, placement: &str, offset: i32) -> Html {
+    let settings = format!(
+        "{}?return_to={}",
+        user.settings_path,
+        query_escape(return_to)
+    );
     let email = match user.email.as_deref() {
         Some(email) if email != user.display_name => {
             format!("<p class=\"text-secondary\">{}</p>", escape(email))
@@ -455,7 +476,7 @@ pub fn user_menu(user: &MenuUser, placement: &str, offset: i32) -> Html {
             .roving(false)
             .text(&t("users.user_menu.settings"))
             .icon("settings")
-            .href(&user.settings_path)
+            .href(&settings)
             .render()
             .0,
         MenuItem::new("link")

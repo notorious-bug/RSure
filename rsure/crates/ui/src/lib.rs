@@ -3,6 +3,7 @@
 pub mod assets;
 pub mod combobox;
 pub mod context;
+pub mod design;
 pub mod ds;
 pub mod forms;
 pub mod helpers;
@@ -20,7 +21,9 @@ pub mod shared;
 use kernel::AppState;
 
 pub fn routes() -> axum::Router<AppState> {
-    axum::Router::new().merge(assets::router())
+    axum::Router::new()
+        .merge(assets::router())
+        .merge(design::router())
 }
 
 pub fn register_jobs(_registry: &mut kernel::jobs::Registry) {}

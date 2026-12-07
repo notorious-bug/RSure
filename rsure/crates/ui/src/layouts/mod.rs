@@ -12,7 +12,13 @@ mod pages;
 pub mod parts;
 
 use chrono::Datelike;
-use kernel::auth::{CurrentUser, flash::Flash};
+use kernel::{
+    AppState,
+    auth::{CurrentUser, flash::Flash},
+    events,
+    hooks::LayoutContext,
+};
+use uuid::Uuid;
 
 use crate::{
     assets,
@@ -35,11 +41,8 @@ pub struct LayoutUser {
     pub menu: MenuUser,
 }
 
-/// Content that other workstreams fill in. Layouts render these as given.
-///
-/// SEAM: `hooks::render_slot` (`SidebarAccounts`, `SyncToast`) and `events::turbo_stream_from`
-/// are not on main yet, so [`Slots::pending_hooks`] returns empty slots. Once they land, the
-/// handler (or `Layout::for_user`) fills this from them and nothing else changes.
+/// Content that other workstreams fill in. Layouts render these as given; [`layout_slots`]
+/// fills them from the kernel's hooks and events.
 #[derive(Clone, Debug, Default)]
 pub struct Slots {
     /// The account list in the desktop sidebar.
@@ -52,10 +55,46 @@ pub struct Slots {
     pub stream_source: Html,
 }
 
-impl Slots {
-    /// The placeholder until agent A's hooks and events land: every slot empty.
-    pub fn pending_hooks() -> Self {
-        Slots::default()
+/// The Turbo Stream every page of a family subscribes to (`turbo_stream_from Current.family`).
+/// Broadcasters publish to this name.
+pub fn family_stream(family_id: Uuid) -> String {
+    format!("family:{family_id}")
+}
+
+/// Renders the slots for a signed-in request from `state.hooks`. A missing provider leaves a slot
+/// empty; a failing one is logged and leaves it empty, so one feature cannot break every page.
+///
+/// The hooks have one sidebar renderer, so the mobile overlay reuses the desktop markup (and its
+/// element ids). A `mobile` flag on `LayoutContext` would let the provider prefix its ids.
+pub async fn layout_slots(state: &AppState, family_id: Uuid, user_id: Uuid) -> Slots {
+    let context = LayoutContext { family_id, user_id };
+    let slot = |name: &str, rendered: Option<anyhow::Result<String>>| match rendered {
+        Some(Ok(html)) => Html::raw(html),
+        Some(Err(error)) => {
+            tracing::error!(slot = name, %error, "layout slot failed");
+            Html::default()
+        }
+        None => Html::default(),
+    };
+    let sidebar = slot(
+        "sidebar_accounts",
+        state
+            .hooks
+            .render_sidebar_accounts(state.clone(), context.clone())
+            .await,
+    );
+    let sync_toast = slot(
+        "sync_toast",
+        state.hooks.render_sync_toast(state.clone(), context).await,
+    );
+    Slots {
+        sidebar_accounts_mobile: sidebar.clone(),
+        sidebar_accounts: sidebar,
+        sync_toast,
+        stream_source: Html::raw(events::turbo_stream_source(
+            &state.config.secret_key_base,
+            &family_stream(family_id),
+        )),
     }
 }
 
@@ -96,7 +135,7 @@ impl Default for Layout {
             brand_name: std::env::var("BRAND_NAME").unwrap_or_else(|_| "FOSS".into()),
             legal: Legal::from_env(),
             development: false,
-            slots: Slots::pending_hooks(),
+            slots: Slots::default(),
         }
     }
 }
@@ -191,6 +230,13 @@ impl Layout {
             }),
             ..Layout::default()
         }
+    }
+
+    /// `for_user` plus the slots from the hooks: what an authenticated page handler calls.
+    pub async fn for_request(state: &AppState, current: &CurrentUser) -> Self {
+        let mut layout = Self::for_user(current, &state.config.secret_key_base);
+        layout.slots = layout_slots(state, current.family.id, current.user.id).await;
+        layout
     }
 
     pub fn flash(mut self, flash: &Flash) -> Self {
@@ -348,9 +394,9 @@ impl Layout {
 
     pub(crate) fn sidebar_preserve_script(&self) -> String {
         format!(
-            "<script{}>{}</script>",
-            self.nonce_attr(),
-            SIDEBAR_PRESERVE_JS.replace("__GROUP_KEYS__", ACCOUNT_GROUP_KEYS)
+            "<script{nonce}>{js}</script>",
+            nonce = self.nonce_attr(),
+            js = SIDEBAR_PRESERVE_JS.replace("__GROUP_KEYS__", ACCOUNT_GROUP_KEYS)
         )
     }
 

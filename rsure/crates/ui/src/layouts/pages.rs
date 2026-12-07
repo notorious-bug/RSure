@@ -112,7 +112,7 @@ impl Layout {
             data_action_button("panel-left", "app-layout#openMobileSidebar"),
             logo("absolute left-1/2 -translate-x-1/2"),
             privacy_toggle(),
-            user_menu(&user.menu, "bottom-end", 12),
+            user_menu(&user.menu, &self.current_path, "bottom-end", 12),
         );
 
         let desktop_items: String = nav
@@ -127,7 +127,7 @@ impl Layout {
         let desktop_nav = format!(
             "<div class=\"hidden lg:block border-r border-divider\"><nav class=\"h-full flex flex-col shrink-0 w-[84px] py-4\"><div class=\"pl-2 mb-3\">{}</div><ul class=\"space-y-0.5\">{desktop_items}</ul><div class=\"pl-2 mt-auto mx-auto flex flex-col gap-2\">{help}{}</div></nav></div>",
             logo("block"),
-            user_menu(&user.menu, "right-start", 16),
+            user_menu(&user.menu, &self.current_path, "right-start", 16),
         );
 
         let sidebar_class = class_names([
@@ -304,10 +304,9 @@ impl Layout {
 
     /// `layouts/print`: a standalone document that opens the print dialog.
     pub fn print(&self, page: &Page) -> Html {
-        let title = page
-            .title
-            .clone()
-            .unwrap_or_else(|| t("reports.print.document_title"));
+        let title = page.title.clone().unwrap_or_else(|| {
+            crate::i18n::t_or("reports.print.document_title", "Financial Report")
+        });
         let csrf = self
             .csrf_token
             .as_ref()
@@ -324,11 +323,11 @@ impl Layout {
             })
             .unwrap_or_default();
         Html(format!(
-            "<!DOCTYPE html>\n<html lang=\"{}\" class=\"font-sans\"><head><title>{}</title>{csrf}{stylesheet}<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"robots\" content=\"noindex, nofollow\"></head><body class=\"bg-container text-primary antialiased print-body\"><div class=\"print-container\">{}</div><script{}>\n      // Auto-trigger print dialog when page loads\n      window.onload = function() {{\n        // Small delay to ensure styles are loaded\n        setTimeout(function() {{\n          window.print();\n        }}, 500);\n      }};\n    </script></body></html>",
+            "<!DOCTYPE html>\n<html lang=\"{}\" class=\"font-sans\"><head><title>{}</title>{csrf}{stylesheet}<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"robots\" content=\"noindex, nofollow\"></head><body class=\"bg-container text-primary antialiased print-body\"><div class=\"print-container\">{}</div><script{nonce}>\n      // Auto-trigger print dialog when page loads\n      window.onload = function() {{\n        // Small delay to ensure styles are loaded\n        setTimeout(function() {{\n          window.print();\n        }}, 500);\n      }};\n    </script></body></html>",
             escape(&self.locale),
             escape(&title),
             page.body,
-            self.nonce_attr(),
+            nonce = self.nonce_attr(),
         ))
     }
 }

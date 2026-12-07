@@ -266,3 +266,106 @@ pub fn assert_golden_body(case: &str, actual: &Html) {
         actual.as_str()
     );
 }
+
+/// Cuts every `<tag>` element whose opening tag or content contains `marker`, with everything inside it.
+fn cut_elements(html: &str, tag: &str, marker: &str) -> String {
+    let (open_tag, close_tag) = (format!("<{tag}"), format!("</{tag}>"));
+    let mut out = String::new();
+    let mut rest = html;
+    while let Some(at) = rest.find(marker) {
+        let start = rest[..at]
+            .rfind(&open_tag)
+            .expect("an element before the marker");
+        out.push_str(&rest[..start]);
+        let mut depth = 0usize;
+        let mut i = start;
+        loop {
+            let open = rest[i..].find(&open_tag).map(|p| p + i);
+            let close = rest[i..].find(&close_tag).map(|p| p + i);
+            match (open, close) {
+                (Some(o), Some(c)) if o < c => {
+                    depth += 1;
+                    i = o + open_tag.len();
+                }
+                (_, Some(c)) => {
+                    depth -= 1;
+                    i = c + close_tag.len();
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                _ => panic!("unbalanced <{tag}> after {marker}"),
+            }
+        }
+        rest = &rest[i..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Cuts every `<script>` that contains `text`.
+fn cut_scripts(html: &str, text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = html;
+    while let Some(at) = rest.find(text) {
+        let start = rest[..at]
+            .rfind("<script")
+            .expect("a <script> before the text");
+        let end = at + rest[at..].find("</script>").expect("a </script>") + 9;
+        out.push_str(&rest[..start]);
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Like [`assert_golden_body`], leaving out what other crates fill in and the signed stream name,
+/// which carries a signature. A marker cuts the `<div>` around it, `a:text` the `<a>` and `button:text` the `<button>`,
+/// `script:text` the `<script>` containing `text`.
+#[track_caller]
+pub fn assert_golden_body_without(case: &str, actual: &Html, markers: &[&str]) {
+    let strip = |doc: &str| {
+        let mut body = scrub_document(body_of(doc));
+        for marker in markers {
+            body = match marker.split_once(':') {
+                Some(("script", text)) => cut_scripts(&body, text),
+                Some((tag @ ("a" | "button"), text)) => cut_elements(&body, tag, text),
+                _ => cut_elements(&body, "div", marker),
+            };
+        }
+        let mut result = String::new();
+        let mut rest = body.as_str();
+        while let Some(i) = rest.find("signed-stream-name=\"") {
+            let (head, tail) = rest.split_at(i + 20);
+            result.push_str(head);
+            rest = &tail[tail.find('"').unwrap_or(0)..];
+        }
+        result.push_str(rest);
+        normalize(&result.replace("<li></li>", ""))
+    };
+    let expected = GOLDEN
+        .get(case)
+        .unwrap_or_else(|| panic!("no golden case {case}"));
+    assert!(
+        !expected.starts_with("ERROR"),
+        "golden {case} failed in Ruby: {expected}"
+    );
+    let (actual_n, expected_n) = (strip(actual.as_str()), strip(expected));
+    if actual_n != expected_n {
+        let at = actual_n
+            .bytes()
+            .zip(expected_n.bytes())
+            .position(|(a, e)| a != e)
+            .unwrap_or(actual_n.len().min(expected_n.len()));
+        let around = |s: &str| {
+            let from = s.floor_char_boundary(at.saturating_sub(60));
+            let to = s.floor_char_boundary((at + 400).min(s.len()));
+            s[from..to].to_string()
+        };
+        panic!(
+            "case {case} differs at byte {at}\nactual:   ...{}\nexpected: ...{}",
+            around(&actual_n),
+            around(&expected_n)
+        );
+    }
+}

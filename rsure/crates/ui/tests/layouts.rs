@@ -4,14 +4,16 @@
 mod common;
 
 use common::*;
-use kernel::auth::flash::Flash;
+use kernel::{auth::flash::Flash, hooks::Hooks};
 use ui::{
     html::Html,
     layouts::{
-        AuthTab, Layout, LayoutUser, Legal, MenuUser, NavItem, Page, Slots,
+        AuthTab, Layout, LayoutUser, Legal, MenuUser, NavItem, Page, Slots, family_stream,
+        layout_slots,
         parts::{footer, nav_item},
     },
 };
+use uuid::Uuid;
 
 fn legal(privacy: Option<&str>, terms: Option<&str>) -> Legal {
     Legal {
@@ -359,12 +361,51 @@ fn application_renders_what_the_slots_and_page_provide() {
     assert_selector_text(&html, "[data-breadcrumbs] span.text-primary", "Accounts");
 }
 
-#[test]
-fn the_pending_hooks_seam_leaves_every_slot_empty() {
-    let slots = Slots::pending_hooks();
+const SECRET: &str = "test-secret-key-base";
 
-    assert!(slots.sidebar_accounts.is_empty() && slots.sidebar_accounts_mobile.is_empty());
-    assert!(slots.sync_toast.is_empty() && slots.stream_source.is_empty());
+async fn state_with(hooks: Hooks) -> (kernel::AppState, kernel::test_support::TestDb) {
+    let db = kernel::test_support::test_db().await;
+    let mut state = kernel::test_support::app_state(&db);
+    state.hooks = std::sync::Arc::new(hooks);
+    (state, db)
+}
+
+#[tokio::test]
+async fn slots_come_from_the_registered_hooks_and_the_family_stream() {
+    let mut hooks = Hooks::default();
+    hooks.set_sidebar_accounts(|_state, context| async move {
+        Ok(format!("<ul id='accounts-{}'></ul>", context.user_id))
+    });
+    hooks.set_sync_toast(|_state, _context| async move { Ok("<i id='toast'></i>".to_string()) });
+    let (state, _db) = state_with(hooks).await;
+    let (family, user) = (Uuid::from_u128(1), Uuid::from_u128(2));
+
+    let slots = layout_slots(&state, family, user).await;
+
+    assert_eq!(
+        format!("<ul id='accounts-{user}'></ul>"),
+        slots.sidebar_accounts.0
+    );
+    assert_eq!(slots.sidebar_accounts, slots.sidebar_accounts_mobile);
+    assert_eq!("<i id='toast'></i>", slots.sync_toast.0);
+    assert_eq!(
+        kernel::events::turbo_stream_source(SECRET, &family_stream(family)),
+        slots.stream_source.0
+    );
+}
+
+#[tokio::test]
+async fn empty_hooks_leave_the_slots_empty_and_a_failing_hook_does_not_break_the_page() {
+    let (state, _db) = state_with(Hooks::default()).await;
+    let slots = layout_slots(&state, Uuid::nil(), Uuid::nil()).await;
+    assert!(slots.sidebar_accounts.is_empty() && slots.sync_toast.is_empty());
+    assert!(!slots.stream_source.is_empty());
+
+    let mut hooks = Hooks::default();
+    hooks.set_sidebar_accounts(|_s, _c| async { anyhow::bail!("boom") });
+    let (state, _db) = state_with(hooks).await;
+    let slots = layout_slots(&state, Uuid::nil(), Uuid::nil()).await;
+    assert!(slots.sidebar_accounts.is_empty());
 }
 
 #[test]
@@ -453,4 +494,43 @@ fn the_layouts_without_a_user_match_what_sure_renders() {
     assert_golden_body("layout_auth", &layout.auth(&page()));
     assert_golden_body("layout_wizard", &layout.wizard(&page()));
     assert_golden_body("layout_print", &layout.print(&page()));
+}
+
+#[test]
+fn the_application_layout_matches_what_sure_renders_around_the_account_sidebar() {
+    kernel::i18n::ensure_loaded();
+    let mut layout = signed_in();
+    let user = layout.user.as_mut().unwrap();
+    user.id = "11111111-1111-4111-8111-111111111111".into();
+    user.menu.session_path = "/sessions/22222222-2222-4222-8222-222222222222".into();
+    layout.csrf_token = None;
+    layout.current_path = "/".into();
+    layout.slots.stream_source = Html::raw(
+        "<turbo-cable-stream-source channel=\"Turbo::StreamsChannel\" signed-stream-name=\"x\"></turbo-cable-stream-source>",
+    );
+    // Ruby rendered without a request: its path is "/" but its full path is empty.
+    let page = Page::new(Html::raw("<p>Body</p>"))
+        .breadcrumbs(&[("Home", Some("/")), ("Application", None)]);
+    let rendered = layout.application(&page);
+    let rendered = Html::raw(
+        rendered
+            .as_str()
+            .replace("?return_to=%2F\"", "?return_to=\""),
+    );
+
+    assert_golden_body_without(
+        "layout_application",
+        &rendered,
+        &[
+            "id=\"account-sidebar-tabs\"",
+            // Menu entries for features RSure does not ship.
+            "href=\"/changelog\"",
+            "a:href=\"/bills\"",
+            "button:toggleRightSidebar",
+            "data-app-layout-target=\"rightSidebar\"",
+            "a:href=\"/chats\"",
+            "data-controller=\"release-highlight\"",
+            "script:Expand/Collapse all for the account sidebar",
+        ],
+    );
 }

@@ -53,6 +53,16 @@ pub fn asset_path(logical: &str) -> Option<String> {
         .map(|a| format!("{PREFIX}{}", fingerprinted(a.logical, a.digest)))
 }
 
+/// Every asset as `(fingerprinted URL, bytes)`, for writing a static copy of the site.
+pub fn all() -> impl Iterator<Item = (String, &'static [u8])> {
+    ASSETS.iter().map(|a| {
+        (
+            format!("{PREFIX}{}", fingerprinted(a.logical, a.digest)),
+            a.bytes,
+        )
+    })
+}
+
 /// The content of an asset, from its fingerprinted URL.
 pub fn asset_bytes(url: &str) -> Option<&'static [u8]> {
     BY_URL_PATH.get(url.strip_prefix(PREFIX)?).map(|a| a.bytes)
