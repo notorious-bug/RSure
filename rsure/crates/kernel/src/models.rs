@@ -10,6 +10,7 @@
 mod delegated;
 mod enums;
 mod family;
+mod family_merchant;
 mod finders;
 mod rails_zones;
 mod rows;
@@ -21,6 +22,7 @@ mod user;
 pub use delegated::{Accountable, AccountableType, Entryable, EntryableType};
 pub use enums::*;
 pub use family::TimeZoneError;
+pub use family_merchant::{COLORS as MERCHANT_COLORS, FamilyMerchant, NO_MERCHANT_FILTER_VALUE};
 pub use rows::*;
 pub use session::{INACTIVITY_TIMEOUT, SESSION_TOUCH_INTERVAL};
 pub use settings::{ONBOARDING_STATES, PageCacheSetting, Settings};
