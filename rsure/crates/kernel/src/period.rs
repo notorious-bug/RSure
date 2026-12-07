@@ -3,6 +3,12 @@
 //! Nothing here reads the system clock for the family's date: callers pass "today"
 //! (`today_in(families.timezone)`), so the results are the same in tests and in production.
 
+mod series;
+mod trend;
+
+pub use series::{Series, SeriesError, SeriesValue};
+pub use trend::{Amount, Direction, Trend};
+
 use std::cmp::Ordering;
 use std::fmt;
 
@@ -406,6 +412,112 @@ impl Period {
                 ("end_date", &i18n::l_date(self.end_date, format)),
             ],
         )
+    }
+}
+
+/// The raw request and user values `Periodable#set_period` reads.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PeriodParams<'a> {
+    pub start_date: Option<&'a str>,
+    pub end_date: Option<&'a str>,
+    /// `params[:period]`.
+    pub period: Option<&'a str>,
+    /// `users.default_period`.
+    pub default_period: Option<&'a str>,
+}
+
+/// The family facts a period depends on.
+#[derive(Debug, Clone, Copy)]
+pub struct PeriodContext {
+    pub today: NaiveDate,
+    pub month_start_day: u32,
+    pub earliest_activity_date: Option<NaiveDate>,
+    pub oldest_entry_date: Option<NaiveDate>,
+}
+
+impl Default for PeriodContext {
+    fn default() -> Self {
+        PeriodContext {
+            today: NaiveDate::default(),
+            month_start_day: 1,
+            earliest_activity_date: None,
+            oldest_entry_date: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PeriodSelection {
+    pub period: Period,
+    /// A valid `period` param is saved as the user's `default_period`.
+    pub persist_default: Option<String>,
+}
+
+fn present(value: Option<&str>) -> Option<&str> {
+    value.filter(|v| !v.trim().is_empty())
+}
+
+fn parse_date(text: &str) -> Option<NaiveDate> {
+    [
+        "%Y-%m-%d",
+        "%Y/%m/%d",
+        "%d-%m-%Y",
+        "%d %b %Y",
+        "%b %d, %Y",
+        "%B %d, %Y",
+    ]
+    .iter()
+    .find_map(|format| NaiveDate::parse_from_str(text.trim(), format).ok())
+}
+
+impl Period {
+    /// Which period a request asks for: `start_date` and `end_date` together win (a bad or backwards
+    /// range gives the last 30 days), then `period`, then the user's default; an unknown key gives the last 30 days.
+    pub fn from_params(params: &PeriodParams, context: &PeriodContext) -> PeriodSelection {
+        let last_30_days = || Period::from_key("last_30_days", context.today).expect("preset key");
+
+        if let (Some(start), Some(end)) = (present(params.start_date), present(params.end_date)) {
+            let custom = parse_date(start)
+                .zip(parse_date(end))
+                .and_then(|(start, end)| Period::custom(start, end).ok());
+            return PeriodSelection {
+                period: custom.unwrap_or_else(last_30_days),
+                persist_default: None,
+            };
+        }
+
+        let (key, persist_default) = match present(params.period) {
+            Some(key) => (Some(key), Period::valid_key(key).then(|| key.to_string())),
+            None => (present(params.default_period), None),
+        };
+        let period = match key {
+            Some("current_month") => Some(Period::current_month_for(
+                context.month_start_day,
+                context.today,
+            )),
+            Some("last_month") => Some(Period::last_month_for(
+                context.month_start_day,
+                context.today,
+            )),
+            Some("all_time") => Some(Period::all_time(
+                context.today,
+                context.earliest_activity_date,
+                context.oldest_entry_date,
+            )),
+            Some(key) => Period::from_key(key, context.today).ok(),
+            None => None,
+        };
+        match period {
+            Some(period) => PeriodSelection {
+                period,
+                persist_default,
+            },
+            // Sure raises InvalidKeyError after saving the param; an unknown key is never saved.
+            None => PeriodSelection {
+                period: last_30_days(),
+                persist_default,
+            },
+        }
     }
 }
 
