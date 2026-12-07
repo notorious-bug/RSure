@@ -9,6 +9,7 @@ pub mod helpers;
 pub mod html;
 pub mod i18n;
 pub mod icons;
+pub mod languages;
 pub mod money_field;
 pub mod pagination;
 pub mod partials;
