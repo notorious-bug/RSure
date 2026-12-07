@@ -10,4 +10,28 @@ How it was made:
 
 Loading it: the file runs `SELECT pg_catalog.set_config('search_path', '', false)`, which empties the search path for the rest of that session. Load it on a connection that is closed afterwards, never on a pooled one that is reused.
 
-<!-- WS-00 adds the Rust type of every in-scope column whose mapping isn't obvious below. -->
+## Rust types of non-obvious columns
+
+The row structs in `crates/kernel/src/models/rows.rs` use runtime `query_as` with `FromRow`, one struct per in-scope table.
+
+| PostgreSQL | Rust | Notes |
+| --- | --- | --- |
+| `uuid` | `uuid::Uuid` | Every primary and foreign key except `settings.id`. |
+| `bigint` (`settings.id`) | `i64` | The only non-UUID primary key. |
+| `numeric(p,s)` | `rust_decimal::Decimal` | Never `f64`. Amounts are `numeric(19,4)`, rates and quantities use the wider scales. |
+| `jsonb` | `serde_json::Value` | Typed getters wrap the ones that matter: `users.preferences` (`Preferences`) and the `families` settings. |
+| `character varying[]`, `text[]` | `Vec<String>` | |
+| `timestamp(6) without time zone` | `chrono::NaiveDateTime` | Rails stores UTC. |
+| `date` | `chrono::NaiveDate` | |
+| string columns with a closed set (`accounts.status`, `syncs.status`, `users.role`, ...) | enums in `models/enums.rs` | Stored as `varchar`, decoded by a `string_enum!` type. |
+| `entries.kind`-like open sets (`transactions.kind`) | `TransactionKind` | Lenient: unknown values decode to `Unknown`, because the fixtures carry the retired kinds `payment` and `transfer`. |
+| `merchants.type` | `merchant_type: MerchantType` | `type` is a Rust keyword. |
+| `syncs` | `SyncRecord` | Avoids shadowing `std::marker::Sync`. |
+| generated columns (`accounts.classification`, the `balances` start and end columns) | plain field | Read-only: writers must leave them out of INSERT and UPDATE. |
+
+Nullability follows the schema, not the Rails model: a nullable column is an `Option`, even where Sure's validations make it effectively required (`entries.date`, `trades.qty`, `trades.price`).
+
+`users.email`, `first_name`, `last_name` and `sessions.user_agent` are encrypted by Sure in production (ActiveRecord encryption). The structs expose the stored text unchanged; the fixtures are plaintext.
+
+The `settings` table holds YAML written by rails-settings-cached (`--- true`). Use `Settings::get` and `Settings::set` instead of reading `value` directly. Keys of the `dynamic:` prefix are user-defined fields.
+
