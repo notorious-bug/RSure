@@ -265,13 +265,13 @@ pub fn button_to(href: &str, method: &str, button_attrs: &Attrs, content: &Html)
         button_attrs.clone().set("type", "submit")
     };
     out.push_str(&content_tag("button", &attrs, content).0);
-    if method != "get" {
-        if let Some(token) = context::csrf_token() {
-            out.push_str(&format!(
-                "<input type=\"hidden\" name=\"authenticity_token\" value=\"{}\" autocomplete=\"off\" />",
-                escape(&token)
-            ));
-        }
+    if method != "get"
+        && let Some(token) = context::csrf_token()
+    {
+        out.push_str(&format!(
+            "<input type=\"hidden\" name=\"authenticity_token\" value=\"{}\" autocomplete=\"off\" />",
+            escape(&token)
+        ));
     }
     out.push_str("</form>");
     Html(out)

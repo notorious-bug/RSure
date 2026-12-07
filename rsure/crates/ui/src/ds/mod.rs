@@ -5,3 +5,6 @@ pub mod alert;
 pub mod button;
 mod buttonish;
 pub mod link;
+pub mod pill;
+pub mod progress_ring;
+pub mod simple;
