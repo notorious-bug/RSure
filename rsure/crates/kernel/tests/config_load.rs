@@ -1,7 +1,6 @@
 //! `Config::load`: a TOML file plus environment variables, the environment winning.
 
 use std::collections::HashMap;
-use std::io::Write;
 
 use kernel::config::{Config, ConfigError};
 
