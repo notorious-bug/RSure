@@ -2756,6 +2756,7 @@ dependencies = [
  "http-body-util",
  "insta",
  "kernel",
+ "rust_decimal",
  "scraper",
  "serde_json",
  "sha1",

@@ -9,7 +9,12 @@ use scraper::{ElementRef, Html as Dom, Selector};
 use ui::html::Html;
 
 static GOLDEN: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../golden/components.json")).expect("golden json")
+    let mut all: BTreeMap<String, String> =
+        serde_json::from_str(include_str!("../golden/components.json")).expect("golden json");
+    let more: BTreeMap<String, String> =
+        serde_json::from_str(include_str!("../golden/components2.json")).expect("golden json 2");
+    all.extend(more);
+    all
 });
 
 pub fn dom(html: &Html) -> Dom {

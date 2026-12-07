@@ -17,6 +17,7 @@ fn extra_class(opts: &Attrs) -> &str {
 #[derive(Clone, Debug)]
 pub struct Segment {
     label: String,
+    label_html: Option<Html>,
     active: bool,
     href: Option<String>,
     opts: Attrs,
@@ -26,9 +27,18 @@ impl Segment {
     pub fn new(label: &str) -> Self {
         Segment {
             label: label.into(),
+            label_html: None,
             active: false,
             href: None,
             opts: Attrs::new(),
+        }
+    }
+
+    /// A segment whose label is markup (an icon beside text), already escaped.
+    pub fn new_html(label: Html) -> Self {
+        Segment {
+            label_html: Some(label),
+            ..Segment::new("")
         }
     }
 
@@ -89,7 +99,10 @@ impl SegmentedControl {
                 },
                 extra_class(&segment.opts),
             ]);
-            let label = Html::text(&segment.label);
+            let label = segment
+                .label_html
+                .clone()
+                .unwrap_or_else(|| Html::text(&segment.label));
             let attrs = Attrs::new().set("class", classes);
             let rest = segment.opts.except("class");
             inner.push_str(&match &segment.href {

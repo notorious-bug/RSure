@@ -31,3 +31,13 @@ pub fn t_html(key: &str, args: &[(&str, &dyn Display)]) -> Html {
         .collect();
     Html::raw(t_with(key, &args))
 }
+
+/// `t(key, default:)`: the translation, or `default` when the key is missing.
+pub fn t_or(key: &str, default: &str) -> String {
+    kernel::i18n::ensure_loaded();
+    if kernel::i18n::has_key(&kernel::i18n::current_locale(), key) {
+        kernel::i18n::t(key)
+    } else {
+        default.to_string()
+    }
+}
