@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::enums::*;
+use crate::encryption::{EncryptedEmail, EncryptedText};
 
 /// Row of `families`.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow, Serialize, Deserialize)]
@@ -60,12 +61,12 @@ pub struct User {
     pub default_account_id: Option<Uuid>,
     pub default_account_order: Option<String>,
     pub default_period: String,
-    pub email: Option<String>,
+    pub email: Option<EncryptedEmail>,
     pub family_id: Uuid,
-    pub first_name: Option<String>,
+    pub first_name: Option<EncryptedText>,
     pub goals: Option<Vec<String>>,
     pub last_login_at: Option<NaiveDateTime>,
-    pub last_name: Option<String>,
+    pub last_name: Option<EncryptedText>,
     pub last_viewed_chat_id: Option<Uuid>,
     pub locale: Option<String>,
     pub onboarded_at: Option<NaiveDateTime>,
@@ -85,7 +86,7 @@ pub struct User {
     pub show_sidebar: Option<bool>,
     pub theme: Option<String>,
     pub ui_layout: Option<UiLayout>,
-    pub unconfirmed_email: Option<String>,
+    pub unconfirmed_email: Option<EncryptedEmail>,
     pub updated_at: NaiveDateTime,
     pub webauthn_id: Option<String>,
 }
@@ -102,7 +103,7 @@ pub struct Session {
     pub prev_transaction_page_params: Option<serde_json::Value>,
     pub subscribed_at: Option<NaiveDateTime>,
     pub updated_at: NaiveDateTime,
-    pub user_agent: Option<String>,
+    pub user_agent: Option<EncryptedText>,
     pub user_id: Uuid,
 }
 

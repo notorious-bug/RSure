@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use super::rows::Session;
 use crate::db::Db;
+use crate::encryption::EncryptedText;
 
 pub const INACTIVITY_TIMEOUT: Duration = Duration::days(30);
 
@@ -47,7 +48,7 @@ impl Session {
              VALUES ($1, $2, $3, $4, $5, $5) RETURNING *",
         )
         .bind(user_id)
-        .bind(user_agent)
+        .bind(user_agent.map(EncryptedText::from))
         .bind(ip_address)
         .bind(digest)
         .bind(now)

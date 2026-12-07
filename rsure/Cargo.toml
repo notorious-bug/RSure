@@ -29,6 +29,7 @@ market-data = { path = "crates/market-data" }
 
 # Third-party
 anyhow = "1"
+aes-gcm = "0.11"
 askama = "0.16"
 async-stream = "0.3"
 axum = { version = "0.8", features = ["macros"] }
@@ -38,10 +39,12 @@ bcrypt = "0.19"
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
+flate2 = "1"
 futures = "0.3"
 hmac = "0.13"
 http-body-util = "0.1"
 insta = "1"
+pbkdf2 = "0.13"
 rand = "0.10"
 rust_decimal = { version = "1", features = ["serde-with-str"] }
 rust_decimal_macros = "1"
