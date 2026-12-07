@@ -8,6 +8,7 @@ pub mod encryption;
 pub mod error;
 pub mod events;
 pub mod fx;
+mod health;
 pub mod hooks;
 pub mod i18n;
 pub mod jobs;
@@ -33,4 +34,9 @@ pub struct AppState {
 /// The kernel's own routes: `GET /up` and `GET /streams/{signed_stream}`.
 pub fn routes() -> axum::Router<AppState> {
     axum::Router::new()
+        .route("/up", axum::routing::get(health::up))
+        .route(
+            "/streams/{signed_stream}",
+            axum::routing::get(events::stream),
+        )
 }
