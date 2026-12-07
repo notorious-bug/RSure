@@ -19,6 +19,7 @@ pub mod money;
 pub mod period;
 pub mod periodable;
 pub mod policy;
+pub mod pwa;
 pub mod sync;
 pub mod test_support;
 pub mod uuid_format;
@@ -36,7 +37,7 @@ pub struct AppState {
     pub events: events::Events,
 }
 
-/// The kernel's own routes: `GET /up` and `GET /streams/{signed_stream}`.
+/// The kernel's own routes: `GET /up`, `GET /streams/{signed_stream}` and the PWA files.
 pub fn routes() -> axum::Router<AppState> {
     axum::Router::new()
         .route("/up", axum::routing::get(health::up))
@@ -44,4 +45,5 @@ pub fn routes() -> axum::Router<AppState> {
             "/streams/{signed_stream}",
             axum::routing::get(events::stream),
         )
+        .merge(pwa::routes())
 }

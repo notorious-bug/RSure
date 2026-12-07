@@ -1,0 +1,69 @@
+name: RSure
+
+# Every cargo command goes through rsure/devtools/cargo, so CI runs in the same image
+# (rsure/devtools/Containerfile.dev), against the same kind of PostgreSQL server, with the same
+# arguments as a developer's machine.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "rsure/**"
+      - ".github/workflows/rsure.yml"
+  pull_request:
+    paths:
+      - "rsure/**"
+      - ".github/workflows/rsure.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rsure-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rsure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+      # The test suite creates one database per test on this server.
+      RUST_BACKTRACE: "1"
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the development image
+        run: podman build -t localhost/rsure-dev -f rsure/devtools/Containerfile.dev rsure/devtools
+
+      - name: Check formatting
+        working-directory: rsure
+        run: devtools/cargo fmt --check
+
+      - name: Lint
+        working-directory: rsure
+        run: devtools/cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        working-directory: rsure
+        run: devtools/cargo test --workspace
+
+      # `sqlx prepare --check` has nothing to check: RSure uses runtime-checked queries
+      # (`query_as` with `FromRow`), not the compile-time `query!` macros, so there is no
+      # offline query cache to keep in step with the schema.
