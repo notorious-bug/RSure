@@ -1,6 +1,7 @@
 //! Translations from Sure's YAML locale files: `t` with interpolation and plurals, `l` for dates and numbers.
 
 mod plural;
+mod strftime;
 
 use std::collections::BTreeMap;
 use std::fmt::Display;
@@ -8,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, RwLock};
 
 use anyhow::Context;
+use chrono::{NaiveDate, NaiveDateTime};
 use rust_decimal::Decimal;
 use serde_json::Value;
 
@@ -166,6 +168,81 @@ fn interpolate(text: &str, args: &[(&str, &dyn Display)]) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// Whether `locale` itself (no fallbacks) defines `key`.
+pub fn has_key(locale: &str, key: &str) -> bool {
+    let store = STORE.read().expect("locale store poisoned");
+    store
+        .locales
+        .get(locale)
+        .and_then(|tree| lookup(tree, key))
+        .is_some()
+}
+
+/// The value at `key` for the first locale of the fallback chain that defines it.
+fn find(locale: &str, key: &str) -> Option<Value> {
+    let store = STORE.read().expect("locale store poisoned");
+    fallback_chain(locale)
+        .iter()
+        .find_map(|candidate| {
+            store
+                .locales
+                .get(candidate)
+                .and_then(|tree| lookup(tree, key))
+        })
+        .cloned()
+}
+
+fn names(locale: &str) -> strftime::Names {
+    let list = |key: &str| -> Vec<String> {
+        match find(locale, key) {
+            Some(Value::Array(items)) => items
+                .into_iter()
+                .map(|item| item.as_str().unwrap_or_default().to_string())
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
+    let text = |key: &str| {
+        find(locale, key)
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default()
+    };
+    strftime::Names {
+        day_names: list("date.day_names"),
+        abbr_day_names: list("date.abbr_day_names"),
+        month_names: list("date.month_names"),
+        abbr_month_names: list("date.abbr_month_names"),
+        am: text("time.am"),
+        pm: text("time.pm"),
+    }
+}
+
+/// A named format (`date.formats.<format>`), or else `format` itself as a strftime pattern.
+fn pattern(locale: &str, scope: &str, format: &str) -> String {
+    match find(locale, &format!("{scope}.formats.{format}")) {
+        Some(Value::String(pattern)) => pattern,
+        _ => format.to_string(),
+    }
+}
+
+/// Rails' `I18n.l(date, format: …)` in the current locale.
+pub fn l_date(date: NaiveDate, format: &str) -> String {
+    l_date_in(&current_locale(), date, format)
+}
+
+pub fn l_date_in(locale: &str, date: NaiveDate, format: &str) -> String {
+    strftime::format_date(&pattern(locale, "date", format), date, &names(locale))
+}
+
+/// Rails' `I18n.l(time, format: …)` in the current locale. The time is shown as given, in UTC.
+pub fn l_time(time: NaiveDateTime, format: &str) -> String {
+    l_time_in(&current_locale(), time, format)
+}
+
+pub fn l_time_in(locale: &str, time: NaiveDateTime, format: &str) -> String {
+    strftime::format(&pattern(locale, "time", format), time, &names(locale))
 }
 
 /// `pt-BR` falls back to `pt`, then to the default locale.
