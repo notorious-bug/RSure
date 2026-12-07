@@ -1,0 +1,664 @@
+date|en|default|2027-01-05|2027-01-05
+date|en|default|2026-12-31|2026-12-31
+date|en|default|2024-02-29|2024-02-29
+date|en|default|2026-09-14|2026-09-14
+date|en|long|2027-01-05|January 05, 2027
+date|en|long|2026-12-31|December 31, 2026
+date|en|long|2024-02-29|February 29, 2024
+date|en|long|2026-09-14|September 14, 2026
+date|en|short|2027-01-05|Jan 05
+date|en|short|2026-12-31|Dec 31
+date|en|short|2024-02-29|Feb 29
+date|en|short|2026-09-14|Sep 14
+date|en|month_year|2027-01-05|January 2027
+date|en|month_year|2026-12-31|December 2026
+date|en|month_year|2024-02-29|February 2024
+date|en|month_year|2026-09-14|September 2026
+date|en|short_month_year|2027-01-05|Jan 2027
+date|en|short_month_year|2026-12-31|Dec 2026
+date|en|short_month_year|2024-02-29|Feb 2024
+date|en|short_month_year|2026-09-14|Sep 2026
+date|en|short_with_year|2027-01-05|Jan 05, 2027
+date|en|short_with_year|2026-12-31|Dec 31, 2026
+date|en|short_with_year|2024-02-29|Feb 29, 2024
+date|en|short_with_year|2026-09-14|Sep 14, 2026
+time|en|default|2027-01-05T14:07:09|Tue, 05 Jan 2027 14:07:09 +0000
+time|en|default|2026-12-31T00:30:00|Thu, 31 Dec 2026 00:30:00 +0000
+time|en|default|2026-09-14T23:59:59|Mon, 14 Sep 2026 23:59:59 +0000
+time|en|default|2026-09-14T12:00:00|Mon, 14 Sep 2026 12:00:00 +0000
+time|en|long|2027-01-05T14:07:09|January 05, 2027 14:07
+time|en|long|2026-12-31T00:30:00|December 31, 2026 00:30
+time|en|long|2026-09-14T23:59:59|September 14, 2026 23:59
+time|en|long|2026-09-14T12:00:00|September 14, 2026 12:00
+time|en|short|2027-01-05T14:07:09|05 Jan 14:07
+time|en|short|2026-12-31T00:30:00|31 Dec 00:30
+time|en|short|2026-09-14T23:59:59|14 Sep 23:59
+time|en|short|2026-09-14T12:00:00|14 Sep 12:00
+date|de|default|2027-01-05|05.01.2027
+date|de|default|2026-12-31|31.12.2026
+date|de|default|2024-02-29|29.02.2024
+date|de|default|2026-09-14|14.09.2026
+date|de|long|2027-01-05| 5. Januar 2027
+date|de|long|2026-12-31|31. Dezember 2026
+date|de|long|2024-02-29|29. Februar 2024
+date|de|long|2026-09-14|14. September 2026
+date|de|short|2027-01-05| 5. Jan
+date|de|short|2026-12-31|31. Dez
+date|de|short|2024-02-29|29. Feb
+date|de|short|2026-09-14|14. Sep
+date|de|month_year|2027-01-05|Januar 2027
+date|de|month_year|2026-12-31|Dezember 2026
+date|de|month_year|2024-02-29|Februar 2024
+date|de|month_year|2026-09-14|September 2026
+date|de|short_month_year|2027-01-05|Jan 2027
+date|de|short_month_year|2026-12-31|Dez 2026
+date|de|short_month_year|2024-02-29|Feb 2024
+date|de|short_month_year|2026-09-14|Sep 2026
+date|de|short_with_year|2027-01-05|5. Jan 2027
+date|de|short_with_year|2026-12-31|31. Dez 2026
+date|de|short_with_year|2024-02-29|29. Feb 2024
+date|de|short_with_year|2026-09-14|14. Sep 2026
+time|de|default|2027-01-05T14:07:09|Dienstag, 05. Januar 2027, 14:07 Uhr
+time|de|default|2026-12-31T00:30:00|Donnerstag, 31. Dezember 2026, 00:30 Uhr
+time|de|default|2026-09-14T23:59:59|Montag, 14. September 2026, 23:59 Uhr
+time|de|default|2026-09-14T12:00:00|Montag, 14. September 2026, 12:00 Uhr
+time|de|long|2027-01-05T14:07:09|Dienstag, 05. Januar 2027, 14:07 Uhr
+time|de|long|2026-12-31T00:30:00|Donnerstag, 31. Dezember 2026, 00:30 Uhr
+time|de|long|2026-09-14T23:59:59|Montag, 14. September 2026, 23:59 Uhr
+time|de|long|2026-09-14T12:00:00|Montag, 14. September 2026, 12:00 Uhr
+time|de|short|2027-01-05T14:07:09|05. Jan, 14:07 Uhr
+time|de|short|2026-12-31T00:30:00|31. Dez, 00:30 Uhr
+time|de|short|2026-09-14T23:59:59|14. Sep, 23:59 Uhr
+time|de|short|2026-09-14T12:00:00|14. Sep, 12:00 Uhr
+date|fr|default|2027-01-05|05/01/2027
+date|fr|default|2026-12-31|31/12/2026
+date|fr|default|2024-02-29|29/02/2024
+date|fr|default|2026-09-14|14/09/2026
+date|fr|long|2027-01-05|5 janvier 2027
+date|fr|long|2026-12-31|31 décembre 2026
+date|fr|long|2024-02-29|29 février 2024
+date|fr|long|2026-09-14|14 septembre 2026
+date|fr|short|2027-01-05|5 jan.
+date|fr|short|2026-12-31|31 déc.
+date|fr|short|2024-02-29|29 fév.
+date|fr|short|2026-09-14|14 sept.
+date|fr|month_year|2027-01-05|janvier 2027
+date|fr|month_year|2026-12-31|décembre 2026
+date|fr|month_year|2024-02-29|février 2024
+date|fr|month_year|2026-09-14|septembre 2026
+date|fr|short_month_year|2027-01-05|jan. 2027
+date|fr|short_month_year|2026-12-31|déc. 2026
+date|fr|short_month_year|2024-02-29|fév. 2024
+date|fr|short_month_year|2026-09-14|sept. 2026
+date|fr|short_with_year|2027-01-05|5 jan. 2027
+date|fr|short_with_year|2026-12-31|31 déc. 2026
+date|fr|short_with_year|2024-02-29|29 fév. 2024
+date|fr|short_with_year|2026-09-14|14 sept. 2026
+time|fr|default|2027-01-05T14:07:09|05 janvier 2027 14h 07min 09s
+time|fr|default|2026-12-31T00:30:00|31 décembre 2026 00h 30min 00s
+time|fr|default|2026-09-14T23:59:59|14 septembre 2026 23h 59min 59s
+time|fr|default|2026-09-14T12:00:00|14 septembre 2026 12h 00min 00s
+time|fr|long|2027-01-05T14:07:09|mardi 05 janvier 2027 14h07
+time|fr|long|2026-12-31T00:30:00|jeudi 31 décembre 2026 00h30
+time|fr|long|2026-09-14T23:59:59|lundi 14 septembre 2026 23h59
+time|fr|long|2026-09-14T12:00:00|lundi 14 septembre 2026 12h00
+time|fr|short|2027-01-05T14:07:09|05 jan. 14h07
+time|fr|short|2026-12-31T00:30:00|31 déc. 00h30
+time|fr|short|2026-09-14T23:59:59|14 sept. 23h59
+time|fr|short|2026-09-14T12:00:00|14 sept. 12h00
+date|es|default|2027-01-05|5/1/2027
+date|es|default|2026-12-31|31/12/2026
+date|es|default|2024-02-29|29/2/2024
+date|es|default|2026-09-14|14/9/2026
+date|es|long|2027-01-05|5 de enero de 2027
+date|es|long|2026-12-31|31 de diciembre de 2026
+date|es|long|2024-02-29|29 de febrero de 2024
+date|es|long|2026-09-14|14 de septiembre de 2026
+date|es|short|2027-01-05|5 de ene
+date|es|short|2026-12-31|31 de dic
+date|es|short|2024-02-29|29 de feb
+date|es|short|2026-09-14|14 de sep
+date|es|month_year|2027-01-05|enero de 2027
+date|es|month_year|2026-12-31|diciembre de 2026
+date|es|month_year|2024-02-29|febrero de 2024
+date|es|month_year|2026-09-14|septiembre de 2026
+date|es|short_month_year|2027-01-05|ene 2027
+date|es|short_month_year|2026-12-31|dic 2026
+date|es|short_month_year|2024-02-29|feb 2024
+date|es|short_month_year|2026-09-14|sep 2026
+date|es|short_with_year|2027-01-05|5 de ene de 2027
+date|es|short_with_year|2026-12-31|31 de dic de 2026
+date|es|short_with_year|2024-02-29|29 de feb de 2024
+date|es|short_with_year|2026-09-14|14 de sep de 2026
+time|es|default|2027-01-05T14:07:09|martes, 5 de enero de 2027 14:07:09 +0000
+time|es|default|2026-12-31T00:30:00|jueves, 31 de diciembre de 2026 00:30:00 +0000
+time|es|default|2026-09-14T23:59:59|lunes, 14 de septiembre de 2026 23:59:59 +0000
+time|es|default|2026-09-14T12:00:00|lunes, 14 de septiembre de 2026 12:00:00 +0000
+time|es|long|2027-01-05T14:07:09|5 de enero de 2027 14:07
+time|es|long|2026-12-31T00:30:00|31 de diciembre de 2026 00:30
+time|es|long|2026-09-14T23:59:59|14 de septiembre de 2026 23:59
+time|es|long|2026-09-14T12:00:00|14 de septiembre de 2026 12:00
+time|es|short|2027-01-05T14:07:09|5 de ene 14:07
+time|es|short|2026-12-31T00:30:00|31 de dic 00:30
+time|es|short|2026-09-14T23:59:59|14 de sep 23:59
+time|es|short|2026-09-14T12:00:00|14 de sep 12:00
+date|pl|default|2027-01-05|05-01-2027
+date|pl|default|2026-12-31|31-12-2026
+date|pl|default|2024-02-29|29-02-2024
+date|pl|default|2026-09-14|14-09-2026
+date|pl|long|2027-01-05|5 stycznia 2027
+date|pl|long|2026-12-31|31 grudnia 2026
+date|pl|long|2024-02-29|29 lutego 2024
+date|pl|long|2026-09-14|14 września 2026
+date|pl|short|2027-01-05|5 sty
+date|pl|short|2026-12-31|31 gru
+date|pl|short|2024-02-29|29 lut
+date|pl|short|2026-09-14|14 wrz
+date|pl|month_year|2027-01-05|stycznia 2027
+date|pl|month_year|2026-12-31|grudnia 2026
+date|pl|month_year|2024-02-29|lutego 2024
+date|pl|month_year|2026-09-14|września 2026
+date|pl|short_month_year|2027-01-05|sty 2027
+date|pl|short_month_year|2026-12-31|gru 2026
+date|pl|short_month_year|2024-02-29|lut 2024
+date|pl|short_month_year|2026-09-14|wrz 2026
+date|pl|short_with_year|2027-01-05|05 sty 2027
+date|pl|short_with_year|2026-12-31|31 gru 2026
+date|pl|short_with_year|2024-02-29|29 lut 2024
+date|pl|short_with_year|2026-09-14|14 wrz 2026
+time|pl|default|2027-01-05T14:07:09|wto, 5 sty 2027 14:07:09 +0000
+time|pl|default|2026-12-31T00:30:00|czw, 31 gru 2026 00:30:00 +0000
+time|pl|default|2026-09-14T23:59:59|pon, 14 wrz 2026 23:59:59 +0000
+time|pl|default|2026-09-14T12:00:00|pon, 14 wrz 2026 12:00:00 +0000
+time|pl|long|2027-01-05T14:07:09|5 stycznia 2027 14:07
+time|pl|long|2026-12-31T00:30:00|31 grudnia 2026 00:30
+time|pl|long|2026-09-14T23:59:59|14 września 2026 23:59
+time|pl|long|2026-09-14T12:00:00|14 września 2026 12:00
+time|pl|short|2027-01-05T14:07:09|5 sty 14:07
+time|pl|short|2026-12-31T00:30:00|31 gru 00:30
+time|pl|short|2026-09-14T23:59:59|14 wrz 23:59
+time|pl|short|2026-09-14T12:00:00|14 wrz 12:00
+date|ru|default|2027-01-05|05.01.2027
+date|ru|default|2026-12-31|31.12.2026
+date|ru|default|2024-02-29|29.02.2024
+date|ru|default|2026-09-14|14.09.2026
+date|ru|long|2027-01-05|5 января 2027
+date|ru|long|2026-12-31|31 декабря 2026
+date|ru|long|2024-02-29|29 февраля 2024
+date|ru|long|2026-09-14|14 сентября 2026
+date|ru|short|2027-01-05|5 янв.
+date|ru|short|2026-12-31|31 дек.
+date|ru|short|2024-02-29|29 февр.
+date|ru|short|2026-09-14|14 сент.
+date|ru|month_year|2027-01-05|января 2027
+date|ru|month_year|2026-12-31|декабря 2026
+date|ru|month_year|2024-02-29|февраля 2024
+date|ru|month_year|2026-09-14|сентября 2026
+date|ru|short_month_year|2027-01-05|янв. 2027
+date|ru|short_month_year|2026-12-31|дек. 2026
+date|ru|short_month_year|2024-02-29|февр. 2024
+date|ru|short_month_year|2026-09-14|сент. 2026
+date|ru|short_with_year|2027-01-05|5 янв. 2027
+date|ru|short_with_year|2026-12-31|31 дек. 2026
+date|ru|short_with_year|2024-02-29|29 февр. 2024
+date|ru|short_with_year|2026-09-14|14 сент. 2026
+time|ru|default|2027-01-05T14:07:09|Вт, 05 янв. 2027, 14:07:09 +0000
+time|ru|default|2026-12-31T00:30:00|Чт, 31 дек. 2026, 00:30:00 +0000
+time|ru|default|2026-09-14T23:59:59|Пн, 14 сент. 2026, 23:59:59 +0000
+time|ru|default|2026-09-14T12:00:00|Пн, 14 сент. 2026, 12:00:00 +0000
+time|ru|long|2027-01-05T14:07:09|05 января 2027, 14:07
+time|ru|long|2026-12-31T00:30:00|31 декабря 2026, 00:30
+time|ru|long|2026-09-14T23:59:59|14 сентября 2026, 23:59
+time|ru|long|2026-09-14T12:00:00|14 сентября 2026, 12:00
+time|ru|short|2027-01-05T14:07:09|05 янв., 14:07
+time|ru|short|2026-12-31T00:30:00|31 дек., 00:30
+time|ru|short|2026-09-14T23:59:59|14 сент., 23:59
+time|ru|short|2026-09-14T12:00:00|14 сент., 12:00
+date|ja|default|2027-01-05|2027/01/05
+date|ja|default|2026-12-31|2026/12/31
+date|ja|default|2024-02-29|2024/02/29
+date|ja|default|2026-09-14|2026/09/14
+date|ja|long|2027-01-05|2027年01月05日(火)
+date|ja|long|2026-12-31|2026年12月31日(木)
+date|ja|long|2024-02-29|2024年02月29日(木)
+date|ja|long|2026-09-14|2026年09月14日(月)
+date|ja|short|2027-01-05|01/05
+date|ja|short|2026-12-31|12/31
+date|ja|short|2024-02-29|02/29
+date|ja|short|2026-09-14|09/14
+date|ja|month_year|2027-01-05|1月 2027
+date|ja|month_year|2026-12-31|12月 2026
+date|ja|month_year|2024-02-29|2月 2024
+date|ja|month_year|2026-09-14|9月 2026
+date|ja|short_month_year|2027-01-05|1月 2027
+date|ja|short_month_year|2026-12-31|12月 2026
+date|ja|short_month_year|2024-02-29|2月 2024
+date|ja|short_month_year|2026-09-14|9月 2026
+date|ja|short_with_year|2027-01-05|2027年01月05日
+date|ja|short_with_year|2026-12-31|2026年12月31日
+date|ja|short_with_year|2024-02-29|2024年02月29日
+date|ja|short_with_year|2026-09-14|2026年09月14日
+time|ja|default|2027-01-05T14:07:09|2027年01月05日(火) 14時07分09秒 +0000
+time|ja|default|2026-12-31T00:30:00|2026年12月31日(木) 00時30分00秒 +0000
+time|ja|default|2026-09-14T23:59:59|2026年09月14日(月) 23時59分59秒 +0000
+time|ja|default|2026-09-14T12:00:00|2026年09月14日(月) 12時00分00秒 +0000
+time|ja|long|2027-01-05T14:07:09|2027/01/05 14:07
+time|ja|long|2026-12-31T00:30:00|2026/12/31 00:30
+time|ja|long|2026-09-14T23:59:59|2026/09/14 23:59
+time|ja|long|2026-09-14T12:00:00|2026/09/14 12:00
+time|ja|short|2027-01-05T14:07:09|01/05 14:07
+time|ja|short|2026-12-31T00:30:00|12/31 00:30
+time|ja|short|2026-09-14T23:59:59|09/14 23:59
+time|ja|short|2026-09-14T12:00:00|09/14 12:00
+date|zh-CN|default|2027-01-05|2027-01-05
+date|zh-CN|default|2026-12-31|2026-12-31
+date|zh-CN|default|2024-02-29|2024-02-29
+date|zh-CN|default|2026-09-14|2026-09-14
+date|zh-CN|long|2027-01-05|2027年01月05日
+date|zh-CN|long|2026-12-31|2026年12月31日
+date|zh-CN|long|2024-02-29|2024年02月29日
+date|zh-CN|long|2026-09-14|2026年09月14日
+date|zh-CN|short|2027-01-05|01月05日
+date|zh-CN|short|2026-12-31|12月31日
+date|zh-CN|short|2024-02-29|02月29日
+date|zh-CN|short|2026-09-14|09月14日
+date|zh-CN|month_year|2027-01-05|2027年01月
+date|zh-CN|month_year|2026-12-31|2026年12月
+date|zh-CN|month_year|2024-02-29|2024年02月
+date|zh-CN|month_year|2026-09-14|2026年09月
+date|zh-CN|short_month_year|2027-01-05|2027年01月
+date|zh-CN|short_month_year|2026-12-31|2026年12月
+date|zh-CN|short_month_year|2024-02-29|2024年02月
+date|zh-CN|short_month_year|2026-09-14|2026年09月
+date|zh-CN|short_with_year|2027-01-05|2027年01月05日
+date|zh-CN|short_with_year|2026-12-31|2026年12月31日
+date|zh-CN|short_with_year|2024-02-29|2024年02月29日
+date|zh-CN|short_with_year|2026-09-14|2026年09月14日
+time|zh-CN|default|2027-01-05T14:07:09|2027年01月05日 星期二 14:07:09
+time|zh-CN|default|2026-12-31T00:30:00|2026年12月31日 星期四 00:30:00
+time|zh-CN|default|2026-09-14T23:59:59|2026年09月14日 星期一 23:59:59
+time|zh-CN|default|2026-09-14T12:00:00|2026年09月14日 星期一 12:00:00
+time|zh-CN|long|2027-01-05T14:07:09|2027年01月05日 14:07
+time|zh-CN|long|2026-12-31T00:30:00|2026年12月31日 00:30
+time|zh-CN|long|2026-09-14T23:59:59|2026年09月14日 23:59
+time|zh-CN|long|2026-09-14T12:00:00|2026年09月14日 12:00
+time|zh-CN|short|2027-01-05T14:07:09|01月05日 14:07
+time|zh-CN|short|2026-12-31T00:30:00|12月31日 00:30
+time|zh-CN|short|2026-09-14T23:59:59|09月14日 23:59
+time|zh-CN|short|2026-09-14T12:00:00|09月14日 12:00
+date|pt-BR|default|2027-01-05|05/01/2027
+date|pt-BR|default|2026-12-31|31/12/2026
+date|pt-BR|default|2024-02-29|29/02/2024
+date|pt-BR|default|2026-09-14|14/09/2026
+date|pt-BR|long|2027-01-05|05 de janeiro de 2027
+date|pt-BR|long|2026-12-31|31 de dezembro de 2026
+date|pt-BR|long|2024-02-29|29 de fevereiro de 2024
+date|pt-BR|long|2026-09-14|14 de setembro de 2026
+date|pt-BR|short|2027-01-05|05 de janeiro
+date|pt-BR|short|2026-12-31|31 de dezembro
+date|pt-BR|short|2024-02-29|29 de fevereiro
+date|pt-BR|short|2026-09-14|14 de setembro
+date|pt-BR|month_year|2027-01-05|janeiro de 2027
+date|pt-BR|month_year|2026-12-31|dezembro de 2026
+date|pt-BR|month_year|2024-02-29|fevereiro de 2024
+date|pt-BR|month_year|2026-09-14|setembro de 2026
+date|pt-BR|short_month_year|2027-01-05|jan 2027
+date|pt-BR|short_month_year|2026-12-31|dez 2026
+date|pt-BR|short_month_year|2024-02-29|fev 2024
+date|pt-BR|short_month_year|2026-09-14|set 2026
+date|pt-BR|short_with_year|2027-01-05|05 jan 2027
+date|pt-BR|short_with_year|2026-12-31|31 dez 2026
+date|pt-BR|short_with_year|2024-02-29|29 fev 2024
+date|pt-BR|short_with_year|2026-09-14|14 set 2026
+time|pt-BR|default|2027-01-05T14:07:09|ter, 05 de janeiro de 2027, 14:07:09 +0000
+time|pt-BR|default|2026-12-31T00:30:00|qui, 31 de dezembro de 2026, 00:30:00 +0000
+time|pt-BR|default|2026-09-14T23:59:59|seg, 14 de setembro de 2026, 23:59:59 +0000
+time|pt-BR|default|2026-09-14T12:00:00|seg, 14 de setembro de 2026, 12:00:00 +0000
+time|pt-BR|long|2027-01-05T14:07:09|05 de janeiro de 2027, 14:07
+time|pt-BR|long|2026-12-31T00:30:00|31 de dezembro de 2026, 00:30
+time|pt-BR|long|2026-09-14T23:59:59|14 de setembro de 2026, 23:59
+time|pt-BR|long|2026-09-14T12:00:00|14 de setembro de 2026, 12:00
+time|pt-BR|short|2027-01-05T14:07:09|05 de janeiro, 14:07
+time|pt-BR|short|2026-12-31T00:30:00|31 de dezembro, 00:30
+time|pt-BR|short|2026-09-14T23:59:59|14 de setembro, 23:59
+time|pt-BR|short|2026-09-14T12:00:00|14 de setembro, 12:00
+date|fi|default|2027-01-05|5.1.2027
+date|fi|default|2026-12-31|31.12.2026
+date|fi|default|2024-02-29|29.2.2024
+date|fi|default|2026-09-14|14.9.2026
+date|fi|long|2027-01-05|05. tammikuuta 2027
+date|fi|long|2026-12-31|31. joulukuuta 2026
+date|fi|long|2024-02-29|29. helmikuuta 2024
+date|fi|long|2026-09-14|14. syyskuuta 2026
+date|fi|short|2027-01-05|05. tammi
+date|fi|short|2026-12-31|31. joulu
+date|fi|short|2024-02-29|29. helmi
+date|fi|short|2026-09-14|14. syys
+date|fi|month_year|2027-01-05|tammikuu 2027
+date|fi|month_year|2026-12-31|joulukuu 2026
+date|fi|month_year|2024-02-29|helmikuu 2024
+date|fi|month_year|2026-09-14|syyskuu 2026
+date|fi|short_month_year|2027-01-05|tammi 2027
+date|fi|short_month_year|2026-12-31|joulu 2026
+date|fi|short_month_year|2024-02-29|helmi 2024
+date|fi|short_month_year|2026-09-14|syys 2026
+date|fi|short_with_year|2027-01-05|05. tammi 2027
+date|fi|short_with_year|2026-12-31|31. joulu 2026
+date|fi|short_with_year|2024-02-29|29. helmi 2024
+date|fi|short_with_year|2026-09-14|14. syys 2026
+time|fi|default|2027-01-05T14:07:09|tiistai  5. tammikuuta 2027 14:07:09 +0000
+time|fi|default|2026-12-31T00:30:00|torstai 31. joulukuuta 2026 00:30:00 +0000
+time|fi|default|2026-09-14T23:59:59|maanantai 14. syyskuuta 2026 23:59:59 +0000
+time|fi|default|2026-09-14T12:00:00|maanantai 14. syyskuuta 2026 12:00:00 +0000
+time|fi|long|2027-01-05T14:07:09| 5. tammikuuta 2027 14.07
+time|fi|long|2026-12-31T00:30:00|31. joulukuuta 2026 00.30
+time|fi|long|2026-09-14T23:59:59|14. syyskuuta 2026 23.59
+time|fi|long|2026-09-14T12:00:00|14. syyskuuta 2026 12.00
+time|fi|short|2027-01-05T14:07:09| 5.01. 14.07
+time|fi|short|2026-12-31T00:30:00|31.12. 00.30
+time|fi|short|2026-09-14T23:59:59|14.09. 23.59
+time|fi|short|2026-09-14T12:00:00|14.09. 12.00
+date|eu|default|2027-01-05|2027/01/ 5
+date|eu|default|2026-12-31|2026/12/31
+date|eu|default|2024-02-29|2024/02/29
+date|eu|default|2026-09-14|2026/09/14
+date|eu|long|2027-01-05|2027(e)ko Urtarrilak  5
+date|eu|long|2026-12-31|2026(e)ko Abenduak 31
+date|eu|long|2024-02-29|2024(e)ko Otsailak 29
+date|eu|long|2026-09-14|2026(e)ko Irailak 14
+date|eu|short|2027-01-05|Urt  5
+date|eu|short|2026-12-31|Aben 31
+date|eu|short|2024-02-29|Ots 29
+date|eu|short|2026-09-14|Ira 14
+date|eu|month_year|2027-01-05|Urtarrila 2027
+date|eu|month_year|2026-12-31|Abendua 2026
+date|eu|month_year|2024-02-29|Otsaila 2024
+date|eu|month_year|2026-09-14|Iraila 2026
+date|eu|short_month_year|2027-01-05|Urt 2027
+date|eu|short_month_year|2026-12-31|Aben 2026
+date|eu|short_month_year|2024-02-29|Ots 2024
+date|eu|short_month_year|2026-09-14|Ira 2026
+date|eu|short_with_year|2027-01-05|2027(e)ko Urt 5
+date|eu|short_with_year|2026-12-31|2026(e)ko Aben 31
+date|eu|short_with_year|2024-02-29|2024(e)ko Ots 29
+date|eu|short_with_year|2026-09-14|2026(e)ko Ira 14
+time|eu|default|2027-01-05T14:07:09|Asteartea, 2027(e)ko Urtarrilaren  5 14:07:09 +0000
+time|eu|default|2026-12-31T00:30:00|Osteguna, 2026(e)ko Abenduaren 31 00:30:00 +0000
+time|eu|default|2026-09-14T23:59:59|Astelehena, 2026(e)ko Irailaren 14 23:59:59 +0000
+time|eu|default|2026-09-14T12:00:00|Astelehena, 2026(e)ko Irailaren 14 12:00:00 +0000
+time|eu|long|2027-01-05T14:07:09|2027(e)ko Urtarrilaren  5,  14:07
+time|eu|long|2026-12-31T00:30:00|2026(e)ko Abenduaren 31,  00:30
+time|eu|long|2026-09-14T23:59:59|2026(e)ko Irailaren 14,  23:59
+time|eu|long|2026-09-14T12:00:00|2026(e)ko Irailaren 14,  12:00
+time|eu|short|2027-01-05T14:07:09|Urt  5, 14:07
+time|eu|short|2026-12-31T00:30:00|Aben 31, 00:30
+time|eu|short|2026-09-14T23:59:59|Ira 14, 23:59
+time|eu|short|2026-09-14T12:00:00|Ira 14, 12:00
+date|ar|default|2027-01-05|05-01-2027
+date|ar|default|2026-12-31|31-12-2026
+date|ar|default|2024-02-29|29-02-2024
+date|ar|default|2026-09-14|14-09-2026
+date|ar|long|2027-01-05| 5 يناير، 2027
+date|ar|long|2026-12-31|31 ديسمبر، 2026
+date|ar|long|2024-02-29|29 فبراير، 2024
+date|ar|long|2026-09-14|14 سبتمبر، 2026
+date|ar|short|2027-01-05| 5 يناير
+date|ar|short|2026-12-31|31 ديسمبر
+date|ar|short|2024-02-29|29 فبراير
+date|ar|short|2026-09-14|14 سبتمبر
+date|ar|month_year|2027-01-05|يناير 2027
+date|ar|month_year|2026-12-31|ديسمبر 2026
+date|ar|month_year|2024-02-29|فبراير 2024
+date|ar|month_year|2026-09-14|سبتمبر 2026
+date|ar|short_month_year|2027-01-05|يناير 2027
+date|ar|short_month_year|2026-12-31|ديسمبر 2026
+date|ar|short_month_year|2024-02-29|فبراير 2024
+date|ar|short_month_year|2026-09-14|سبتمبر 2026
+date|ar|short_with_year|2027-01-05|5 يناير، 2027
+date|ar|short_with_year|2026-12-31|31 ديسمبر، 2026
+date|ar|short_with_year|2024-02-29|29 فبراير، 2024
+date|ar|short_with_year|2026-09-14|14 سبتمبر، 2026
+time|ar|default|2027-01-05T14:07:09|الثّلاثاء 05 يناير 2027 14:07:09 UTC
+time|ar|default|2026-12-31T00:30:00|الخميس 31 ديسمبر 2026 00:30:00 UTC
+time|ar|default|2026-09-14T23:59:59|الإثنين 14 سبتمبر 2026 23:59:59 UTC
+time|ar|default|2026-09-14T12:00:00|الإثنين 14 سبتمبر 2026 12:00:00 UTC
+time|ar|long|2027-01-05T14:07:09|05 يناير 2027 14:07
+time|ar|long|2026-12-31T00:30:00|31 ديسمبر 2026 00:30
+time|ar|long|2026-09-14T23:59:59|14 سبتمبر 2026 23:59
+time|ar|long|2026-09-14T12:00:00|14 سبتمبر 2026 12:00
+time|ar|short|2027-01-05T14:07:09|05 يناير 14:07
+time|ar|short|2026-12-31T00:30:00|31 ديسمبر 00:30
+time|ar|short|2026-09-14T23:59:59|14 سبتمبر 23:59
+time|ar|short|2026-09-14T12:00:00|14 سبتمبر 12:00
+date|it|default|2027-01-05|05/01/2027
+date|it|default|2026-12-31|31/12/2026
+date|it|default|2024-02-29|29/02/2024
+date|it|default|2026-09-14|14/09/2026
+date|it|long|2027-01-05|05 gennaio 2027
+date|it|long|2026-12-31|31 dicembre 2026
+date|it|long|2024-02-29|29 febbraio 2024
+date|it|long|2026-09-14|14 settembre 2026
+date|it|short|2027-01-05|05 gen
+date|it|short|2026-12-31|31 dic
+date|it|short|2024-02-29|29 feb
+date|it|short|2026-09-14|14 set
+date|it|month_year|2027-01-05|gennaio 2027
+date|it|month_year|2026-12-31|dicembre 2026
+date|it|month_year|2024-02-29|febbraio 2024
+date|it|month_year|2026-09-14|settembre 2026
+date|it|short_month_year|2027-01-05|gen 2027
+date|it|short_month_year|2026-12-31|dic 2026
+date|it|short_month_year|2024-02-29|feb 2024
+date|it|short_month_year|2026-09-14|set 2026
+date|it|short_with_year|2027-01-05|05 gen 2027
+date|it|short_with_year|2026-12-31|31 dic 2026
+date|it|short_with_year|2024-02-29|29 feb 2024
+date|it|short_with_year|2026-09-14|14 set 2026
+time|it|default|2027-01-05T14:07:09|mar 05 gen 2027, 14:07:09 +0000
+time|it|default|2026-12-31T00:30:00|gio 31 dic 2026, 00:30:00 +0000
+time|it|default|2026-09-14T23:59:59|lun 14 set 2026, 23:59:59 +0000
+time|it|default|2026-09-14T12:00:00|lun 14 set 2026, 12:00:00 +0000
+time|it|long|2027-01-05T14:07:09|05 gennaio 2027 14:07
+time|it|long|2026-12-31T00:30:00|31 dicembre 2026 00:30
+time|it|long|2026-09-14T23:59:59|14 settembre 2026 23:59
+time|it|long|2026-09-14T12:00:00|14 settembre 2026 12:00
+time|it|short|2027-01-05T14:07:09|05 gen 14:07
+time|it|short|2026-12-31T00:30:00|31 dic 00:30
+time|it|short|2026-09-14T23:59:59|14 set 23:59
+time|it|short|2026-09-14T12:00:00|14 set 12:00
+date|nl|default|2027-01-05|05-01-2027
+date|nl|default|2026-12-31|31-12-2026
+date|nl|default|2024-02-29|29-02-2024
+date|nl|default|2026-09-14|14-09-2026
+date|nl|long|2027-01-05| 5 Januari 2027
+date|nl|long|2026-12-31|31 December 2026
+date|nl|long|2024-02-29|29 Februari 2024
+date|nl|long|2026-09-14|14 September 2026
+date|nl|short|2027-01-05| 5 Jan
+date|nl|short|2026-12-31|31 Dec
+date|nl|short|2024-02-29|29 Feb
+date|nl|short|2026-09-14|14 Sep
+date|nl|month_year|2027-01-05|Januari 2027
+date|nl|month_year|2026-12-31|December 2026
+date|nl|month_year|2024-02-29|Februari 2024
+date|nl|month_year|2026-09-14|September 2026
+date|nl|short_month_year|2027-01-05|Jan 2027
+date|nl|short_month_year|2026-12-31|Dec 2026
+date|nl|short_month_year|2024-02-29|Feb 2024
+date|nl|short_month_year|2026-09-14|Sep 2026
+date|nl|short_with_year|2027-01-05|5 Jan 2027
+date|nl|short_with_year|2026-12-31|31 Dec 2026
+date|nl|short_with_year|2024-02-29|29 Feb 2024
+date|nl|short_with_year|2026-09-14|14 Sep 2026
+time|nl|default|2027-01-05T14:07:09|Di 05 Jan 2027 14:07:09 UTC
+time|nl|default|2026-12-31T00:30:00|Do 31 Dec 2026 00:30:00 UTC
+time|nl|default|2026-09-14T23:59:59|Ma 14 Sep 2026 23:59:59 UTC
+time|nl|default|2026-09-14T12:00:00|Ma 14 Sep 2026 12:00:00 UTC
+time|nl|long|2027-01-05T14:07:09|05 Januari 2027 14:07
+time|nl|long|2026-12-31T00:30:00|31 December 2026 00:30
+time|nl|long|2026-09-14T23:59:59|14 September 2026 23:59
+time|nl|long|2026-09-14T12:00:00|14 September 2026 12:00
+time|nl|short|2027-01-05T14:07:09|05 Jan 14:07
+time|nl|short|2026-12-31T00:30:00|31 Dec 00:30
+time|nl|short|2026-09-14T23:59:59|14 Sep 23:59
+time|nl|short|2026-09-14T12:00:00|14 Sep 12:00
+date|tr|default|2027-01-05|05.01.2027
+date|tr|default|2026-12-31|31.12.2026
+date|tr|default|2024-02-29|29.02.2024
+date|tr|default|2026-09-14|14.09.2026
+date|tr|long|2027-01-05| 5 Ocak 2027 Salı
+date|tr|long|2026-12-31|31 Aralık 2026 Perşembe
+date|tr|long|2024-02-29|29 Şubat 2024 Perşembe
+date|tr|long|2026-09-14|14 Eylül 2026 Pazartesi
+date|tr|short|2027-01-05| 5 Oca
+date|tr|short|2026-12-31|31 Ara
+date|tr|short|2024-02-29|29 Şub
+date|tr|short|2026-09-14|14 Eyl
+date|tr|month_year|2027-01-05|Ocak 2027
+date|tr|month_year|2026-12-31|Aralık 2026
+date|tr|month_year|2024-02-29|Şubat 2024
+date|tr|month_year|2026-09-14|Eylül 2026
+date|tr|short_month_year|2027-01-05|Oca 2027
+date|tr|short_month_year|2026-12-31|Ara 2026
+date|tr|short_month_year|2024-02-29|Şub 2024
+date|tr|short_month_year|2026-09-14|Eyl 2026
+date|tr|short_with_year|2027-01-05|5 Oca 2027
+date|tr|short_with_year|2026-12-31|31 Ara 2026
+date|tr|short_with_year|2024-02-29|29 Şub 2024
+date|tr|short_with_year|2026-09-14|14 Eyl 2026
+time|tr|default|2027-01-05T14:07:09|Sal 05.Oca.27 14:07
+time|tr|default|2026-12-31T00:30:00|Prş 31.Ara.26 00:30
+time|tr|default|2026-09-14T23:59:59|Pzt 14.Eyl.26 23:59
+time|tr|default|2026-09-14T12:00:00|Pzt 14.Eyl.26 12:00
+time|tr|long|2027-01-05T14:07:09| 5 Ocak 2027, Salı, 14:07
+time|tr|long|2026-12-31T00:30:00|31 Aralık 2026, Perşembe, 00:30
+time|tr|long|2026-09-14T23:59:59|14 Eylül 2026, Pazartesi, 23:59
+time|tr|long|2026-09-14T12:00:00|14 Eylül 2026, Pazartesi, 12:00
+time|tr|short|2027-01-05T14:07:09| 5 Ocak, 14:07
+time|tr|short|2026-12-31T00:30:00|31 Aralık, 00:30
+time|tr|short|2026-09-14T23:59:59|14 Eylül, 23:59
+time|tr|short|2026-09-14T12:00:00|14 Eylül, 12:00
+date|uk|default|2027-01-05|05.01.2027
+date|uk|default|2026-12-31|31.12.2026
+date|uk|default|2024-02-29|29.02.2024
+date|uk|default|2026-09-14|14.09.2026
+date|uk|long|2027-01-05|05 Січня 2027
+date|uk|long|2026-12-31|31 Грудня 2026
+date|uk|long|2024-02-29|29 Лютого 2024
+date|uk|long|2026-09-14|14 Вересня 2026
+date|uk|short|2027-01-05|05 січ.
+date|uk|short|2026-12-31|31 груд.
+date|uk|short|2024-02-29|29 лют.
+date|uk|short|2026-09-14|14 вер.
+date|uk|month_year|2027-01-05|01.2027
+date|uk|month_year|2026-12-31|12.2026
+date|uk|month_year|2024-02-29|02.2024
+date|uk|month_year|2026-09-14|09.2026
+date|uk|short_month_year|2027-01-05|січ. 2027
+date|uk|short_month_year|2026-12-31|груд. 2026
+date|uk|short_month_year|2024-02-29|лют. 2024
+date|uk|short_month_year|2026-09-14|вер. 2026
+date|uk|short_with_year|2027-01-05|05 січ. 2027
+date|uk|short_with_year|2026-12-31|31 груд. 2026
+date|uk|short_with_year|2024-02-29|29 лют. 2024
+date|uk|short_with_year|2026-09-14|14 вер. 2026
+time|uk|default|2027-01-05T14:07:09|вт., 05 січ. 2027, 14:07:09 +0000
+time|uk|default|2026-12-31T00:30:00|чт., 31 груд. 2026, 00:30:00 +0000
+time|uk|default|2026-09-14T23:59:59|пн., 14 вер. 2026, 23:59:59 +0000
+time|uk|default|2026-09-14T12:00:00|пн., 14 вер. 2026, 12:00:00 +0000
+time|uk|long|2027-01-05T14:07:09|05 Січня 2027, 14:07
+time|uk|long|2026-12-31T00:30:00|31 Грудня 2026, 00:30
+time|uk|long|2026-09-14T23:59:59|14 Вересня 2026, 23:59
+time|uk|long|2026-09-14T12:00:00|14 Вересня 2026, 12:00
+time|uk|short|2027-01-05T14:07:09|05 січ., 14:07
+time|uk|short|2026-12-31T00:30:00|31 груд., 00:30
+time|uk|short|2026-09-14T23:59:59|14 вер., 23:59
+time|uk|short|2026-09-14T12:00:00|14 вер., 12:00
+date|ca|default|2027-01-05|05-01-2027
+date|ca|default|2026-12-31|31-12-2026
+date|ca|default|2024-02-29|29-02-2024
+date|ca|default|2026-09-14|14-09-2026
+date|ca|long|2027-01-05|05 de Gener de 2027
+date|ca|long|2026-12-31|31 de Desembre de 2026
+date|ca|long|2024-02-29|29 de Febrer de 2024
+date|ca|long|2026-09-14|14 de Setembre de 2026
+date|ca|short|2027-01-05|05 de Gen
+date|ca|short|2026-12-31|31 de Des
+date|ca|short|2024-02-29|29 de Feb
+date|ca|short|2026-09-14|14 de Set
+date|ca|month_year|2027-01-05|Gener de 2027
+date|ca|month_year|2026-12-31|Desembre de 2026
+date|ca|month_year|2024-02-29|Febrer de 2024
+date|ca|month_year|2026-09-14|Setembre de 2026
+date|ca|short_month_year|2027-01-05|Gen de 2027
+date|ca|short_month_year|2026-12-31|Des de 2026
+date|ca|short_month_year|2024-02-29|Feb de 2024
+date|ca|short_month_year|2026-09-14|Set de 2026
+date|ca|short_with_year|2027-01-05|05 Gen 2027
+date|ca|short_with_year|2026-12-31|31 Des 2026
+date|ca|short_with_year|2024-02-29|29 Feb 2024
+date|ca|short_with_year|2026-09-14|14 Set 2026
+time|ca|default|2027-01-05T14:07:09|Dimarts, 05 de Gener de 2027 14:07:09 +0000
+time|ca|default|2026-12-31T00:30:00|Dijous, 31 de Desembre de 2026 00:30:00 +0000
+time|ca|default|2026-09-14T23:59:59|Dilluns, 14 de Setembre de 2026 23:59:59 +0000
+time|ca|default|2026-09-14T12:00:00|Dilluns, 14 de Setembre de 2026 12:00:00 +0000
+time|ca|long|2027-01-05T14:07:09|05 de Gener de 2027 14:07
+time|ca|long|2026-12-31T00:30:00|31 de Desembre de 2026 00:30
+time|ca|long|2026-09-14T23:59:59|14 de Setembre de 2026 23:59
+time|ca|long|2026-09-14T12:00:00|14 de Setembre de 2026 12:00
+time|ca|short|2027-01-05T14:07:09|05 de Gen 14:07
+time|ca|short|2026-12-31T00:30:00|31 de Des 00:30
+time|ca|short|2026-09-14T23:59:59|14 de Set 23:59
+time|ca|short|2026-09-14T12:00:00|14 de Set 12:00
+date|hu|default|2027-01-05|2027.01.05.
+date|hu|default|2026-12-31|2026.12.31.
+date|hu|default|2024-02-29|2024.02.29.
+date|hu|default|2026-09-14|2026.09.14.
+date|hu|long|2027-01-05|2027. január  5.
+date|hu|long|2026-12-31|2026. december 31.
+date|hu|long|2024-02-29|2024. február 29.
+date|hu|long|2026-09-14|2026. szeptember 14.
+date|hu|short|2027-01-05|jan.  5.
+date|hu|short|2026-12-31|dec. 31.
+date|hu|short|2024-02-29|febr. 29.
+date|hu|short|2026-09-14|szept. 14.
+date|hu|month_year|2027-01-05|január 2027
+date|hu|month_year|2026-12-31|december 2026
+date|hu|month_year|2024-02-29|február 2024
+date|hu|month_year|2026-09-14|szeptember 2026
+date|hu|short_month_year|2027-01-05|jan. 2027
+date|hu|short_month_year|2026-12-31|dec. 2026
+date|hu|short_month_year|2024-02-29|febr. 2024
+date|hu|short_month_year|2026-09-14|szept. 2026
+date|hu|short_with_year|2027-01-05|2027. jan. 05.
+date|hu|short_with_year|2026-12-31|2026. dec. 31.
+date|hu|short_with_year|2024-02-29|2024. febr. 29.
+date|hu|short_with_year|2026-09-14|2026. szept. 14.
+time|hu|default|2027-01-05T14:07:09|2027. jan.  5., 14:07
+time|hu|default|2026-12-31T00:30:00|2026. dec. 31., 00:30
+time|hu|default|2026-09-14T23:59:59|2026. szept. 14., 23:59
+time|hu|default|2026-09-14T12:00:00|2026. szept. 14., 12:00
+time|hu|long|2027-01-05T14:07:09|2027. január  5., kedd, 14:07
+time|hu|long|2026-12-31T00:30:00|2026. december 31., csütörtök, 00:30
+time|hu|long|2026-09-14T23:59:59|2026. szeptember 14., hétfő, 23:59
+time|hu|long|2026-09-14T12:00:00|2026. szeptember 14., hétfő, 12:00
+time|hu|short|2027-01-05T14:07:09|jan.  5., 14:07
+time|hu|short|2026-12-31T00:30:00|dec. 31., 00:30
+time|hu|short|2026-09-14T23:59:59|szept. 14., 23:59
+time|hu|short|2026-09-14T12:00:00|szept. 14., 12:00
+date|de|%A %a %B %b %d %e %-d %j %y %Y %m %-m|2027-01-05|Dienstag Di Januar Jan 05  5 5 005 27 2027 01 1
+date|de|%A %a %B %b %d %e %-d %j %y %Y %m %-m|2026-12-31|Donnerstag Do Dezember Dez 31 31 31 365 26 2026 12 12
+date|de|%A %a %B %b %d %e %-d %j %y %Y %m %-m|2024-02-29|Donnerstag Do Februar Feb 29 29 29 060 24 2024 02 2
+date|de|%A %a %B %b %d %e %-d %j %y %Y %m %-m|2026-09-14|Montag Mo September Sep 14 14 14 257 26 2026 09 9
+date|de|%^a %^B %e;%-e;%_d;%03d|2027-01-05|DI JANUAR  5;5; 5;005
+date|de|%^a %^B %e;%-e;%_d;%03d|2026-12-31|DO DEZEMBER 31;31;31;031
+date|de|%^a %^B %e;%-e;%_d;%03d|2024-02-29|DO FEBRUAR 29;29;29;029
+date|de|%^a %^B %e;%-e;%_d;%03d|2026-09-14|MO SEPTEMBER 14;14;14;014
+time|es|%H:%M:%S %I %l %p %P %z %Z %-H %y|2027-01-05T14:07:09|14:07:09 02  2 PM pm +0000 UTC 14 27
+time|es|%H:%M:%S %I %l %p %P %z %Z %-H %y|2026-12-31T00:30:00|00:30:00 12 12 AM am +0000 UTC 0 26
+time|es|%H:%M:%S %I %l %p %P %z %Z %-H %y|2026-09-14T23:59:59|23:59:59 11 11 PM pm +0000 UTC 23 26
+time|es|%H:%M:%S %I %l %p %P %z %Z %-H %y|2026-09-14T12:00:00|12:00:00 12 12 PM pm +0000 UTC 12 26
+time|es|%A, %d. %B %Y %I:%M %p|2027-01-05T14:07:09|martes, 05. enero 2027 02:07 PM
+time|es|%A, %d. %B %Y %I:%M %p|2026-12-31T00:30:00|jueves, 31. diciembre 2026 12:30 AM
+time|es|%A, %d. %B %Y %I:%M %p|2026-09-14T23:59:59|lunes, 14. septiembre 2026 11:59 PM
+time|es|%A, %d. %B %Y %I:%M %p|2026-09-14T12:00:00|lunes, 14. septiembre 2026 12:00 PM
