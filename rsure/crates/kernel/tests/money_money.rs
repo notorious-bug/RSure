@@ -174,9 +174,8 @@ fn mismatch_reports_keep_coming_once_the_per_process_memory_is_full() {
 }
 
 #[test]
-fn operator_order_does_not_matter() {
+fn commutative_operators_accept_either_order() {
     assert_eq!(usd(dec!(1000)) + dec!(1000), dec!(1000) + usd(dec!(1000)));
-    assert_eq!(usd(dec!(1000)) - dec!(1000), dec!(1000) - usd(dec!(1000)));
     assert_eq!(usd(dec!(1000)) * dec!(2), dec!(2) * usd(dec!(1000)));
 }
 

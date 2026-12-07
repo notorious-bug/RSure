@@ -98,3 +98,25 @@ fn today_in_follows_the_time_zone() {
         date(2026, 12, 31)
     );
 }
+
+/// Rails friendly zone names (still stored by older rows) resolve like `ActiveSupport::TimeZone[...]`;
+/// the expected dates come from running that in Ruby at 2026-12-31 23:30 UTC.
+#[test]
+fn today_in_accepts_rails_friendly_zone_names() {
+    let at = DateTime::parse_from_rfc3339("2026-12-31T23:30:00Z")
+        .unwrap()
+        .to_utc();
+
+    assert_eq!(
+        today_in_at("Pacific Time (US & Canada)", at),
+        date(2026, 12, 31)
+    );
+    assert_eq!(
+        today_in_at("Eastern Time (US & Canada)", at),
+        date(2026, 12, 31)
+    );
+    assert_eq!(today_in_at("Rome", at), date(2027, 1, 1));
+    assert_eq!(today_in_at("Berlin", at), date(2027, 1, 1));
+    assert_eq!(today_in_at("Kolkata", at), date(2027, 1, 1));
+    assert_eq!(today_in_at("UTC", at), date(2026, 12, 31));
+}
