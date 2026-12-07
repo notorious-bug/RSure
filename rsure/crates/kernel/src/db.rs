@@ -89,3 +89,92 @@ async fn check_sure_version(db: &Db) -> Result<(), PrepareError> {
         }),
     }
 }
+
+/// Namespaces of Sure's `pg_advisory_xact_lock(namespace, hashtext(key))` calls.
+pub mod lock_namespace {
+    /// `Budget::RolloverCalculator::LOCK_NAMESPACE`, keyed by the rollover chain.
+    pub const BUDGET_ROLLOVER: i32 = 1_920_231_276;
+    /// `PageCache::PAGE_LOCK_NAMESPACE`, keyed by the page cache key.
+    pub const PAGE_CACHE: i32 = 4015;
+    /// `RecurringTransaction::Allocator::ENTRY_LOCK_NAMESPACE`.
+    pub const RECURRING_ENTRY: i32 = 8311;
+    /// `Rule::POSITION_LOCK_NAMESPACE`, keyed by the family id.
+    pub const RULE_POSITION: i32 = 4013;
+}
+
+/// `User::FIRST_USER_ROLE_LOCK_KEY`, taken with the single-bigint form.
+pub const FIRST_USER_ROLE_LOCK_KEY: i64 = 8_391_247;
+
+/// `pg_advisory_xact_lock(namespace, hashtext(key))`, released when the transaction ends. Pass the
+/// transaction as `&mut *tx`.
+pub async fn advisory_xact_lock(
+    tx: &mut sqlx::PgConnection,
+    namespace: i32,
+    key: &str,
+) -> sqlx::Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
+        .bind(namespace)
+        .bind(key)
+        .execute(tx)
+        .await?;
+    Ok(())
+}
+
+/// `pg_try_advisory_xact_lock(namespace, hashtext(key))`: whether the lock was taken.
+pub async fn try_advisory_xact_lock(
+    tx: &mut sqlx::PgConnection,
+    namespace: i32,
+    key: &str,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1, hashtext($2))")
+        .bind(namespace)
+        .bind(key)
+        .fetch_one(tx)
+        .await
+}
+
+/// `pg_advisory_xact_lock(a, b)` with two integers, as `RecurringTransaction::Allocator` does.
+pub async fn advisory_xact_lock_ints(
+    tx: &mut sqlx::PgConnection,
+    namespace: i32,
+    id: i32,
+) -> sqlx::Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1, $2)")
+        .bind(namespace)
+        .bind(id)
+        .execute(tx)
+        .await?;
+    Ok(())
+}
+
+/// `pg_advisory_xact_lock(key)` with one bigint.
+pub async fn advisory_xact_lock_bigint(tx: &mut sqlx::PgConnection, key: i64) -> sqlx::Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(key)
+        .execute(tx)
+        .await?;
+    Ok(())
+}
+
+/// `pg_try_advisory_xact_lock(key)` with one bigint: whether the lock was taken.
+pub async fn try_advisory_xact_lock_bigint(
+    tx: &mut sqlx::PgConnection,
+    key: i64,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
+        .bind(key)
+        .fetch_one(tx)
+        .await
+}
+
+/// The bigint key Sure derives from a text, `Digest::SHA1.hexdigest(text).to_i(16) % (2**63)`
+/// (`Goal.whole_account_claim_lock_key`, `lock_auto_match_transfers!`): the low 63 bits of the
+/// digest.
+pub fn digest_lock_key(text: &str) -> i64 {
+    use sha1::{Digest, Sha1};
+    let digest = Sha1::digest(text.as_bytes());
+    let low: [u8; 8] = digest[12..20]
+        .try_into()
+        .expect("a SHA-1 digest has 20 bytes");
+    (u64::from_be_bytes(low) & (i64::MAX as u64)) as i64
+}

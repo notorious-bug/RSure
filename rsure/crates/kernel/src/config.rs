@@ -5,6 +5,9 @@ use std::path::PathBuf;
 
 use crate::encryption::Encryption;
 
+mod load;
+pub use load::{ConfigError, DEFAULT_BIND, DEFAULT_DATA_DIR};
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub bind: SocketAddr,

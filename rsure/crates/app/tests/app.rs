@@ -1,0 +1,143 @@
+//! The assembled app: panic handling, `/up`, the command line and a real server.
+
+use app::cli::{Cli, Command, UserCommand};
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use clap::Parser;
+use kernel::test_support::{self, empty_db};
+use tower::ServiceExt;
+
+async fn get(router: Router, path: &str) -> StatusCode {
+    router
+        .oneshot(Request::get(path).body(Body::empty()).unwrap())
+        .await
+        .unwrap()
+        .status()
+}
+
+#[tokio::test]
+async fn a_panicking_handler_answers_500_instead_of_dropping_the_connection() {
+    let router = Router::new().route("/boom", axum::routing::get(|| async { panic!("boom") }));
+
+    assert_eq!(
+        get(app::with_layers(router), "/boom").await,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+}
+
+#[tokio::test]
+async fn up_answers_200_through_the_whole_app() {
+    let db = test_support::test_db().await;
+    let state = test_support::app_state(&db);
+
+    assert_eq!(get(app::app(state), "/up").await, StatusCode::OK);
+}
+
+#[test]
+fn the_command_line_parses_serve_and_user_commands() {
+    let cli = Cli::parse_from(["rsure", "--config", "a.toml", "serve"]);
+    assert!(matches!(cli.command, Command::Serve));
+    assert_eq!(cli.config.as_deref(), Some(std::path::Path::new("a.toml")));
+
+    let cli = Cli::parse_from([
+        "rsure",
+        "user",
+        "create",
+        "--email",
+        "a@b.c",
+        "--password",
+        "pw",
+    ]);
+    assert!(matches!(
+        cli.command,
+        Command::User {
+            command: UserCommand::Create { .. }
+        }
+    ));
+
+    let cli = Cli::parse_from(["rsure", "user", "reset-password", "--email", "a@b.c"]);
+    assert!(matches!(
+        cli.command,
+        Command::User {
+            command: UserCommand::ResetPassword { password: None, .. }
+        }
+    ));
+}
+
+#[tokio::test]
+async fn user_create_then_reset_password_changes_what_signs_in() {
+    let db = empty_db().await;
+    kernel::db::prepare(&db).await.unwrap();
+
+    let message =
+        app::cli::create_user(&db, "Ada@Example.com", "first-password", Some("Ada"), None)
+            .await
+            .unwrap();
+    assert!(message.contains("ada@example.com"), "{message}");
+    assert!(
+        kernel::auth::users::authenticate_by_email(&db, "ada@example.com", "first-password")
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    app::cli::reset_password(&db, "ada@example.com", "second-password")
+        .await
+        .unwrap();
+    assert!(
+        kernel::auth::users::authenticate_by_email(&db, "ada@example.com", "first-password")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        kernel::auth::users::authenticate_by_email(&db, "ada@example.com", "second-password")
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn reset_password_for_an_unknown_email_is_an_error() {
+    let db = empty_db().await;
+    kernel::db::prepare(&db).await.unwrap();
+
+    assert!(
+        app::cli::reset_password(&db, "nobody@example.com", "pw")
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn the_server_answers_up_and_shuts_down_gracefully() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let db = test_support::test_db().await;
+    let state = test_support::app_state(&db);
+    let (jobs, _) = app::registries();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(app::server::run(state, jobs, listener, async move {
+        let _ = stopped.await;
+    }));
+
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    stream
+        .write_all(b"GET /up HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut body = String::new();
+    stream.read_to_string(&mut body).await.unwrap();
+    assert!(body.starts_with("HTTP/1.1 200"), "{body}");
+
+    stop.send(()).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), server)
+        .await
+        .expect("shuts down in time")
+        .unwrap()
+        .unwrap();
+}

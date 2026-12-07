@@ -1,6 +1,300 @@
-//! In-process events (`EntryChanged`, `AccountSynced`, `FamilySynced`) and the slots
-//! feature crates fill at start-up (`AccountTabs`, `LayoutSlots`, `HoldingsMaterializer`).
+//! In-process events (`EntryChanged`, `AccountSynced`, `FamilySynced`) and the slots feature
+//! crates fill at start-up (`AccountTabs`, `LayoutSlots`, `HoldingsMaterializer`).
+//!
+//! Crates register in `register_hooks`; the app then shares the finished [`Hooks`] through
+//! `AppState`. Handlers run one after another in registration order, and an error in one doesn't
+//! stop the others: the `fire_*` methods return the errors for the caller to log or act on.
+
+use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use chrono::NaiveDate;
+use rust_decimal::Decimal;
+use uuid::Uuid;
+
+use crate::AppState;
+use crate::models::AccountableType;
+
+pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+type Handler<E> = Arc<dyn Fn(AppState, E) -> BoxFuture<anyhow::Result<()>> + Send + Sync>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryChange {
+    Created,
+    Updated,
+    Deleted,
+}
+
+/// An entry was written. Fired by the entry service functions after they call `sync::request`.
+#[derive(Debug, Clone)]
+pub struct EntryChanged {
+    pub family_id: Uuid,
+    pub account_id: Uuid,
+    pub entry_id: Uuid,
+    pub change: EntryChange,
+    pub date: NaiveDate,
+}
+
+/// The balance engine finished recalculating an account.
+#[derive(Debug, Clone)]
+pub struct AccountSynced {
+    pub family_id: Uuid,
+    pub account_id: Uuid,
+    pub sync_id: Uuid,
+}
+
+/// The balance engine finished recalculating every account of a family.
+#[derive(Debug, Clone)]
+pub struct FamilySynced {
+    pub family_id: Uuid,
+}
+
+/// What a tab, sidebar or toast renderer is asked about.
+#[derive(Debug, Clone)]
+pub struct AccountContext {
+    pub family_id: Uuid,
+    pub account_id: Uuid,
+}
+
+/// What a layout slot is rendered for.
+#[derive(Debug, Clone)]
+pub struct LayoutContext {
+    pub family_id: Uuid,
+    pub user_id: Uuid,
+}
+
+type Renderer<C> = Arc<dyn Fn(AppState, C) -> BoxFuture<anyhow::Result<String>> + Send + Sync>;
+
+/// A tab of the account page.
+#[derive(Clone)]
+pub struct AccountTab {
+    /// The `tab` query parameter and the session's preferred-tab value, such as `activity`.
+    pub key: String,
+    /// Translation key of the tab title.
+    pub label_key: String,
+    /// Tabs show in ascending order.
+    pub order: i32,
+    render: Renderer<AccountContext>,
+}
+
+impl AccountTab {
+    pub fn new<F, Fut>(key: &str, label_key: &str, order: i32, render: F) -> Self
+    where
+        F: Fn(AppState, AccountContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = anyhow::Result<String>> + Send + 'static,
+    {
+        Self {
+            key: key.to_string(),
+            label_key: label_key.to_string(),
+            order,
+            render: Arc::new(move |state, context| Box::pin(render(state, context))),
+        }
+    }
+
+    /// The tab's HTML.
+    pub async fn render(&self, state: AppState, context: AccountContext) -> anyhow::Result<String> {
+        (self.render)(state, context).await
+    }
+}
+
+/// Which account the holdings are wanted for, and from when.
+#[derive(Debug, Clone)]
+pub struct HoldingsRequest {
+    pub family_id: Uuid,
+    pub account_id: Uuid,
+    pub window_start: Option<NaiveDate>,
+}
+
+/// The non-cash part of an account's balance on each date of the window.
+pub type HoldingsValues = BTreeMap<NaiveDate, Decimal>;
+
+type Materializer = Arc<
+    dyn Fn(AppState, HoldingsRequest) -> BoxFuture<anyhow::Result<HoldingsValues>> + Send + Sync,
+>;
 
 /// Everything feature crates register through `register_hooks`.
 #[derive(Default)]
-pub struct Hooks {}
+pub struct Hooks {
+    entry_changed: Vec<Handler<EntryChanged>>,
+    account_synced: Vec<Handler<AccountSynced>>,
+    family_synced: Vec<Handler<FamilySynced>>,
+    account_tabs: HashMap<AccountableType, Vec<AccountTab>>,
+    sidebar_accounts: Option<Renderer<LayoutContext>>,
+    sync_toast: Option<Renderer<LayoutContext>>,
+    holdings_materializer: Option<Materializer>,
+}
+
+fn handler<E, F, Fut>(f: F) -> Handler<E>
+where
+    F: Fn(AppState, E) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+{
+    Arc::new(move |state, event| Box::pin(f(state, event)))
+}
+
+async fn fire<E: Clone>(handlers: &[Handler<E>], state: &AppState, event: E) -> Vec<anyhow::Error> {
+    let mut errors = Vec::new();
+    for handler in handlers {
+        if let Err(error) = handler(state.clone(), event.clone()).await {
+            errors.push(error);
+        }
+    }
+    errors
+}
+
+impl Hooks {
+    pub fn on_entry_changed<F, Fut>(&mut self, f: F)
+    where
+        F: Fn(AppState, EntryChanged) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        self.entry_changed.push(handler(f));
+    }
+
+    pub fn on_account_synced<F, Fut>(&mut self, f: F)
+    where
+        F: Fn(AppState, AccountSynced) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        self.account_synced.push(handler(f));
+    }
+
+    pub fn on_family_synced<F, Fut>(&mut self, f: F)
+    where
+        F: Fn(AppState, FamilySynced) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        self.family_synced.push(handler(f));
+    }
+
+    pub async fn fire_entry_changed(
+        &self,
+        state: &AppState,
+        event: EntryChanged,
+    ) -> Vec<anyhow::Error> {
+        fire(&self.entry_changed, state, event).await
+    }
+
+    pub async fn fire_account_synced(
+        &self,
+        state: &AppState,
+        event: AccountSynced,
+    ) -> Vec<anyhow::Error> {
+        fire(&self.account_synced, state, event).await
+    }
+
+    pub async fn fire_family_synced(
+        &self,
+        state: &AppState,
+        event: FamilySynced,
+    ) -> Vec<anyhow::Error> {
+        fire(&self.family_synced, state, event).await
+    }
+
+    /// Adds a tab to the account page of every listed accountable type.
+    pub fn add_account_tab(&mut self, types: &[AccountableType], tab: AccountTab) {
+        for kind in types {
+            self.account_tabs
+                .entry(*kind)
+                .or_default()
+                .push(tab.clone());
+        }
+    }
+
+    /// The tabs of an accountable type in display order (registration order breaks ties).
+    pub fn account_tabs(&self, kind: AccountableType) -> Vec<&AccountTab> {
+        let mut tabs: Vec<&AccountTab> = self
+            .account_tabs
+            .get(&kind)
+            .map(|tabs| tabs.iter().collect())
+            .unwrap_or_default();
+        tabs.sort_by_key(|tab| tab.order);
+        tabs
+    }
+
+    /// Fills the sidebar's account list (WS-10).
+    ///
+    /// # Panics
+    /// If a provider is already registered.
+    pub fn set_sidebar_accounts<F, Fut>(&mut self, render: F)
+    where
+        F: Fn(AppState, LayoutContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = anyhow::Result<String>> + Send + 'static,
+    {
+        assert!(
+            self.sidebar_accounts.is_none(),
+            "the sidebar accounts slot is already filled"
+        );
+        self.sidebar_accounts = Some(Arc::new(move |s, c| Box::pin(render(s, c))));
+    }
+
+    /// Fills the sync toast (WS-12).
+    ///
+    /// # Panics
+    /// If a provider is already registered.
+    pub fn set_sync_toast<F, Fut>(&mut self, render: F)
+    where
+        F: Fn(AppState, LayoutContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = anyhow::Result<String>> + Send + 'static,
+    {
+        assert!(
+            self.sync_toast.is_none(),
+            "the sync toast slot is already filled"
+        );
+        self.sync_toast = Some(Arc::new(move |s, c| Box::pin(render(s, c))));
+    }
+
+    /// The sidebar's account list, or `None` while no crate fills the slot.
+    pub async fn render_sidebar_accounts(
+        &self,
+        state: AppState,
+        context: LayoutContext,
+    ) -> Option<anyhow::Result<String>> {
+        match &self.sidebar_accounts {
+            Some(render) => Some(render(state, context).await),
+            None => None,
+        }
+    }
+
+    pub async fn render_sync_toast(
+        &self,
+        state: AppState,
+        context: LayoutContext,
+    ) -> Option<anyhow::Result<String>> {
+        match &self.sync_toast {
+            Some(render) => Some(render(state, context).await),
+            None => None,
+        }
+    }
+
+    /// Registers the investment engine (WS-24), which the balance sync calls for the non-cash part
+    /// of an account's balance.
+    ///
+    /// # Panics
+    /// If one is already registered.
+    pub fn set_holdings_materializer<F, Fut>(&mut self, materialize: F)
+    where
+        F: Fn(AppState, HoldingsRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = anyhow::Result<HoldingsValues>> + Send + 'static,
+    {
+        assert!(
+            self.holdings_materializer.is_none(),
+            "the holdings materializer is already registered"
+        );
+        self.holdings_materializer = Some(Arc::new(move |s, r| Box::pin(materialize(s, r))));
+    }
+
+    /// The holdings values, or `None` when no materializer is registered (the non-cash part is 0).
+    pub async fn materialize_holdings(
+        &self,
+        state: AppState,
+        request: HoldingsRequest,
+    ) -> Option<anyhow::Result<HoldingsValues>> {
+        match &self.holdings_materializer {
+            Some(materialize) => Some(materialize(state, request).await),
+            None => None,
+        }
+    }
+}
