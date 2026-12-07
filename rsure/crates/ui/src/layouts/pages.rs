@@ -112,7 +112,7 @@ impl Layout {
             data_action_button("panel-left", "app-layout#openMobileSidebar"),
             logo("absolute left-1/2 -translate-x-1/2"),
             privacy_toggle(),
-            user_menu(&user.menu, "bottom-end", 12),
+            user_menu(&user.menu, &self.current_path, "bottom-end", 12),
         );
 
         let desktop_items: String = nav
@@ -127,7 +127,7 @@ impl Layout {
         let desktop_nav = format!(
             "<div class=\"hidden lg:block border-r border-divider\"><nav class=\"h-full flex flex-col shrink-0 w-[84px] py-4\"><div class=\"pl-2 mb-3\">{}</div><ul class=\"space-y-0.5\">{desktop_items}</ul><div class=\"pl-2 mt-auto mx-auto flex flex-col gap-2\">{help}{}</div></nav></div>",
             logo("block"),
-            user_menu(&user.menu, "right-start", 16),
+            user_menu(&user.menu, &self.current_path, "right-start", 16),
         );
 
         let sidebar_class = class_names([

@@ -495,3 +495,42 @@ fn the_layouts_without_a_user_match_what_sure_renders() {
     assert_golden_body("layout_wizard", &layout.wizard(&page()));
     assert_golden_body("layout_print", &layout.print(&page()));
 }
+
+#[test]
+fn the_application_layout_matches_what_sure_renders_around_the_account_sidebar() {
+    kernel::i18n::ensure_loaded();
+    let mut layout = signed_in();
+    let user = layout.user.as_mut().unwrap();
+    user.id = "11111111-1111-4111-8111-111111111111".into();
+    user.menu.session_path = "/sessions/22222222-2222-4222-8222-222222222222".into();
+    layout.csrf_token = None;
+    layout.current_path = "/".into();
+    layout.slots.stream_source = Html::raw(
+        "<turbo-cable-stream-source channel=\"Turbo::StreamsChannel\" signed-stream-name=\"x\"></turbo-cable-stream-source>",
+    );
+    // Ruby rendered without a request: its path is "/" but its full path is empty.
+    let page = Page::new(Html::raw("<p>Body</p>"))
+        .breadcrumbs(&[("Home", Some("/")), ("Application", None)]);
+    let rendered = layout.application(&page);
+    let rendered = Html::raw(
+        rendered
+            .as_str()
+            .replace("?return_to=%2F\"", "?return_to=\""),
+    );
+
+    assert_golden_body_without(
+        "layout_application",
+        &rendered,
+        &[
+            "id=\"account-sidebar-tabs\"",
+            // Menu entries for features RSure does not ship.
+            "href=\"/changelog\"",
+            "a:href=\"/bills\"",
+            "button:toggleRightSidebar",
+            "data-app-layout-target=\"rightSidebar\"",
+            "a:href=\"/chats\"",
+            "data-controller=\"release-highlight\"",
+            "script:Expand/Collapse all for the account sidebar",
+        ],
+    );
+}
