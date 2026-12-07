@@ -4,7 +4,8 @@
 //! (`enums`), the delegated types `Accountable` and `Entryable` (`delegated`) and finders that
 //! never return another family's rows (`finders`). Writes belong to the feature crates, which
 //! must leave generated columns alone (`accounts.classification`, the `balances` start and end
-//! columns).
+//! columns). The kernel's own models carry their logic next to the row: `family`, `user`
+//! (names, email and the `preferences` jsonb), `session`, `sync_record` and `settings`.
 
 mod delegated;
 mod enums;
@@ -12,10 +13,16 @@ mod family;
 mod finders;
 mod rails_zones;
 mod rows;
+mod session;
+mod settings;
+mod sync_record;
 mod user;
 
 pub use delegated::{Accountable, AccountableType, Entryable, EntryableType};
 pub use enums::*;
 pub use family::TimeZoneError;
 pub use rows::*;
+pub use session::{INACTIVITY_TIMEOUT, SESSION_TOUCH_INTERVAL};
+pub use settings::{ONBOARDING_STATES, PageCacheSetting, Settings};
+pub use sync_record::{NewSync, STALE_AFTER, VISIBLE_FOR};
 pub use user::{Preferences, SectionNamespace, UnknownSectionNamespace, normalize_email};
