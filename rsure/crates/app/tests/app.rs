@@ -34,6 +34,21 @@ async fn up_answers_200_through_the_whole_app() {
     assert_eq!(get(app::app(state), "/up").await, StatusCode::OK);
 }
 
+#[tokio::test]
+async fn the_pwa_files_are_served_by_the_whole_app() {
+    let db = test_support::test_db().await;
+    let state = test_support::app_state(&db);
+
+    assert_eq!(
+        get(app::app(state.clone()), "/manifest.json").await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        get(app::app(state), "/service-worker.js").await,
+        StatusCode::OK
+    );
+}
+
 #[test]
 fn the_command_line_parses_serve_and_user_commands() {
     let cli = Cli::parse_from(["rsure", "--config", "a.toml", "serve"]);

@@ -8,7 +8,6 @@ publish.workspace = true
 [dependencies]
 aes-gcm.workspace = true
 anyhow.workspace = true
-async-stream.workspace = true
 axum.workspace = true
 axum-extra.workspace = true
 base64.workspace = true
@@ -21,7 +20,6 @@ hmac.workspace = true
 pbkdf2.workspace = true
 rand.workspace = true
 rust_decimal.workspace = true
-rust_decimal_macros.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
 serde_json.workspace = true
@@ -39,6 +37,7 @@ uuid.workspace = true
 [dev-dependencies]
 http-body-util.workspace = true
 insta.workspace = true
+rust_decimal_macros.workspace = true
 
 [lints]
 workspace = true
