@@ -7,6 +7,7 @@ pub mod db;
 pub mod encryption;
 pub mod error;
 pub mod events;
+pub mod feature_flags;
 pub mod fx;
 mod health;
 pub mod hooks;
@@ -15,8 +16,10 @@ pub mod jobs;
 pub mod models;
 pub mod money;
 pub mod period;
+pub mod policy;
 pub mod sync;
 pub mod test_support;
+pub mod uuid_format;
 
 use std::sync::Arc;
 

@@ -34,6 +34,10 @@ pub enum ConfigError {
     Missing(&'static str, &'static str, &'static str),
     #[error("{0:?} is not a socket address such as 127.0.0.1:3000")]
     InvalidBind(String),
+    #[error(
+        "SURE_DEV_AUTOLOGIN signs everyone in as the first user, so it needs a loopback bind address, not {0}"
+    )]
+    AutologinNotLocal(std::net::SocketAddr),
 }
 
 pub const DEFAULT_BIND: &str = "127.0.0.1:3000";
@@ -66,7 +70,7 @@ impl Config {
         let bind = set("RSURE_BIND")
             .or(from_file.bind)
             .unwrap_or_else(|| DEFAULT_BIND.to_string());
-        let bind = bind
+        let bind: std::net::SocketAddr = bind
             .parse()
             .map_err(|_| ConfigError::InvalidBind(bind.clone()))?;
         let database_url =
@@ -89,6 +93,9 @@ impl Config {
             Some(value) => matches!(value.trim().to_lowercase().as_str(), "1" | "true" | "yes"),
             None => from_file.dev_autologin.unwrap_or(false),
         };
+        if dev_autologin && !bind.ip().is_loopback() {
+            return Err(ConfigError::AutologinNotLocal(bind));
+        }
         Ok(Self {
             bind,
             database_url,
