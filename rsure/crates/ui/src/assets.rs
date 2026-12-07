@@ -53,6 +53,11 @@ pub fn asset_path(logical: &str) -> Option<String> {
         .map(|a| format!("{PREFIX}{}", fingerprinted(a.logical, a.digest)))
 }
 
+/// The content of an asset, from its fingerprinted URL.
+pub fn asset_bytes(url: &str) -> Option<&'static [u8]> {
+    BY_URL_PATH.get(url.strip_prefix(PREFIX)?).map(|a| a.bytes)
+}
+
 /// The import map, as the JSON for `<script type="importmap">`.
 pub fn importmap_json() -> &'static str {
     IMPORTMAP_JSON
