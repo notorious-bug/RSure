@@ -4,11 +4,12 @@
 mod common;
 
 use common::*;
-use kernel::auth::flash::Flash;
+use kernel::{auth::flash::Flash, hooks::Hooks};
+use uuid::Uuid;
 use ui::{
     html::Html,
     layouts::{
-        AuthTab, Layout, LayoutUser, Legal, MenuUser, NavItem, Page, Slots,
+        AuthTab, Layout, LayoutUser, Legal, MenuUser, NavItem, Page, Slots, family_stream, layout_slots,
         parts::{footer, nav_item},
     },
 };
@@ -359,12 +360,48 @@ fn application_renders_what_the_slots_and_page_provide() {
     assert_selector_text(&html, "[data-breadcrumbs] span.text-primary", "Accounts");
 }
 
-#[test]
-fn the_pending_hooks_seam_leaves_every_slot_empty() {
-    let slots = Slots::pending_hooks();
+const SECRET: &str = "test-secret-key-base";
 
-    assert!(slots.sidebar_accounts.is_empty() && slots.sidebar_accounts_mobile.is_empty());
-    assert!(slots.sync_toast.is_empty() && slots.stream_source.is_empty());
+async fn state_with(hooks: Hooks) -> (kernel::AppState, kernel::test_support::TestDb) {
+    let db = kernel::test_support::test_db().await;
+    let mut state = kernel::test_support::app_state(&db);
+    state.hooks = std::sync::Arc::new(hooks);
+    (state, db)
+}
+
+#[tokio::test]
+async fn slots_come_from_the_registered_hooks_and_the_family_stream() {
+    let mut hooks = Hooks::default();
+    hooks.set_sidebar_accounts(|_state, context| async move {
+        Ok(format!("<ul id='accounts-{}'></ul>", context.user_id))
+    });
+    hooks.set_sync_toast(|_state, _context| async move { Ok("<i id='toast'></i>".to_string()) });
+    let (state, _db) = state_with(hooks).await;
+    let (family, user) = (Uuid::from_u128(1), Uuid::from_u128(2));
+
+    let slots = layout_slots(&state, family, user).await;
+
+    assert_eq!(format!("<ul id='accounts-{user}'></ul>"), slots.sidebar_accounts.0);
+    assert_eq!(slots.sidebar_accounts, slots.sidebar_accounts_mobile);
+    assert_eq!("<i id='toast'></i>", slots.sync_toast.0);
+    assert_eq!(
+        kernel::events::turbo_stream_source(SECRET, &family_stream(family)),
+        slots.stream_source.0
+    );
+}
+
+#[tokio::test]
+async fn empty_hooks_leave_the_slots_empty_and_a_failing_hook_does_not_break_the_page() {
+    let (state, _db) = state_with(Hooks::default()).await;
+    let slots = layout_slots(&state, Uuid::nil(), Uuid::nil()).await;
+    assert!(slots.sidebar_accounts.is_empty() && slots.sync_toast.is_empty());
+    assert!(!slots.stream_source.is_empty());
+
+    let mut hooks = Hooks::default();
+    hooks.set_sidebar_accounts(|_s, _c| async { anyhow::bail!("boom") });
+    let (state, _db) = state_with(hooks).await;
+    let slots = layout_slots(&state, Uuid::nil(), Uuid::nil()).await;
+    assert!(slots.sidebar_accounts.is_empty());
 }
 
 #[test]
