@@ -8,9 +8,14 @@
 
 mod delegated;
 mod enums;
+mod family;
 mod finders;
+mod rails_zones;
 mod rows;
+mod user;
 
 pub use delegated::{Accountable, AccountableType, Entryable, EntryableType};
 pub use enums::*;
+pub use family::TimeZoneError;
 pub use rows::*;
+pub use user::{Preferences, SectionNamespace, UnknownSectionNamespace, normalize_email};
