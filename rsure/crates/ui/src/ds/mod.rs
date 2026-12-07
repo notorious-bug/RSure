@@ -12,4 +12,5 @@ pub mod pill;
 pub mod progress_ring;
 pub mod select;
 pub mod simple;
+pub mod sparkline;
 pub mod table;
