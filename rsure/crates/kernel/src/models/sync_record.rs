@@ -59,6 +59,13 @@ impl SyncRecord {
     }
 
     pub async fn insert(db: &Db, new: NewSync) -> sqlx::Result<SyncRecord> {
+        Self::insert_in(&mut *db.acquire().await?, new).await
+    }
+
+    pub async fn insert_in(
+        conn: &mut sqlx::PgConnection,
+        new: NewSync,
+    ) -> sqlx::Result<SyncRecord> {
         sqlx::query_as(
             "INSERT INTO syncs (id, syncable_type, syncable_id, status, created_at, updated_at, pending_at, \
                syncing_at, cancel_requested_at, window_start_date, window_end_date, parent_id) \
@@ -75,7 +82,7 @@ impl SyncRecord {
         .bind(new.window_start_date)
         .bind(new.window_end_date)
         .bind(new.parent_id)
-        .fetch_one(db)
+        .fetch_one(conn)
         .await
     }
 
@@ -141,6 +148,15 @@ impl SyncRecord {
         new_start: Option<NaiveDate>,
         new_end: Option<NaiveDate>,
     ) -> sqlx::Result<()> {
+        Self::expand_window_in(&mut *db.acquire().await?, id, new_start, new_end).await
+    }
+
+    pub async fn expand_window_in(
+        conn: &mut sqlx::PgConnection,
+        id: Uuid,
+        new_start: Option<NaiveDate>,
+        new_end: Option<NaiveDate>,
+    ) -> sqlx::Result<()> {
         sqlx::query(
             "UPDATE syncs SET \
                window_start_date = CASE WHEN window_start_date IS NOT NULL AND $2::date IS NOT NULL \
@@ -154,7 +170,7 @@ impl SyncRecord {
         .bind(id)
         .bind(new_start)
         .bind(new_end)
-        .execute(db)
+        .execute(conn)
         .await?;
         Ok(())
     }
