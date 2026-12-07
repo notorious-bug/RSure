@@ -3,12 +3,54 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+use crate::encryption::Encryption;
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub bind: SocketAddr,
     pub database_url: String,
     pub data_dir: PathBuf,
-    pub secret_key: String,
+    /// Sure's `SECRET_KEY_BASE`: signs RSure's cookies and, unless the three explicit encryption
+    /// keys are set, is where the column encryption keys derive from.
+    pub secret_key_base: String,
+    /// `ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY`.
+    pub encryption_primary_key: Option<String>,
+    /// `ACTIVE_RECORD_ENCRYPTION_DETERMINISTIC_KEY`.
+    pub encryption_deterministic_key: Option<String>,
+    /// `ACTIVE_RECORD_ENCRYPTION_KEY_DERIVATION_SALT`.
+    pub encryption_key_derivation_salt: Option<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("Active Record encryption environment variables are partially configured. Missing: {}", .missing.join(", "))]
+pub struct PartialEncryptionKeys {
+    pub missing: Vec<&'static str>,
+}
+
+impl Config {
+    /// The column encryption to install, chosen as Sure's initializer does: all three explicit
+    /// keys, else keys derived from `SECRET_KEY_BASE`, else none. A partial set is an error.
+    pub fn encryption(&self) -> Result<Option<Encryption>, PartialEncryptionKeys> {
+        let given = [
+            self.encryption_primary_key.as_deref(),
+            self.encryption_deterministic_key.as_deref(),
+            self.encryption_key_derivation_salt.as_deref(),
+        ]
+        .map(|key| key.filter(|k| !k.is_empty()));
+        if let [Some(primary), Some(deterministic), Some(salt)] = given {
+            return Ok(Some(Encryption::from_keys(primary, deterministic, salt)));
+        }
+        if given.iter().any(Option::is_some) {
+            let missing = ENCRYPTION_ENV_KEYS
+                .into_iter()
+                .zip(given)
+                .filter_map(|(name, key)| key.is_none().then_some(name))
+                .collect();
+            return Err(PartialEncryptionKeys { missing });
+        }
+        Ok((!self.secret_key_base.is_empty())
+            .then(|| Encryption::from_secret_key_base(&self.secret_key_base)))
+    }
 }
 
 const ENCRYPTION_ENV_KEYS: [&str; 3] = [
