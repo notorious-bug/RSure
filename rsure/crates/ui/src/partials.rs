@@ -99,13 +99,8 @@ pub fn progress_circle(progress: f64, radius: u32, stroke: u32, color: Option<&s
     let circumference = std::f64::consts::PI * 2.0 * radius as f64;
     let percent = progress.clamp(0.0, 100.0);
     let offset = (100.0 - percent) * circumference / 100.0;
-    let center = radius as f64 + stroke as f64 / 2.0;
-    let center = if center.fract() == 0.0 {
-        format!("{}", center as i64)
-    } else {
-        ruby_f64(center)
-    };
     let size = radius * 2 + stroke;
+    let center = size / 2;
     Html(format!(
         "<svg width=\"{size}\" height=\"{size}\"><!-- Background Circle --><circle class=\"fill-transparent stroke-current text-gray-300\" r=\"{radius}\" cx=\"{center}\" cy=\"{center}\" stroke-width=\"{stroke}\"></circle><!-- Foreground Circle --><circle class=\"fill-transparent\" style=\"stroke: {}\" r=\"{radius}\" cx=\"{center}\" cy=\"{center}\" stroke-width=\"{stroke}\" stroke-dasharray=\"{}\" stroke-dashoffset=\"{}\" transform=\"rotate(-90, {center}, {center})\"></circle></svg>",
         escape(color.unwrap_or("var(--color-blue-500)")),

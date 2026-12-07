@@ -23,6 +23,7 @@ sha2.workspace = true
 [dev-dependencies]
 http-body-util.workspace = true
 insta.workspace = true
+rust_decimal_macros.workspace = true
 scraper.workspace = true
 tower.workspace = true
 

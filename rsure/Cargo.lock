@@ -2757,6 +2757,7 @@ dependencies = [
  "insta",
  "kernel",
  "rust_decimal",
+ "rust_decimal_macros",
  "scraper",
  "serde_json",
  "sha1",
