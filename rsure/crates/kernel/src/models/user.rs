@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use super::rows::User;
 use crate::db::Db;
+use crate::encryption::{EncryptedEmail, EncryptedText};
 
 const DEFAULT_DASHBOARD_ORDER: [&str; 5] = [
     "insights_feed",
@@ -269,7 +270,7 @@ impl User {
             .collect::<Vec<_>>()
             .join(" ");
         if name.is_empty() {
-            self.email.clone().unwrap_or_default()
+            self.email.as_deref().unwrap_or_default().to_string()
         } else {
             name
         }
@@ -297,8 +298,9 @@ impl User {
 
     /// The user with this email, matched after the same normalization writes apply.
     pub async fn find_by_email(db: &Db, email: &str) -> sqlx::Result<Option<User>> {
-        sqlx::query_as("SELECT * FROM users WHERE email = $1")
-            .bind(normalize_email(email))
+        let lookup = EncryptedEmail::new(normalize_email(email));
+        sqlx::query_as("SELECT * FROM users WHERE email = ANY($1)")
+            .bind(lookup.lookup_values())
             .fetch_optional(db)
             .await
     }
@@ -311,7 +313,7 @@ impl User {
         sqlx::query(
             "UPDATE users SET email = $1, updated_at = (now() AT TIME ZONE 'utc') WHERE id = $2",
         )
-        .bind(email)
+        .bind(EncryptedEmail::new(email))
         .bind(id)
         .execute(db)
         .await?;
@@ -327,8 +329,8 @@ impl User {
         sqlx::query(
             "UPDATE users SET first_name = $1, last_name = $2, updated_at = (now() AT TIME ZONE 'utc') WHERE id = $3",
         )
-        .bind(normalize_name(first))
-        .bind(normalize_name(last))
+        .bind(normalize_name(first).map(EncryptedText::from))
+        .bind(normalize_name(last).map(EncryptedText::from))
         .bind(id)
         .execute(db)
         .await?;
