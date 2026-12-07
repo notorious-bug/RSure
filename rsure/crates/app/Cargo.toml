@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[lib]
+name = "app"
+path = "src/lib.rs"
+
 [[bin]]
 name = "rsure"
 path = "src/main.rs"
@@ -12,7 +16,12 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true
+chrono.workspace = true
+clap.workspace = true
 tokio.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
 kernel.workspace = true
 ui.workspace = true
 analytics.workspace = true
@@ -29,6 +38,10 @@ feat-recurring.workspace = true
 feat-investments.workspace = true
 feat-loans.workspace = true
 market-data.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+tower.workspace = true
 
 [lints]
 workspace = true
