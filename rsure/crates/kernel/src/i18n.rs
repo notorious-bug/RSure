@@ -170,6 +170,21 @@ fn interpolate(text: &str, args: &[(&str, &dyn Display)]) -> String {
     out
 }
 
+/// `t`, or `default` when no locale in the fallback chain has the key.
+pub fn t_or(key: &str, default: &str) -> String {
+    t_or_with(key, default, &[])
+}
+
+/// `t_with`, with `default` (interpolated too) when no locale in the fallback chain has the key.
+pub fn t_or_with(key: &str, default: &str, args: &[(&str, &dyn Display)]) -> String {
+    let locale = current_locale();
+    if find(&locale, key).is_some() {
+        t_in_with(&locale, key, args)
+    } else {
+        interpolate(default, args)
+    }
+}
+
 /// Whether `locale` itself (no fallbacks) defines `key`.
 pub fn has_key(locale: &str, key: &str) -> bool {
     let store = STORE.read().expect("locale store poisoned");
