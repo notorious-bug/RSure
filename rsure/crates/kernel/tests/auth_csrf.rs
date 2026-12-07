@@ -23,6 +23,7 @@ const SECRET: &str = "csrf-test-secret";
 
 struct Setup {
     app: Router,
+    public: Router,
     cookie: String,
     token: String,
     _db: TestDb,
@@ -74,6 +75,14 @@ async fn setup() -> Setup {
     async fn change() -> &'static str {
         "changed"
     }
+    async fn login_form(jar: SignedCookieJar) -> (SignedCookieJar, String) {
+        csrf::anonymous_token(jar)
+    }
+    let public = Router::new()
+        .route("/login", get(login_form).post(change))
+        .route("/change", post(change))
+        .route_layer(from_fn_with_state(state.clone(), verify_csrf))
+        .with_state(state.clone());
     let app = Router::new()
         .route("/page", get(page))
         .route("/change", post(change))
@@ -82,6 +91,7 @@ async fn setup() -> Setup {
         .with_state(state);
     Setup {
         app,
+        public,
         cookie,
         token: csrf::token(SECRET, session.id),
         _db: db,
@@ -201,4 +211,116 @@ async fn reading_pages_needs_no_token_and_hands_out_the_session_token() {
         .unwrap()
         .to_bytes();
     assert_eq!(String::from_utf8(body.to_vec()).unwrap(), s.token);
+}
+
+/// Loads the login form and returns what a browser keeps: the cookie header and the form token.
+async fn open_login_form(public: &Router) -> (String, String) {
+    let response = public
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/login")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let cookie = response.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let body = http_body_util::BodyExt::collect(response.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    (cookie, String::from_utf8(body.to_vec()).unwrap())
+}
+
+#[tokio::test]
+async fn the_login_form_carries_a_token_that_its_post_must_return() {
+    let s = setup().await;
+    let (cookie, token) = open_login_form(&s.public).await;
+
+    let ok = s
+        .public
+        .clone()
+        .oneshot(post_request(
+            &cookie,
+            "application/x-www-form-urlencoded",
+            format!("email=a&authenticity_token={token}"),
+            None,
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(ok.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_login_post_from_another_site_has_no_token_and_is_refused() {
+    let s = setup().await;
+    let (cookie, _token) = open_login_form(&s.public).await;
+    let no_cookie = post_request(
+        "",
+        "application/x-www-form-urlencoded",
+        "email=a".into(),
+        None,
+    );
+    let no_token = post_request(
+        &cookie,
+        "application/x-www-form-urlencoded",
+        "email=a".into(),
+        None,
+    );
+    let guessed = post_request(
+        &cookie,
+        "application/x-www-form-urlencoded",
+        "authenticity_token=00".into(),
+        None,
+    );
+
+    for request in [no_cookie, no_token, guessed] {
+        let response = s.public.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+}
+
+#[tokio::test]
+async fn the_login_token_works_from_the_header_and_stays_the_same_per_browser() {
+    let s = setup().await;
+    let (cookie, token) = open_login_form(&s.public).await;
+
+    let again = s
+        .public
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/login")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = http_body_util::BodyExt::collect(again.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    let ok = s
+        .public
+        .clone()
+        .oneshot(post_request(
+            &cookie,
+            "application/json",
+            "{}".into(),
+            Some(&token),
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(String::from_utf8(body.to_vec()).unwrap(), token);
+    assert_eq!(ok.status(), StatusCode::OK);
 }

@@ -35,3 +35,13 @@ Nullability follows the schema, not the Rails model: a nullable column is an `Op
 
 The `settings` table holds YAML written by rails-settings-cached (`--- true`). Use `Settings::get` and `Settings::set` instead of reading `value` directly. Keys of the `dynamic:` prefix are user-defined fields.
 
+
+## Cookies
+
+RSure signs its own cookies with a key derived from `SECRET_KEY_BASE` and does not read or write Sure's signed cookies, so a browser signs in again when it switches between the two apps. The `sessions` table is shared: a session row made by either app is a valid row for the other, only the cookie that points at it differs.
+
+| Cookie | Content |
+| --- | --- |
+| `session_token` | The `sessions.id`, signed. `HttpOnly`, `SameSite=Lax`, long-lived. |
+| `csrf_token` | A random token for forms shown before a session exists (login, registration), signed. |
+| `_rsure_flash` | The `notice` and `alert` for the next page, signed, cleared when read. |

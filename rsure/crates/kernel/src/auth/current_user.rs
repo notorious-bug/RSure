@@ -173,3 +173,10 @@ pub async fn require_login(
         Err(rejection) => rejection.into_response(),
     }
 }
+
+/// Lets handlers take a `SignedCookieJar` straight from the app state.
+impl axum::extract::FromRef<AppState> for Key {
+    fn from_ref(state: &AppState) -> Self {
+        cookie_key(&state.config.secret_key_base)
+    }
+}
