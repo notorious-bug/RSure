@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+aes-gcm.workspace = true
 anyhow.workspace = true
 async-stream.workspace = true
 axum.workspace = true
@@ -14,8 +15,10 @@ base64.workspace = true
 bcrypt.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
+flate2.workspace = true
 futures.workspace = true
 hmac.workspace = true
+pbkdf2.workspace = true
 rand.workspace = true
 rust_decimal.workspace = true
 rust_decimal_macros.workspace = true
