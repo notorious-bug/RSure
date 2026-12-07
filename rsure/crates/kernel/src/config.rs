@@ -13,6 +13,8 @@ pub struct Config {
     /// Sure's `SECRET_KEY_BASE`: signs RSure's cookies and, unless the three explicit encryption
     /// keys are set, is where the column encryption keys derive from.
     pub secret_key_base: String,
+    /// `SURE_DEV_AUTOLOGIN=1`: requests without a session act as the first user.
+    pub dev_autologin: bool,
     /// `ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY`.
     pub encryption_primary_key: Option<String>,
     /// `ACTIVE_RECORD_ENCRYPTION_DETERMINISTIC_KEY`.

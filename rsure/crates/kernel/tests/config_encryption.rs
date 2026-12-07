@@ -9,6 +9,7 @@ fn config(secret_key_base: &str, keys: [Option<&str>; 3]) -> Config {
         database_url: String::new(),
         data_dir: ".".into(),
         secret_key_base: secret_key_base.to_string(),
+        dev_autologin: false,
         encryption_primary_key: keys[0].map(str::to_string),
         encryption_deterministic_key: keys[1].map(str::to_string),
         encryption_key_derivation_salt: keys[2].map(str::to_string),
