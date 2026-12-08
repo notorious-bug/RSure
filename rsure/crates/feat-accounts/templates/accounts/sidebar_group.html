@@ -1,0 +1,16 @@
+<div id="{{ dom_id }}" class="mb-2">
+  <details class="group" open>
+    <summary class="flex items-center justify-between gap-2 px-3 py-2 cursor-pointer">
+      <span class="text-sm text-primary font-medium truncate">{{ name }}</span>
+      <span class="text-sm font-medium text-primary whitespace-nowrap privacy-sensitive">{{ total }}</span>
+    </summary>
+    <div class="space-y-1">
+      {% for account in accounts %}
+      <a href="/accounts/{{ account.id }}" title="{{ account.name }}" class="block flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-surface-hover min-w-0">
+        <p class="text-sm text-primary font-medium truncate grow min-w-0">{{ account.name }}</p>
+        <p class="text-sm font-medium text-primary whitespace-nowrap privacy-sensitive">{{ account.balance }}</p>
+      </a>
+      {% endfor %}
+    </div>
+  </details>
+</div>

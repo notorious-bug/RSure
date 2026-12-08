@@ -1,0 +1,21 @@
+<div class="space-y-6">
+  <header class="flex items-center justify-between gap-4">
+    <div class="min-w-0">
+      <h2 class="font-medium text-xl truncate">{{ title }}</h2>
+      <p class="text-sm text-secondary">{{ type_label }}</p>
+    </div>
+    <div class="flex items-center gap-1 ml-auto">{{ menu|safe }}</div>
+  </header>
+
+  <section class="bg-container rounded-xl p-6">
+    <p class="text-3xl font-medium text-primary privacy-sensitive">{{ balance }}</p>
+  </section>
+
+  <nav class="flex items-center gap-2" role="tablist">
+    {% for tab in tabs %}
+    <a href="{{ tab.href }}" role="tab" aria-selected="{{ tab.active }}" class="px-3 py-2 rounded-lg text-sm font-medium{% if tab.active %} bg-container text-primary{% else %} text-secondary hover:bg-surface-hover{% endif %}">{{ tab.label }}</a>
+    {% endfor %}
+  </nav>
+
+  <div id="account-tab-content">{{ content|safe }}</div>
+</div>

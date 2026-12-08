@@ -176,6 +176,7 @@ async fn layout_slots_render_once_filled_and_are_none_until_then() {
     let context = || LayoutContext {
         family_id: Uuid::nil(),
         user_id: Uuid::nil(),
+        mobile: false,
     };
     let mut hooks = Hooks::default();
     assert!(

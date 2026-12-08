@@ -5,7 +5,11 @@ pub mod cli;
 pub mod server;
 
 use axum::Router;
-use axum::http::StatusCode;
+use axum::body::{Body, to_bytes};
+use axum::extract::{Form, FromRequest, Request};
+use axum::http::header::CONTENT_TYPE;
+use axum::http::{Method, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use kernel::AppState;
 use tower_http::catch_panic::CatchPanicLayer;
@@ -79,12 +83,63 @@ pub fn app(state: AppState) -> Router {
         state.clone(),
         kernel::localize::localize,
     ));
-    with_layers(
+    with_layers(with_method_override(
         Router::new()
             .merge(kernel::routes())
             .merge(features)
             .with_state(state),
-    )
+    ))
+}
+
+/// Largest form body the method override reads before routing.
+const MAX_FORM_BYTES: usize = 2 * 1024 * 1024;
+
+/// Rails' `_method` override: `button_to` and `form_with` send a POST with a hidden `_method`
+/// field, and the route is the one that field names. The rewrite happens before routing, so it
+/// picks the route; the body is passed on unchanged.
+pub fn with_method_override(router: Router) -> Router {
+    Router::new()
+        .fallback_service(router)
+        .layer(middleware::from_fn(method_override))
+}
+
+async fn method_override(request: Request, next: Next) -> Response {
+    let is_form = request
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("application/x-www-form-urlencoded"));
+    if *request.method() != Method::POST || !is_form {
+        return next.run(request).await;
+    }
+    let (mut parts, body) = request.into_parts();
+    let Ok(bytes) = to_bytes(body, MAX_FORM_BYTES).await else {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    };
+    if let Some(method) = override_method(&bytes).await {
+        parts.method = method;
+    }
+    next.run(Request::from_parts(parts, Body::from(bytes)))
+        .await
+}
+
+/// The method named by the last `_method` field, when it is one the forms use.
+async fn override_method(bytes: &[u8]) -> Option<Method> {
+    let probe = Request::builder()
+        .method(Method::POST)
+        .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(bytes.to_vec()))
+        .ok()?;
+    let Form(fields) = Form::<Vec<(String, String)>>::from_request(probe, &())
+        .await
+        .ok()?;
+    let (_, value) = fields.iter().rev().find(|(key, _)| key == "_method")?;
+    match value.to_ascii_uppercase().as_str() {
+        "PATCH" => Some(Method::PATCH),
+        "PUT" => Some(Method::PUT),
+        "DELETE" => Some(Method::DELETE),
+        _ => None,
+    }
 }
 
 fn panic_response(panic: Box<dyn std::any::Any + Send + 'static>) -> Response {
