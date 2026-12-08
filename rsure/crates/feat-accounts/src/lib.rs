@@ -6,6 +6,8 @@ mod accounts;
 mod address;
 mod balances;
 mod bulk_reconcile;
+mod cards;
+mod chart;
 pub mod credit_card_cycle;
 mod decimal_input;
 mod forms;
@@ -27,6 +29,8 @@ use kernel::AppState;
 /// The persisted name of an account type's opening anchor (Sure's `Valuation`). WS-11 writes
 /// anchors with the same names.
 pub use address::{AddressParts, format_address};
+/// The balance card a list links to (Sure's `accounts/_balance_card`).
+pub use cards::{BalanceCard, balance_card};
 pub use service::opening_anchor_name;
 
 /// The sidebar account list as it reads at a given instant (the layout's hook renders it at the

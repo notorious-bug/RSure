@@ -3,6 +3,8 @@
 
 use chrono::{Duration, NaiveDateTime};
 use kernel::db::Db;
+use ui::ds::alert::Alert;
+use ui::html::{Html, escape};
 use ui::i18n::t;
 use uuid::Uuid;
 
@@ -62,4 +64,47 @@ pub async fn issues(db: &Db, account_id: Uuid, now: NaiveDateTime) -> sqlx::Resu
         })
         .into_iter()
         .collect())
+}
+
+/// Sure's `Account#syncing?`: a sync of the account is pending or running and has not lost its job.
+pub async fn syncing(db: &Db, account_id: Uuid, now: NaiveDateTime) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM syncs \
+          WHERE syncable_type = 'Account' AND syncable_id = $1 \
+            AND status IN ('pending', 'syncing') AND created_at > $2)",
+    )
+    .bind(account_id)
+    .bind(now - VISIBLE_FOR)
+    .fetch_one(db)
+    .await
+}
+
+/// `UI::Account::HealthStatus`: each issue as a design-system alert with its hint, under the
+/// `data-testid` wrapper. A healthy account renders nothing.
+pub fn render(issues: &[Issue]) -> Html {
+    if issues.is_empty() {
+        return Html::default();
+    }
+    let alerts: String = issues
+        .iter()
+        .map(|issue| {
+            let variant = match issue.severity {
+                Severity::Error => "error",
+                Severity::Warning => "warning",
+            };
+            let hint = Html::raw(format!(
+                "<p class=\"text-secondary\">{}</p>",
+                escape(&issue.hint)
+            ));
+            Alert::new()
+                .title(&issue.message)
+                .variant(variant)
+                .content(hint)
+                .render()
+                .0
+        })
+        .collect();
+    Html(format!(
+        "<div class=\"px-3 space-y-2\" data-testid=\"account-health-status\">{alerts}</div>"
+    ))
 }
