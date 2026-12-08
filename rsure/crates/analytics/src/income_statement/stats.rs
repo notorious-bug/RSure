@@ -15,7 +15,6 @@ use super::daily_expense_totals::{CategoryDailyTotal, DailyExpenseTotals, DailyT
 use super::expense_category_filter::CategoryFilter;
 use super::family_stats::{FamilyStats, Interval, StatRow};
 use crate::category::Category;
-use crate::scope::TransactionScope;
 
 impl IncomeStatement {
     /// The median of the expense totals per `interval`, across the family, or within `category`
@@ -164,12 +163,5 @@ impl IncomeStatement {
             self.period_transactions(period),
             self.included_account_ids(),
         )
-    }
-
-    /// The reportable transactions in `period`: visible, posted and not scheduled, as Sure's
-    /// `period_transactions`.
-    fn period_transactions(&self, period: &Period) -> TransactionScope {
-        TransactionScope::reportable(self.family().id, self.family().today)
-            .in_period(period.start_date(), period.end_date())
     }
 }
