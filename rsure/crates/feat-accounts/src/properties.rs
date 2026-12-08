@@ -105,7 +105,8 @@ pub async fn balances(
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
     let path = format!("/properties/{id}/balances");
-    let body = forms::balances_form(&path, &edit.balance.to_string(), None);
+    let form = forms::balances_form(&path, &edit.balance.to_string(), None);
+    let body = forms::with_property_tabs(id, "value", form);
     let page = forms::form_page(
         &state,
         &current,
@@ -136,7 +137,8 @@ pub async fn update_balances(
     let submitted = account_value(&fields, "balance").unwrap_or_default();
     let Ok(balance) = submitted.trim().parse::<Decimal>() else {
         let message = t("accounts.form.errors.balance_missing");
-        let body = forms::balances_form(&path, submitted, Some(message.as_str()));
+        let form = forms::balances_form(&path, submitted, Some(message.as_str()));
+        let body = forms::with_property_tabs(id, "value", form);
         let page = forms::form_page(
             &state,
             &current,
@@ -184,7 +186,8 @@ pub async fn address(
         None => AddressValues::default(),
     };
     let path = format!("/properties/{id}/address");
-    let body = forms::address_form(&path, &values);
+    let form = forms::address_form(&path, &values);
+    let body = forms::with_property_tabs(id, "address", form);
     let page = forms::form_page(
         &state,
         &current,

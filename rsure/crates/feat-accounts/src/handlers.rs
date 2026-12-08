@@ -163,7 +163,13 @@ async fn render_form(
         "accounts.form.edit_title"
     };
     let message = error.as_ref().map(invalid_message);
-    let body = forms::account_form(kind, &action, method, values, message.as_deref(), creating);
+    let form = forms::account_form(kind, &action, method, values, message.as_deref(), creating);
+    let body = match id {
+        Some(id) if kind == AccountableType::Property => {
+            forms::with_property_tabs(id, "overview", form)
+        }
+        _ => form,
+    };
     let page = forms::form_page(state, current, kind, title_key, &action, body).await;
     let status = if error.is_some() {
         StatusCode::UNPROCESSABLE_ENTITY

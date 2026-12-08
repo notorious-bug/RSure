@@ -9,6 +9,7 @@ use ui::forms::{Field, FormBuilder};
 use ui::html::{Attrs, Html};
 use ui::i18n::{t, t_with};
 use ui::layouts::{Layout, Page};
+use uuid::Uuid;
 
 use crate::sidebar::snake_case;
 
@@ -44,6 +45,77 @@ pub struct AddressValues {
 /// Sure's `Depository::SUBTYPES`, in its order.
 pub const DEPOSITORY_SUBTYPES: &[&str] =
     &["cash", "checking", "savings", "hsa", "cd", "money_market"];
+
+/// Sure's `Property::SUBTYPES`, in its order.
+pub const PROPERTY_SUBTYPES: &[&str] = &["apartment", "plot", "commercial", "rented", "agri_land"];
+
+/// The area units a property's area is measured in. The stored values are this crate's; they are
+/// not yet checked against Sure's.
+pub const AREA_UNITS: &[&str] = &["sqft", "sqm"];
+
+/// The subtype select a type's form shows: its subtypes, the select's label key and the prefix of
+/// its option labels. Types without subtypes show none.
+fn subtype_options(
+    kind: AccountableType,
+) -> Option<(&'static [&'static str], &'static str, &'static str)> {
+    match kind {
+        AccountableType::Depository => Some((
+            DEPOSITORY_SUBTYPES,
+            "accounts.form.subtype_label",
+            "accounts.form.subtypes",
+        )),
+        AccountableType::Property => Some((
+            PROPERTY_SUBTYPES,
+            "accounts.form.property_type_label",
+            "accounts.form.property_subtypes",
+        )),
+        _ => None,
+    }
+}
+
+/// A select over `keys` under `builder`, each option labelled `<prefix>.<key>`.
+fn select(builder: &FormBuilder, name: &str, prefix: &str, keys: &[&str], field: &Field) -> Html {
+    let labels: Vec<String> = keys
+        .iter()
+        .map(|key| t(&format!("{prefix}.{key}")))
+        .collect();
+    let choices: Vec<(&str, &str)> = labels
+        .iter()
+        .map(String::as_str)
+        .zip(keys.iter().copied())
+        .collect();
+    builder.select(name, &choices, field)
+}
+
+/// A property's screens (Sure's `properties/_form_tabs`): the overview, address and value
+/// tabs above `form`, with the open one marked. `open` is `overview`, `address` or `value`.
+pub fn with_property_tabs(id: Uuid, open: &str, form: Html) -> Html {
+    let tabs = [
+        ("overview", "accounts.form.tabs.overview", "edit"),
+        ("address", "accounts.form.tabs.address", "address"),
+        ("value", "accounts.form.tabs.value", "balances"),
+    ];
+    let mut links = String::new();
+    for (key, label, path) in tabs {
+        let (current, style) = if key == open {
+            (
+                " aria-current=\"page\"",
+                "border-primary text-primary font-medium",
+            )
+        } else {
+            ("", "border-transparent text-secondary")
+        };
+        links.push_str(&format!(
+            "<a href=\"/properties/{id}/{path}\"{current} class=\"border-b-2 px-3 py-2 text-sm {style}\">{}</a>",
+            t(label)
+        ));
+    }
+    Html::raw(format!(
+        "<nav aria-label=\"{}\" class=\"flex gap-2 border-b border-primary\">{links}</nav>{}",
+        t("accounts.form.tabs.aria_label"),
+        form.0
+    ))
+}
 
 /// The account type's name, as a flash and a page title show it.
 pub fn type_label(kind: AccountableType) -> String {
@@ -108,40 +180,53 @@ pub fn account_form(
                 .0,
             );
         }
-        if kind == AccountableType::Depository {
-            let labels: Vec<String> = DEPOSITORY_SUBTYPES
-                .iter()
-                .map(|key| t(&format!("accounts.form.subtypes.{key}")))
-                .collect();
-            let choices: Vec<(&str, &str)> = labels
-                .iter()
-                .map(String::as_str)
-                .zip(DEPOSITORY_SUBTYPES.iter().copied())
-                .collect();
+        if let Some((keys, label, prefix)) = subtype_options(kind) {
             body.push_str(
-                &subtype_field
-                    .select(
-                        "subtype",
-                        &choices,
-                        &Field::new()
-                            .label(&t("accounts.form.subtype_label"))
-                            .selected(&values.subtype),
-                    )
-                    .0,
+                &select(
+                    &subtype_field,
+                    "subtype",
+                    prefix,
+                    keys,
+                    &Field::new()
+                        .label(&t(label))
+                        .selected(&values.subtype),
+                )
+                .0,
             );
         }
         if kind == AccountableType::Property {
-            for (name, label, value) in [
-                ("year_built", "accounts.form.year_built_label", &values.year_built),
-                ("area_value", "accounts.form.area_value_label", &values.area_value),
-                ("area_unit", "accounts.form.area_unit_label", &values.area_unit),
-            ] {
-                body.push_str(
-                    &subtype_field
-                        .text_field(name, &Field::new().label(&t(label)).value(value))
-                        .0,
-                );
-            }
+            body.push_str(
+                &subtype_field
+                    .text_field(
+                        "year_built",
+                        &Field::new()
+                            .label(&t("accounts.form.year_built_label"))
+                            .value(&values.year_built),
+                    )
+                    .0,
+            );
+            body.push_str(
+                &subtype_field
+                    .text_field(
+                        "area_value",
+                        &Field::new()
+                            .label(&t("accounts.form.area_value_label"))
+                            .value(&values.area_value),
+                    )
+                    .0,
+            );
+            body.push_str(
+                &select(
+                    &subtype_field,
+                    "area_unit",
+                    "accounts.form.area_units",
+                    AREA_UNITS,
+                    &Field::new()
+                        .label(&t("accounts.form.area_unit_label"))
+                        .selected(&values.area_unit),
+                )
+                .0,
+            );
         }
         body.push_str(
             &f.text_field(
