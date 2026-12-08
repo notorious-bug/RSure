@@ -10,6 +10,7 @@ use kernel::models::TransactionKind;
 use kernel::test_support::identify;
 use rust_decimal::Decimal;
 use std::str::FromStr;
+use uuid::Uuid;
 
 fn date(text: &str) -> NaiveDate {
     NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
@@ -93,6 +94,239 @@ async fn the_date_range_keeps_rows_inside_it() {
 
     assert!(html.contains("Coffee shop"), "{html}");
     assert!(!html.contains("Paycheck"), "{html}");
+}
+
+#[tokio::test]
+async fn disabled_accounts_are_hidden_unless_the_filter_is_turned_off() {
+    let app = SignedIn::new().await;
+    seed(&app).await;
+    sqlx::query("UPDATE accounts SET status = 'disabled' WHERE id = $1")
+        .bind(identify("depository"))
+        .execute(&*app.db)
+        .await
+        .unwrap();
+
+    let hidden = body(app.get("/transactions").await).await;
+    let shown = body(
+        app.get("/transactions?q%5Bactive_accounts_only%5D=false")
+            .await,
+    )
+    .await;
+
+    assert!(!hidden.contains("Coffee shop"), "{hidden}");
+    assert!(shown.contains("Coffee shop"), "{shown}");
+}
+
+#[tokio::test]
+async fn the_reconcile_filter_keeps_the_chosen_statuses() {
+    let app = SignedIn::new().await;
+    seed(&app).await;
+    sqlx::query("UPDATE entries SET reconciled_status = 'reconciled' WHERE name = 'Coffee shop'")
+        .execute(&*app.db)
+        .await
+        .unwrap();
+
+    let html = body(
+        app.get("/transactions?q%5Breconcile_status%5D%5B%5D=reconciled")
+            .await,
+    )
+    .await;
+
+    assert!(html.contains("Coffee shop"), "{html}");
+    assert!(!html.contains("Paycheck"), "{html}");
+}
+
+#[tokio::test]
+async fn the_reconcile_filter_skips_synced_accounts() {
+    let app = SignedIn::new().await;
+    seed(&app).await;
+    sqlx::query("UPDATE entries SET reconciled_status = 'reconciled' WHERE name = 'Coffee shop'")
+        .execute(&*app.db)
+        .await
+        .unwrap();
+    // A bank link makes the account synced, whatever the entries' own status says.
+    sqlx::query(
+        "INSERT INTO account_providers (id, account_id, created_at, provider_id, provider_type, updated_at) \
+         VALUES ($1, $2, now(), $3, 'SimplefinAccount', now())",
+    )
+    .bind(Uuid::new_v4())
+    .bind(identify("depository"))
+    .bind(Uuid::new_v4())
+    .execute(&*app.db)
+    .await
+    .unwrap();
+
+    let html = body(
+        app.get("/transactions?q%5Breconcile_status%5D%5B%5D=reconciled")
+            .await,
+    )
+    .await;
+
+    assert!(!html.contains("Coffee shop"), "{html}");
+}
+
+#[tokio::test]
+async fn the_search_also_matches_the_notes() {
+    let app = SignedIn::new().await;
+    create_transaction(
+        &app.state,
+        family_id(),
+        NewTransaction {
+            account_id: identify("depository"),
+            name: "Amazon".to_string(),
+            date: date("2026-03-11"),
+            amount: Decimal::from_str("30").unwrap(),
+            nature: Nature::Outflow,
+            currency: "USD".to_string(),
+            kind: TransactionKind::Standard,
+            category_id: None,
+            merchant_id: None,
+            notes: Some("Birthday gift".to_string()),
+            excluded: false,
+        },
+    )
+    .await
+    .unwrap();
+
+    let html = body(app.get("/transactions?q%5Bsearch%5D=birthday").await).await;
+
+    assert!(html.contains("Amazon"), "{html}");
+}
+
+#[tokio::test]
+async fn the_uncategorized_bucket_keeps_budget_transfers_but_not_funds_movement() {
+    let app = SignedIn::new().await;
+    for (name, kind) in [
+        ("Loan installment", TransactionKind::LoanPayment),
+        ("Savings move", TransactionKind::FundsMovement),
+        ("Card payment", TransactionKind::CcPayment),
+    ] {
+        create_transaction(
+            &app.state,
+            family_id(),
+            NewTransaction {
+                account_id: identify("depository"),
+                name: name.to_string(),
+                date: date("2026-03-12"),
+                amount: Decimal::from_str("20").unwrap(),
+                nature: Nature::Outflow,
+                currency: "USD".to_string(),
+                kind,
+                category_id: None,
+                merchant_id: None,
+                notes: None,
+                excluded: false,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    let html = body(
+        app.get("/transactions?q%5Bcategories%5D%5B%5D=__uncategorized__")
+            .await,
+    )
+    .await;
+
+    assert!(html.contains("Loan installment"), "{html}");
+    assert!(!html.contains("Savings move"), "{html}");
+    assert!(!html.contains("Card payment"), "{html}");
+}
+
+#[tokio::test]
+async fn the_transfer_type_keeps_investment_contributions_and_expense_drops_them() {
+    let app = SignedIn::new().await;
+    create_transaction(
+        &app.state,
+        family_id(),
+        NewTransaction {
+            account_id: identify("depository"),
+            name: "Brokerage top-up".to_string(),
+            date: date("2026-03-13"),
+            amount: Decimal::from_str("200").unwrap(),
+            nature: Nature::Outflow,
+            currency: "USD".to_string(),
+            kind: TransactionKind::InvestmentContribution,
+            category_id: None,
+            merchant_id: None,
+            notes: None,
+            excluded: false,
+        },
+    )
+    .await
+    .unwrap();
+
+    let transfers = body(app.get("/transactions?q%5Btypes%5D%5B%5D=transfer").await).await;
+    let expenses = body(app.get("/transactions?q%5Btypes%5D%5B%5D=expense").await).await;
+
+    assert!(transfers.contains("Brokerage top-up"), "{transfers}");
+    assert!(!expenses.contains("Brokerage top-up"), "{expenses}");
+}
+
+#[tokio::test]
+async fn totals_leave_out_entries_dated_after_today() {
+    let app = SignedIn::new().await;
+    add(&app, "Coffee shop", "2026-03-10", "4.50", Nature::Outflow).await;
+    let filters = feat_entries::index::Filters::from_pairs(&[]);
+    let today = date("2026-12-08");
+    let before = feat_entries::index::totals(&app.state, family_id(), &filters, "USD", today)
+        .await
+        .unwrap();
+
+    add(&app, "Future bill", "2030-01-01", "100", Nature::Outflow).await;
+    let after = feat_entries::index::totals(&app.state, family_id(), &filters, "USD", today)
+        .await
+        .unwrap();
+
+    assert_eq!(after.expense, before.expense);
+}
+
+#[tokio::test]
+async fn search_merchant_names_matches_the_merchant_only_when_asked() {
+    let app = SignedIn::new().await;
+    let merchant = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO merchants (id, family_id, name, type, created_at, updated_at) \
+         VALUES ($1, $2, 'Blue Bottle', 'FamilyMerchant', now(), now())",
+    )
+    .bind(merchant)
+    .bind(family_id())
+    .execute(&*app.db)
+    .await
+    .unwrap();
+    create_transaction(
+        &app.state,
+        family_id(),
+        NewTransaction {
+            account_id: identify("depository"),
+            name: "Morning run".to_string(),
+            date: date("2026-03-14"),
+            amount: Decimal::from_str("4.50").unwrap(),
+            nature: Nature::Outflow,
+            currency: "USD".to_string(),
+            kind: TransactionKind::Standard,
+            category_id: None,
+            merchant_id: Some(merchant),
+            notes: None,
+            excluded: false,
+        },
+    )
+    .await
+    .unwrap();
+    let mut filters = feat_entries::index::Filters::from_pairs(&[]);
+    filters.search = "blue".to_string();
+    let today = date("2026-12-08");
+
+    let by_name = feat_entries::index::totals(&app.state, family_id(), &filters, "USD", today)
+        .await
+        .unwrap();
+    filters.search_merchant_names = true;
+    let by_merchant = feat_entries::index::totals(&app.state, family_id(), &filters, "USD", today)
+        .await
+        .unwrap();
+
+    assert_eq!(by_name.expense, Decimal::ZERO);
+    assert_eq!(by_merchant.expense, Decimal::from_str("4.50").unwrap());
 }
 
 #[tokio::test]

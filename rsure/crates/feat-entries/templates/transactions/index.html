@@ -65,6 +65,17 @@
                 {% endfor %}
               </select>
             </label>
+            <label class="flex flex-col gap-1 text-sm text-secondary">
+              <span>{{ reconcile_label }}</span>
+              <select name="q[reconcile_status][]" multiple class="select">
+                {% for option in reconcile_options %}
+                <option value="{{ option.value }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            {% if !active_accounts_only %}
+            <input type="hidden" name="q[active_accounts_only]" value="false">
+            {% endif %}
           </div>
           <div class="flex justify-between items-center gap-2 pt-2">
             {% if has_filters %}
@@ -132,6 +143,12 @@
         <option value="">{{ bulk_merchant_prompt }}</option>
         {% for merchant in merchants %}
         <option value="{{ merchant.value }}">{{ merchant.label }}</option>
+        {% endfor %}
+      </select>
+      <select name="reconciled_status" class="select" aria-label="{{ bulk_reconcile_label }}">
+        <option value="">{{ bulk_reconcile_prompt }}</option>
+        {% for option in reconcile_options %}
+        <option value="{{ option.value }}">{{ option.label }}</option>
         {% endfor %}
       </select>
       <label class="flex items-center gap-1 text-secondary">

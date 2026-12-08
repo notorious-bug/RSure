@@ -52,6 +52,7 @@ pub async fn show(
             let context = AccountContext {
                 family_id: current.family.id,
                 account_id: id,
+                query: params.clone(),
             };
             match tab.render(state.clone(), context).await {
                 Ok(html) => html,

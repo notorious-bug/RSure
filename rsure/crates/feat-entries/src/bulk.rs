@@ -28,6 +28,12 @@ fn selection(pairs: &[(String, String)]) -> (Vec<Uuid>, BulkChanges) {
             "date" if !value.is_empty() => {
                 changes.date = NaiveDate::parse_from_str(value, "%Y-%m-%d").ok();
             }
+            // An unknown status is ignored, as Sure ignores an invalid reconciled_status.
+            "reconciled_status"
+                if matches!(value.as_str(), "unreconciled" | "cleared" | "reconciled") =>
+            {
+                changes.reconciled_status = Some(value.clone())
+            }
             _ => {}
         }
     }

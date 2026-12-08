@@ -125,6 +125,74 @@ async fn updating_a_valuation_saves_its_notes() {
     assert_eq!(notes.as_deref(), Some("Statement checked"));
 }
 
+#[tokio::test]
+async fn clearing_a_valuation_note_saves_it_cleared() {
+    let app = SignedIn::new().await;
+    let entry = create_valuation(
+        &app.state,
+        family_id(),
+        NewValuation {
+            account_id: identify("depository"),
+            date: NaiveDate::from_ymd_opt(2026, 4, 10).unwrap(),
+            amount: Decimal::from_str("640").unwrap(),
+            currency: "USD".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE entries SET notes = 'Old note' WHERE id = $1")
+        .bind(entry)
+        .execute(&*app.db)
+        .await
+        .unwrap();
+
+    app.send(
+        Method::PATCH,
+        &format!("/valuations/{entry}"),
+        "entry%5Bnotes%5D=",
+    )
+    .await;
+
+    let notes: Option<String> = sqlx::query_scalar("SELECT notes FROM entries WHERE id = $1")
+        .bind(entry)
+        .fetch_one(&*app.db)
+        .await
+        .unwrap();
+    assert_eq!(notes, None);
+}
+
+#[tokio::test]
+async fn a_valuation_update_without_the_notes_field_keeps_the_note() {
+    let app = SignedIn::new().await;
+    let entry = create_valuation(
+        &app.state,
+        family_id(),
+        NewValuation {
+            account_id: identify("depository"),
+            date: NaiveDate::from_ymd_opt(2026, 4, 11).unwrap(),
+            amount: Decimal::from_str("650").unwrap(),
+            currency: "USD".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE entries SET notes = 'Kept note' WHERE id = $1")
+        .bind(entry)
+        .execute(&*app.db)
+        .await
+        .unwrap();
+
+    app.send(Method::PATCH, &format!("/valuations/{entry}"), "other=1")
+        .await;
+
+    let notes: Option<String> = sqlx::query_scalar("SELECT notes FROM entries WHERE id = $1")
+        .bind(entry)
+        .fetch_one(&*app.db)
+        .await
+        .unwrap();
+    assert_eq!(notes.as_deref(), Some("Kept note"));
+}
+
 /// Copies the checking account into the other family, as the family tests do, and returns the copy.
 async fn account_in_other_family(app: &SignedIn) -> Uuid {
     let columns: Vec<String> = sqlx::query_scalar(
@@ -265,4 +333,57 @@ async fn another_familys_valuation_is_not_deleted() {
         .await
         .unwrap();
     assert_eq!(remaining, 1);
+}
+
+#[tokio::test]
+async fn the_valuation_page_shows_its_balance_notes_and_delete() {
+    let app = SignedIn::new().await;
+    let entry = create_valuation(
+        &app.state,
+        family_id(),
+        NewValuation {
+            account_id: identify("depository"),
+            date: NaiveDate::from_ymd_opt(2026, 4, 8).unwrap(),
+            amount: Decimal::from_str("777").unwrap(),
+            currency: "USD".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE entries SET notes = 'Statement checked' WHERE id = $1")
+        .bind(entry)
+        .execute(&*app.db)
+        .await
+        .unwrap();
+
+    let response = app.get(&format!("/valuations/{entry}")).await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body(response).await;
+    assert!(html.contains("$777.00"), "{html}");
+    assert!(html.contains("Statement checked"), "{html}");
+    assert!(html.contains("name=\"entry[notes]\""), "{html}");
+    assert!(html.contains("name=\"_method\" value=\"delete\""), "{html}");
+}
+
+#[tokio::test]
+async fn another_familys_valuation_page_is_not_found() {
+    let app = SignedIn::new().await;
+    let account = account_in_other_family(&app).await;
+    let entry = create_valuation(
+        &app.state,
+        other_family_id(),
+        NewValuation {
+            account_id: account,
+            date: NaiveDate::from_ymd_opt(2026, 4, 9).unwrap(),
+            amount: Decimal::from_str("300").unwrap(),
+            currency: "USD".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let response = app.get(&format!("/valuations/{entry}")).await;
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }

@@ -310,12 +310,15 @@ pub struct BulkChanges {
     pub notes: Option<String>,
     pub name: Option<String>,
     pub date: Option<NaiveDate>,
+    /// `unreconciled`, `cleared` or `reconciled`. Applies to manual accounts only.
+    pub reconciled_status: Option<String>,
 }
 
 impl BulkChanges {
     fn is_empty(&self) -> bool {
         self.category_id.is_none()
             && self.merchant_id.is_none()
+            && self.reconciled_status.is_none()
             && self.notes.is_none()
             && self.name.is_none()
             && self.date.is_none()
@@ -383,6 +386,20 @@ pub async fn bulk_update_transactions(
                 .bind(name)
                 .execute(&mut *tx)
                 .await?;
+        }
+        if let Some(status) = &changes.reconciled_status {
+            // Sure's bulk update: reconciliation is only for manual accounts. A synced account's
+            // entries keep their status, so the row matches nothing here.
+            sqlx::query(
+                "UPDATE entries SET reconciled_status = $2 WHERE id = $1 \
+                 AND account_id IN (SELECT a.id FROM accounts a \
+                     WHERE a.plaid_account_id IS NULL AND a.simplefin_account_id IS NULL \
+                     AND NOT EXISTS (SELECT 1 FROM account_providers ap WHERE ap.account_id = a.id))",
+            )
+            .bind(entry_id)
+            .bind(status)
+            .execute(&mut *tx)
+            .await?;
         }
         // A moved date syncs from the earlier of the old and new dates, as Sure's bulk update.
         let earliest = changes
@@ -585,14 +602,14 @@ async fn lock_transaction_entry(
     })
 }
 
-/// Sets the notes of a valuation of `family_id`. Notes do not move balances, so no sync is
-/// requested. Returns the account of the valuation, or `None` when `entry_id` is not one of the
-/// family's valuations.
+/// Sets the notes of a valuation of `family_id`: `Some(None)` clears them, and `None` leaves them
+/// alone. Notes do not move balances, so no sync is requested. Returns the account of the
+/// valuation, or `None` when `entry_id` is not one of the family's valuations.
 pub async fn update_valuation_notes(
     state: &AppState,
     family_id: Uuid,
     entry_id: Uuid,
-    notes: Option<String>,
+    notes: Option<Option<String>>,
 ) -> anyhow::Result<Option<Uuid>> {
     let row: Option<(Uuid, NaiveDate)> = sqlx::query_as(
         "SELECT e.account_id, e.date FROM entries e \
@@ -607,6 +624,9 @@ pub async fn update_valuation_notes(
         return Ok(None);
     };
 
+    let Some(notes) = notes else {
+        return Ok(Some(account_id));
+    };
     sqlx::query("UPDATE entries SET notes = $2 WHERE id = $1")
         .bind(entry_id)
         .bind(notes)
