@@ -10,7 +10,7 @@ use axum_extra::extract::cookie::SignedCookieJar;
 use chrono::Utc;
 use kernel::AppState;
 use kernel::auth::{cookie_key, csrf, session_cookie};
-use kernel::models::Session;
+use kernel::models::{NewSync, Session, SyncRecord, SyncStatus};
 use kernel::test_support::{self, TestDb, identify};
 use tower::ServiceExt;
 
@@ -150,4 +150,57 @@ async fn a_signed_out_page_is_sent_to_sign_in() {
 
     assert_eq!(response.status(), StatusCode::FOUND);
     assert_eq!(location(&response), "/sessions/new");
+}
+
+/// A pending sync of the signed-in user's family, which the cancel route may reach.
+async fn pending_family_sync(browser: &Browser) -> uuid::Uuid {
+    let family: uuid::Uuid = sqlx::query_scalar("SELECT family_id FROM users WHERE id = $1")
+        .bind(identify("family_admin"))
+        .fetch_one(&*browser.db)
+        .await
+        .unwrap();
+    SyncRecord::insert(
+        &browser.db,
+        NewSync::new("Family", family, Utc::now().naive_utc()),
+    )
+    .await
+    .unwrap()
+    .id
+}
+
+async fn sync_status(browser: &Browser, id: uuid::Uuid) -> SyncStatus {
+    SyncRecord::find(&browser.db, id)
+        .await
+        .unwrap()
+        .unwrap()
+        .status
+        .unwrap()
+}
+
+#[tokio::test]
+async fn cancelling_a_sync_with_the_token_resolves_it_and_redirects() {
+    let browser = Browser::signed_in().await;
+    let sync = pending_family_sync(&browser).await;
+    let form = browser.with_token("");
+
+    let response = browser
+        .send(Method::POST, &format!("/syncs/{sync}/cancel"), &form)
+        .await;
+
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(location(&response), "/accounts");
+    assert_eq!(sync_status(&browser, sync).await, SyncStatus::Stale);
+}
+
+#[tokio::test]
+async fn cancelling_a_sync_without_the_token_is_refused_and_changes_nothing() {
+    let browser = Browser::signed_in().await;
+    let sync = pending_family_sync(&browser).await;
+
+    let response = browser
+        .send(Method::POST, &format!("/syncs/{sync}/cancel"), "")
+        .await;
+
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(sync_status(&browser, sync).await, SyncStatus::Pending);
 }

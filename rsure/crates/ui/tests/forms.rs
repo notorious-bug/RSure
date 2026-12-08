@@ -371,6 +371,21 @@ fn money_fields_render_like_sure() {
 }
 
 #[test]
+fn a_money_field_renders_a_decimal_value_with_half_away_from_zero_rounding() {
+    // 10.005 is 10.00499... as an f64, so rounding through f64 would show 10.00.
+    let f = builder();
+    let html = MoneyField::new(&f, "amount")
+        .precision(2)
+        .value_decimal(rust_decimal::Decimal::new(10005, 3))
+        .render();
+    assert!(
+        html.as_str().contains(r#"value="10.01""#),
+        "{}",
+        html.as_str()
+    );
+}
+
+#[test]
 fn a_money_field_offers_the_given_currencies_and_selects_its_own() {
     let html = MoneyField::new(&builder(), "amount")
         .currency_value("EUR")

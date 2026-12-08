@@ -174,6 +174,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ui",
+ "uuid",
 ]
 
 [[package]]
@@ -881,8 +882,24 @@ dependencies = [
 name = "engine-balances"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "axum",
+ "axum-extra",
+ "chrono",
+ "chrono-tz",
+ "feat-entries",
+ "http-body-util",
  "kernel",
+ "rust_decimal",
+ "rust_decimal_macros",
+ "serde_json",
+ "sha2 0.11.3",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "tower",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -971,9 +988,21 @@ dependencies = [
 name = "feat-entries"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "askama",
  "axum",
+ "axum-extra",
+ "chrono",
+ "http-body-util",
  "kernel",
+ "rust_decimal",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tower",
+ "tracing",
  "ui",
+ "uuid",
 ]
 
 [[package]]
@@ -1870,7 +1899,10 @@ name = "parity"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
+ "engine-balances",
  "kernel",
+ "uuid",
 ]
 
 [[package]]

@@ -1,0 +1,97 @@
+<div class="space-y-4 pb-6 lg:pb-12 flex flex-col">
+  <header class="flex justify-between items-center text-primary font-medium">
+    <h1 class="text-xl">{{ title }}</h1>
+  </header>
+
+  <div id="transactions" class="flex flex-col bg-container rounded-xl shadow-border-xs px-3 py-4 lg:p-4 relative group">
+    <form method="get" action="/transactions" class="flex flex-wrap items-center gap-3 pb-4" data-turbo-frame="_top">
+      <label class="flex flex-col gap-1 text-sm text-secondary grow min-w-[12rem]">
+        <span class="sr-only">{{ search_placeholder }}</span>
+        <input type="search" name="q[search]" value="{{ search }}" class="input" placeholder="{{ search_placeholder }}">
+      </label>
+
+      <details class="relative">
+        <summary class="btn btn--outline cursor-pointer list-none">{{ filter_label }}</summary>
+        <div class="absolute right-0 z-10 mt-2 w-[min(540px,calc(100vw-2rem))] bg-surface shadow-border-lg rounded-lg p-4 space-y-3">
+          <div class="grid gap-3 md:grid-cols-2">
+            <label class="flex flex-col gap-1 text-sm text-secondary">
+              <span>{{ start_date_label }}</span>
+              <input type="date" name="q[start_date]" value="{{ start_date }}" class="input">
+            </label>
+            <label class="flex flex-col gap-1 text-sm text-secondary">
+              <span>{{ end_date_label }}</span>
+              <input type="date" name="q[end_date]" value="{{ end_date }}" class="input">
+            </label>
+            <label class="flex flex-col gap-1 text-sm text-secondary">
+              <span>{{ accounts_label }}</span>
+              <select name="q[accounts][]" multiple class="select">
+                {% for account in accounts %}
+                <option value="{{ account.name }}"{% if account.selected %} selected{% endif %}>{{ account.name }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <label class="flex flex-col gap-1 text-sm text-secondary">
+              <span>{{ types_label }}</span>
+              <select name="q[types][]" multiple class="select">
+                {% for option in type_options %}
+                <option value="{{ option.value }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>
+                {% endfor %}
+              </select>
+            </label>
+          </div>
+          <div class="flex justify-between items-center gap-2 pt-2">
+            {% if has_filters %}
+            <a href="/transactions" class="text-sm text-secondary hover:text-primary">{{ clear_label }}</a>
+            {% else %}
+            <span></span>
+            {% endif %}
+            <div class="flex gap-2">
+              <button type="submit" class="btn btn--primary">{{ apply_label }}</button>
+            </div>
+          </div>
+        </div>
+      </details>
+    </form>
+
+    <div class="flex flex-wrap items-center justify-between gap-4 pb-4 text-sm">
+      <div class="flex gap-6">
+        <p class="text-secondary">{{ income_label }} <span class="text-primary font-medium privacy-sensitive">{{ income_total }}</span></p>
+        <p class="text-secondary">{{ expenses_label }} <span class="text-primary font-medium privacy-sensitive">{{ expense_total }}</span></p>
+      </div>
+      {% if has_filters %}
+      <div class="flex flex-wrap items-center gap-2">
+        {% for badge in badges %}
+        <a href="{{ badge.href }}" class="inline-flex items-center rounded-full bg-container-inset px-3 py-1 text-xs text-primary">{{ badge.label }} &times;</a>
+        {% endfor %}
+        <a href="/transactions" class="text-xs text-secondary underline">{{ clear_label }}</a>
+      </div>
+      {% endif %}
+    </div>
+
+    {% if count > 0 %}
+    <div class="grid-cols-12 bg-container-inset rounded-xl px-5 py-3 text-xs uppercase font-medium text-secondary items-center mb-4 grid">
+      <div class="pl-0.5 col-span-5 flex items-center gap-4">
+        <p>{{ transaction_label }}</p>
+      </div>
+      <p class="col-span-2 col-start-11 md:col-start-auto justify-self-end md:block">{{ amount_label }}</p>
+    </div>
+    <ul class="space-y-2">
+      {% for row in rows %}
+      <li id="entry_{{ row.id }}" class="grid grid-cols-12 items-center text-primary text-sm font-medium p-3 lg:p-4">
+        <div class="col-span-7 min-w-0 {% if row.excluded %}opacity-50 text-secondary{% endif %}">
+          <p class="truncate">{{ row.name }}</p>
+          <p class="text-xs text-secondary">{{ row.date }} &middot; {{ row.account_name }}{% if !row.category.is_empty() %} &middot; {{ row.category }}{% endif %}{% if !row.merchant.is_empty() %} &middot; {{ row.merchant }}{% endif %}</p>
+        </div>
+        <p class="col-span-5 col-start-8 text-right privacy-sensitive">{{ row.amount }}</p>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="text-sm text-secondary py-8 text-center">{{ empty_label }}</p>
+    {% endif %}
+
+    <div class="pt-4">
+      {{ pagination }}
+    </div>
+  </div>
+</div>

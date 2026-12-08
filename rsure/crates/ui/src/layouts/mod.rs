@@ -58,7 +58,7 @@ pub struct Slots {
 /// The Turbo Stream every page of a family subscribes to (`turbo_stream_from Current.family`).
 /// Broadcasters publish to this name.
 pub fn family_stream(family_id: Uuid) -> String {
-    format!("family:{family_id}")
+    events::family_stream(family_id)
 }
 
 /// Renders the slots for a signed-in request from `state.hooks`. A missing provider leaves a slot
