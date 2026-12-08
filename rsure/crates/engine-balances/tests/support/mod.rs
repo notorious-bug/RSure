@@ -359,6 +359,17 @@ impl World {
         .unwrap();
     }
 
+    /// The `balance` and `cash_balance` a test's account is created with.
+    pub async fn set_cached_balance(&self, account_id: Uuid, balance: i64, cash_balance: i64) {
+        sqlx::query("UPDATE accounts SET balance = $2, cash_balance = $3 WHERE id = $1")
+            .bind(account_id)
+            .bind(d(balance))
+            .bind(d(cash_balance))
+            .execute(&*self.db)
+            .await
+            .unwrap();
+    }
+
     pub async fn classification(&self, account_id: Uuid) -> String {
         sqlx::query_scalar("SELECT classification FROM accounts WHERE id = $1")
             .bind(account_id)
@@ -430,6 +441,12 @@ impl Expect {
         self.end_cash = Some(end_cash);
         self.end_non_cash = Some(end_non_cash);
         self.end = Some(end);
+        self
+    }
+
+    /// Sure's `flows: { market_flows: .. }`, a key the helper never checks.
+    pub fn unchecked_flows(mut self) -> Self {
+        self.all_flows_zero = false;
         self
     }
 
