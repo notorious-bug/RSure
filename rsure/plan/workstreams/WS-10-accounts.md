@@ -224,7 +224,9 @@ Deferred, provider-linked or other workstream (by the test areas and Sure line n
 Pending, WS-10 scope, not yet ported (manual-account behaviour whose routes or views are not built in Rust yet):
 - Index: empty states, excluded-from-reports indicator, whole-row clicks, Plaid add-accounts wording (lines 14–215, 553–568, 2225–2260 toggles).
 - Show: reconciliation indicator, status for positions below zero, scheduled balance tooltips, custom date range chart, activity filters and badges, clear_filter, search carry-over, per_page memory (lines 105–131, 644–720, 733–1243, 1849–1907).
-- Reconciliation: reconcile_all and its guards, bulk reconciliation visibility, reconciliation filter on manual accounts (lines 777–1000).
+- Ported: "reconcile_all marks every transaction on a manual account and keeps statement data", "reconcile_all rejects an unknown status", "reconcile_all returns not found when manual reconciliation is disabled" (`crates/feat-accounts/tests/reconcile_all.rs`, route `src/bulk_reconcile.rs`).
+- Deferred: "reconcile_all requires write permission" (account shares, sharing workstream); "reconcile_all rejects a synced account" needs a provider-linked fixture (provider workstream).
+- Pending, WS-10 scope: bulk reconciliation visibility on the show page, the reconciliation filter on manual accounts, and the remaining reconcile_all cases (lines 777–1000).
 - Split and trade rows, N+1 query guards on show (lines 1272–1343).
 - Credit card overview tab, statement cycle, APR, minimum, cycle and payment messages (lines 1493–1797): credit card workstream UI, pending.
 - Investment gains chart and loan payoff projection (lines 1827–1838); activity privacy marking and excluded entries (1807–1826).
