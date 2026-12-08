@@ -288,20 +288,17 @@ async fn apply_purchase(
     now: NaiveDateTime,
 ) -> anyhow::Result<Result<Option<Written>, String>> {
     let anchor = balances::opening_anchor(conn, account.id).await?;
-    let anchor_amount = anchor.as_ref().map(|a| a.amount);
     let anchor_date = anchor.as_ref().map(|a| a.date);
+    let baseline = match anchor.as_ref() {
+        Some(anchor) => anchor.amount,
+        None => first_valuation_amount(conn, account.id).await?.unwrap_or(current),
+    };
     let precision = kernel::money::Currency::find(&account.currency)
         .map_or(2, |currency| currency.default_precision);
     let rounded = |value: Decimal| value.round_dp(precision);
 
     let price_edited = purchase.price.is_some_and(|price| {
-        rounded(price)
-            != rounded(
-                purchase
-                    .price_shown
-                    .or(anchor_amount)
-                    .unwrap_or(Decimal::ZERO),
-            )
+        rounded(price) != rounded(purchase.price_shown.unwrap_or(baseline))
     });
     let date_edited = purchase.date.is_some_and(|date| Some(date) != anchor_date);
     if !price_edited && !date_edited {
@@ -318,7 +315,7 @@ async fn apply_purchase(
 
     let unedited = match (purchase.price_shown, anchor_date) {
         (Some(shown), Some(date)) if date == today => shown,
-        _ => anchor_amount.unwrap_or(Decimal::ZERO),
+        _ => baseline,
     };
     let anchor_balance = match (price_edited, purchase.price) {
         (true, Some(price)) => price,
@@ -345,6 +342,21 @@ async fn apply_purchase(
         written = pinned.written.or(written);
     }
     Ok(Ok(written))
+}
+
+/// The amount of the account's earliest valuation, the purchase price when there is no anchor.
+async fn first_valuation_amount(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+) -> anyhow::Result<Option<Decimal>> {
+    let amount = sqlx::query_scalar(
+        "SELECT amount FROM entries \
+          WHERE account_id = $1 AND entryable_type = 'Valuation' ORDER BY date LIMIT 1",
+    )
+    .bind(account_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(amount)
 }
 
 /// Whether the account has a valuation dated after `after` and up to `through`.

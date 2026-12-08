@@ -352,6 +352,13 @@ pub(crate) async fn update_of(
         let values = values_from(&fields);
         return Ok(render_form(&state, &current, kind, Some(id), &values, Some(Invalid::StatementDay)).await);
     }
+    if non_blank(accountable_field(&fields, "purchase_date"))
+        .is_some_and(|date| chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").is_err())
+    {
+        let values = values_from(&fields);
+        let message = t("accounts.form.errors.purchase_date_invalid");
+        return Ok(render_form(&state, &current, kind, Some(id), &values, Some(Invalid::PurchaseDate(message))).await);
+    }
     let edit = AccountEdit {
         name,
         balance: Some(balance),

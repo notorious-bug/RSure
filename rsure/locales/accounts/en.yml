@@ -120,6 +120,7 @@ en:
         name_blank: Enter an account name.
         balance_missing: Enter a balance.
         statement_day: Enter a day between 1 and 31.
+        purchase_date_invalid: Enter a valid purchase date.
       balances_title: "Update %{type} balance"
       make_label: Make
       model_label: Model
