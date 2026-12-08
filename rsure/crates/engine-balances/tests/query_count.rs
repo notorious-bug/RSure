@@ -74,6 +74,35 @@ async fn a_reverse_sync_issues_the_same_queries_for_a_week_as_for_a_year_of_hist
 }
 
 #[tokio::test]
+async fn a_whole_account_sync_issues_the_same_queries_for_a_week_as_for_a_year_of_history() {
+    let w = world().await;
+    let state = kernel::test_support::app_state(&w.db);
+    let at = today().and_hms_opt(12, 0, 0).unwrap().and_utc();
+    let mut counts = Vec::new();
+    for days in [7, 365] {
+        let account = account_with_history(&w, days).await;
+        let sync = kernel::sync::request(&w.db, account, None)
+            .await
+            .unwrap()
+            .sync_id;
+        let (result, queries) =
+            capture_sql(engine_balances::syncer::perform_at(&state, sync, at)).await;
+        result.unwrap();
+        assert_eq!(balance_count(&w, account).await, days + 2);
+        counts.push(queries);
+    }
+
+    assert!(!counts[0].is_empty());
+    assert_eq!(
+        counts[0].len(),
+        counts[1].len(),
+        "{:#?}\n{:#?}",
+        counts[0],
+        counts[1]
+    );
+}
+
+#[tokio::test]
 async fn the_capture_leaves_out_transaction_control_statements() {
     let w = world().await;
 
