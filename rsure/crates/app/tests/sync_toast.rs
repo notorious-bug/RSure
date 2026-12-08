@@ -1,5 +1,5 @@
-//! The sync toast slot: visible while a sync of the family is pending or syncing, gone when it
-//! has completed, with the completion stream carrying the refresh toast.
+//! The sync toast, as in Sure: the slot stays empty, also while a sync runs, and the toast only
+//! arrives through the completion stream, which replaces `#sync-toast`.
 
 use axum::Router;
 use axum::body::Body;
@@ -85,24 +85,16 @@ async fn the_toast_is_absent_when_nothing_is_syncing() {
 }
 
 #[tokio::test]
-async fn the_toast_shows_while_an_account_sync_is_pending_and_goes_when_it_completes() {
+async fn the_toast_stays_out_of_the_page_while_an_account_sync_runs() {
     let page = Page::signed_in().await;
     let mut new = NewSync::new("Account", identify("depository"), Utc::now().naive_utc());
     new.status = SyncStatus::Syncing;
-    let sync = SyncRecord::insert(&page.db, new).await.unwrap().id;
-    assert!(page.accounts_page().await.contains(TOAST));
-
-    sqlx::query("UPDATE syncs SET status = 'completed' WHERE id = $1")
-        .bind(sync)
-        .execute(&*page.db)
-        .await
-        .unwrap();
-
+    SyncRecord::insert(&page.db, new).await.unwrap();
     assert!(!page.accounts_page().await.contains(TOAST));
 }
 
 #[tokio::test]
-async fn the_toast_shows_while_a_family_sync_is_pending() {
+async fn the_toast_stays_out_of_the_page_while_a_family_sync_is_pending() {
     let page = Page::signed_in().await;
     let family = page.family().await;
     SyncRecord::insert(
@@ -112,7 +104,7 @@ async fn the_toast_shows_while_a_family_sync_is_pending() {
     .await
     .unwrap();
 
-    assert!(page.accounts_page().await.contains(TOAST));
+    assert!(!page.accounts_page().await.contains(TOAST));
 }
 
 #[tokio::test]

@@ -285,21 +285,6 @@ pub async fn syncing_account_ids(
     Ok(ids.into_iter().collect())
 }
 
-/// Whether a sync of the family or of one of its accounts is visible (pending or syncing, recent,
-/// not cancelled): what the sync toast slot shows while it lasts.
-pub async fn family_syncing(db: &Db, family_id: Uuid, now: NaiveDateTime) -> sqlx::Result<bool> {
-    if !syncing_account_ids(db, family_id, now).await?.is_empty() {
-        return Ok(true);
-    }
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM syncs s          WHERE s.syncable_type = 'Family' AND s.syncable_id = $1            AND s.status IN ('pending', 'syncing') AND s.created_at > $2            AND s.cancel_requested_at IS NULL)",
-    )
-    .bind(family_id)
-    .bind(now - kernel::models::VISIBLE_FOR)
-    .fetch_one(db)
-    .await
-}
-
 /// Builds the balance sheet as of `now`, from the viewer's side (`None`: the whole family).
 pub async fn balance_sheet(
     db: &Db,
