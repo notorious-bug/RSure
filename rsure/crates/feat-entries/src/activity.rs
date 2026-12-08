@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use askama::Template;
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use kernel::AppState;
 use kernel::hooks::{AccountContext, AccountTab, Hooks};
 use kernel::models::AccountableType;
@@ -97,6 +97,24 @@ const TRANSFER_KINDS: [&str; 4] = [
 type AccountRow = (String, String, Option<Decimal>, bool);
 
 async fn render(state: AppState, context: AccountContext) -> anyhow::Result<String> {
+    render_at(state, context, Utc::now()).await
+}
+
+/// The activity tab with the clock given: "today" is the family's local date at `now`, as WS-12's
+/// schedule uses it, so a projection starts after the family's today rather than UTC's.
+pub async fn render_at(
+    state: AppState,
+    context: AccountContext,
+    now: DateTime<Utc>,
+) -> anyhow::Result<String> {
+    let timezone: Option<String> =
+        sqlx::query_scalar("SELECT timezone FROM families WHERE id = $1")
+            .bind(context.family_id)
+            .fetch_optional(&state.db)
+            .await?
+            .flatten();
+    let today = kernel::period::today_in_at(timezone.as_deref().unwrap_or(""), now);
+
     let Some((accountable_type, currency, balance, linked)): Option<AccountRow> = sqlx::query_as(
         "SELECT a.accountable_type, a.currency, a.balance, \
            (a.plaid_account_id IS NOT NULL OR a.simplefin_account_id IS NOT NULL \
@@ -169,7 +187,6 @@ async fn render(state: AppState, context: AccountContext) -> anyhow::Result<Stri
 
     // A future date with no balance row is projected: today's balance plus the scheduled entries
     // through that date. Sure's ActivityFeedData#projected_balance_money_for.
-    let today = kernel::period::today_in("");
     let liability = LIABILITY_TYPES.contains(&accountable_type.as_str());
     let flows: Vec<(NaiveDate, Decimal)> = if non_cash && !liability {
         Vec::new()

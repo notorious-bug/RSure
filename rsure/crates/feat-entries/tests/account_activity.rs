@@ -358,6 +358,56 @@ async fn offsetting_rows_keep_their_currency_group() {
     assert!(html.contains("<span>£0.00</span>"), "{html}");
 }
 
+/// "Today" is the family's local date (Pacific/Auckland is a day ahead of UTC here), so the day
+/// that is today locally is not projected. A UTC today would project it at $960.00.
+#[tokio::test]
+async fn the_projection_starts_after_the_familys_local_today() {
+    let app = SignedIn::with_hooks(feat_entries::register_hooks).await;
+    sqlx::query("UPDATE families SET timezone = 'Pacific/Auckland' WHERE id = $1")
+        .bind(family_id())
+        .execute(&*app.db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE accounts SET balance = 1000 WHERE id = $1")
+        .bind(identify("depository"))
+        .execute(&*app.db)
+        .await
+        .unwrap();
+    outflow(
+        &app,
+        "Local today bill",
+        NaiveDate::from_ymd_opt(2026, 3, 11).unwrap(),
+        "40",
+    )
+    .await;
+    outflow(
+        &app,
+        "Next bill",
+        NaiveDate::from_ymd_opt(2026, 3, 12).unwrap(),
+        "150",
+    )
+    .await;
+    let now = chrono::DateTime::parse_from_rfc3339("2026-03-10T23:30:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+
+    let html = feat_entries::activity::render_at(
+        app.state.clone(),
+        AccountContext {
+            family_id: family_id(),
+            account_id: identify("depository"),
+            query: Vec::new(),
+        },
+        now,
+    )
+    .await
+    .unwrap();
+
+    assert!(html.contains("$850.00"), "{html}");
+    assert!(!html.contains("$960.00"), "{html}");
+    assert!(html.contains("$0.00"), "{html}");
+}
+
 #[tokio::test]
 async fn the_activity_tab_shows_nothing_of_another_family() {
     let app = SignedIn::with_hooks(feat_entries::register_hooks).await;
