@@ -63,7 +63,17 @@ name = "analytics"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "chrono",
  "kernel",
+ "rust_decimal",
+ "rust_decimal_macros",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

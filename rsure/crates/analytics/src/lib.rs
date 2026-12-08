@@ -1,5 +1,9 @@
 //! WS-15: income statement, cash flow and investment statement queries. See `rsure/plan/workstreams/` for the scope and the Sure files it ports.
 
+pub mod category;
+pub mod scope;
+pub mod sql;
+
 use kernel::AppState;
 
 pub fn routes() -> axum::Router<AppState> {
