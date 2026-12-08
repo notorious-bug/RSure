@@ -278,6 +278,86 @@ async fn a_linked_accounts_balance_updates_are_hidden_unless_asked_for() {
     assert!(shown.contains("/valuations/"), "{shown}");
 }
 
+/// Sure's `totals_by_currency` for a day: one group per currency in the order the rows show them,
+/// transfers left out of the sums but their currency kept, and negated as the feed reads them.
+#[tokio::test]
+async fn a_day_groups_its_totals_by_currency_and_leaves_out_transfers() {
+    let app = SignedIn::with_hooks(feat_entries::register_hooks).await;
+    let day = NaiveDate::from_ymd_opt(2026, 3, 10).unwrap();
+    // Created oldest first, so the newest (GBP) row leads the day as Sure's order does.
+    for (name, currency, kind, amount) in [
+        ("Refund", "USD", TransactionKind::Standard, "-5"),
+        ("Card", "EUR", TransactionKind::CcPayment, "300"),
+        ("Lunch", "EUR", TransactionKind::Standard, "20"),
+        ("Move", "GBP", TransactionKind::FundsMovement, "100"),
+    ] {
+        create_transaction(
+            &app.state,
+            family_id(),
+            NewTransaction {
+                account_id: identify("depository"),
+                name: name.to_string(),
+                date: day,
+                amount: Decimal::from_str(amount).unwrap(),
+                nature: Nature::Outflow,
+                currency: currency.to_string(),
+                kind,
+                category_id: None,
+                merchant_id: None,
+                notes: None,
+                excluded: false,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    let html = activity_with(&app, &[]).await;
+
+    let gbp = html
+        .find("<span>£0.00</span>")
+        .unwrap_or_else(|| panic!("{html}"));
+    let eur = html
+        .find("<span>-€20.00</span>")
+        .unwrap_or_else(|| panic!("{html}"));
+    let usd = html
+        .find("<span>$5.00</span>")
+        .unwrap_or_else(|| panic!("{html}"));
+    assert!(gbp < eur && eur < usd, "{html}");
+}
+
+/// Offsetting standard rows in one currency still show that currency's group, at zero.
+#[tokio::test]
+async fn offsetting_rows_keep_their_currency_group() {
+    let app = SignedIn::with_hooks(feat_entries::register_hooks).await;
+    let day = NaiveDate::from_ymd_opt(2026, 3, 11).unwrap();
+    for (name, amount) in [("Refund", "-20"), ("Charge", "20")] {
+        create_transaction(
+            &app.state,
+            family_id(),
+            NewTransaction {
+                account_id: identify("depository"),
+                name: name.to_string(),
+                date: day,
+                amount: Decimal::from_str(amount).unwrap(),
+                nature: Nature::Outflow,
+                currency: "GBP".to_string(),
+                kind: TransactionKind::Standard,
+                category_id: None,
+                merchant_id: None,
+                notes: None,
+                excluded: false,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    let html = activity_with(&app, &[]).await;
+
+    assert!(html.contains("<span>£0.00</span>"), "{html}");
+}
+
 #[tokio::test]
 async fn the_activity_tab_shows_nothing_of_another_family() {
     let app = SignedIn::with_hooks(feat_entries::register_hooks).await;

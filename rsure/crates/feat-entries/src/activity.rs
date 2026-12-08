@@ -4,7 +4,7 @@
 //! registered with the account-tab hook, so feat-accounts shows it on the account page without
 //! knowing about it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use askama::Template;
 use chrono::NaiveDate;
@@ -73,7 +73,24 @@ struct ActivityView {
     pagination: Html,
 }
 
-type Entry = (Uuid, NaiveDate, String, Decimal, String, String);
+/// `id, date, name, amount, currency, entryable_type, transaction kind`.
+type Entry = (
+    Uuid,
+    NaiveDate,
+    String,
+    Decimal,
+    String,
+    String,
+    Option<String>,
+);
+
+/// Sure's `Transaction::TRANSFER_KINDS`: left out of a day's totals, as Sure's calculate_total does.
+const TRANSFER_KINDS: [&str; 4] = [
+    "funds_movement",
+    "cc_payment",
+    "loan_payment",
+    "investment_contribution",
+];
 
 /// The account fields the feed reads: its type, currency, current balance, and whether a bank
 /// link (or a provider row) makes it synced.
@@ -117,9 +134,10 @@ async fn render(state: AppState, context: AccountContext) -> anyhow::Result<Stri
     .await?;
 
     let entries: Vec<Entry> = sqlx::query_as(
-        "SELECT e.id, e.date, e.name, e.amount, e.currency, e.entryable_type \
+        "SELECT e.id, e.date, e.name, e.amount, e.currency, e.entryable_type, t.kind \
          FROM entries e \
          JOIN accounts a ON a.id = e.account_id \
+         LEFT JOIN transactions t ON t.id = e.entryable_id AND e.entryable_type = 'Transaction' \
          WHERE a.family_id = $1 AND e.account_id = $2 \
            AND e.entryable_type IN ('Transaction', 'Valuation') \
            AND NOT ($3 AND e.entryable_type = 'Valuation' AND EXISTS \
@@ -266,10 +284,25 @@ async fn scheduled_flows(
 /// Builds one day. Sure's `totals_by_currency(negate: true)`: each currency's sum of the stored
 /// amounts, negated, so money out reads negative.
 fn day(date: NaiveDate, group: Vec<Entry>, balance: String, projected: bool) -> Day {
-    let mut totals: BTreeMap<String, Decimal> = BTreeMap::new();
+    // Sure's totals_by_currency: one group per currency in the order it first appears, each keeping
+    // its currency even when every entry in it is a transfer.
+    let mut totals: Vec<(String, Decimal)> = Vec::new();
     let mut rows = Vec::with_capacity(group.len());
-    for (id, _, name, amount, currency, kind) in group.iter() {
-        *totals.entry(currency.clone()).or_default() -= amount;
+    for (id, _, name, amount, currency, entryable, kind) in group.iter() {
+        let index = match totals.iter().position(|(code, _)| code == currency) {
+            Some(index) => index,
+            None => {
+                totals.push((currency.clone(), Decimal::ZERO));
+                totals.len() - 1
+            }
+        };
+        let transfer = kind
+            .as_deref()
+            .is_some_and(|kind| TRANSFER_KINDS.contains(&kind));
+        if !transfer {
+            totals[index].1 -= amount;
+        }
+        let kind = entryable.as_str();
         // A transaction shows the way the index does: money out is negative. A balance update
         // shows the balance itself.
         let (shown, href) = if kind == "Transaction" {
