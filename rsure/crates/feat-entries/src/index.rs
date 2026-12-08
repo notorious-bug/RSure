@@ -14,6 +14,7 @@ use kernel::auth::flash;
 use kernel::money::Money;
 use rust_decimal::Decimal;
 use sqlx::{Postgres, QueryBuilder};
+use std::str::FromStr;
 use ui::html::Html;
 use ui::i18n::t;
 use ui::layouts::{Layout, Page};
@@ -60,12 +61,55 @@ pub struct Filters {
     pub end_date: Option<NaiveDate>,
     pub accounts: Vec<String>,
     pub types: Vec<TypeFilter>,
+    pub amount: Option<(AmountOperator, Decimal)>,
+    /// Category names, plus `Category::UNCATEGORIZED_FILTER_VALUE` for the Uncategorized bucket.
+    pub categories: Vec<String>,
+    /// Merchant names, plus `Merchant::NO_MERCHANT_FILTER_VALUE` for the No merchant bucket.
+    pub merchants: Vec<String>,
 }
+
+/// Sure's `amount_operator`: the absolute amount equals (within a cent), is less than, or is
+/// greater than the filter amount.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AmountOperator {
+    Equal,
+    Less,
+    Greater,
+}
+
+impl AmountOperator {
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "equal" => Some(Self::Equal),
+            "less" => Some(Self::Less),
+            "greater" => Some(Self::Greater),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Equal => "equal",
+            Self::Less => "less",
+            Self::Greater => "greater",
+        }
+    }
+}
+
+/// Sure's `Category::UNCATEGORIZED_FILTER_VALUE` and `Merchant::NO_MERCHANT_FILTER_VALUE`.
+const UNCATEGORIZED_FILTER_VALUE: &str = "__uncategorized__";
+const NO_MERCHANT_FILTER_VALUE: &str = "__no_merchant__";
+
+/// Sure's `Transaction::UNCATEGORIZED_EXCLUDED_KINDS`: the legs of a transfer that have nothing to
+/// categorize, so they stay out of the Uncategorized bucket.
+const UNCATEGORIZED_EXCLUDED_KINDS_SQL: &str = "('funds_movement', 'cc_payment')";
 
 impl Filters {
     /// Reads `q[...]` keys from the raw query pairs. Repeated keys (`q[types][]`) accumulate.
     pub fn from_pairs(pairs: &[(String, String)]) -> Self {
         let mut filters = Self::default();
+        let mut amount_text_value = None;
+        let mut amount_operator_value = None;
         for (key, value) in pairs {
             let value = value.trim();
             match key.as_str() {
@@ -73,6 +117,12 @@ impl Filters {
                 "q[start_date]" => filters.start_date = parse_date(value),
                 "q[end_date]" => filters.end_date = parse_date(value),
                 "q[accounts][]" if !value.is_empty() => filters.accounts.push(value.to_string()),
+                "q[categories][]" if !value.is_empty() => {
+                    filters.categories.push(value.to_string())
+                }
+                "q[merchants][]" if !value.is_empty() => filters.merchants.push(value.to_string()),
+                "q[amount]" => amount_text_value = Some(value.to_string()),
+                "q[amount_operator]" => amount_operator_value = AmountOperator::parse(value),
                 "q[types][]" => {
                     if let Some(kind) =
                         TypeFilter::parse(value).filter(|k| !filters.types.contains(k))
@@ -82,6 +132,12 @@ impl Filters {
                 }
                 _ => {}
             }
+        }
+        // Sure applies the amount only when both the amount and its operator are given.
+        if let (Some(text), Some(operator)) = (amount_text_value, amount_operator_value) {
+            filters.amount = Decimal::from_str(text.trim())
+                .ok()
+                .map(|amount| (operator, amount.abs()));
         }
         filters
     }
@@ -103,6 +159,16 @@ impl Filters {
         }
         for kind in &self.types {
             pairs.push(("q[types][]".into(), kind.as_str().into()));
+        }
+        if let Some((operator, amount)) = self.amount {
+            pairs.push(("q[amount]".into(), amount.to_string()));
+            pairs.push(("q[amount_operator]".into(), operator.as_str().into()));
+        }
+        for category in &self.categories {
+            pairs.push(("q[categories][]".into(), category.clone()));
+        }
+        for merchant in &self.merchants {
+            pairs.push(("q[merchants][]".into(), merchant.clone()));
         }
         pairs
     }
@@ -197,6 +263,65 @@ fn push_scope(qb: &mut QueryBuilder<Postgres>, family_id: Uuid, filters: &Filter
             };
         }
         qb.push(")");
+    }
+    if let Some((operator, amount)) = filters.amount {
+        // Sure's EntrySearch.apply_amount_filter: compares the absolute amount.
+        match operator {
+            AmountOperator::Equal => qb
+                .push(" AND ABS(ABS(e.amount) - ")
+                .push_bind(amount)
+                .push(") <= 0.01"),
+            AmountOperator::Less => qb.push(" AND ABS(e.amount) < ").push_bind(amount),
+            AmountOperator::Greater => qb.push(" AND ABS(e.amount) > ").push_bind(amount),
+        };
+    }
+    if !filters.categories.is_empty() {
+        // Sure's Transaction::Search.apply_category_filter: a named category matches its
+        // children too, and the Uncategorized bucket is the rows with no category.
+        let include_uncategorized = filters
+            .categories
+            .iter()
+            .any(|name| name == UNCATEGORIZED_FILTER_VALUE);
+        let names: Vec<String> = filters
+            .categories
+            .iter()
+            .filter(|name| name.as_str() != UNCATEGORIZED_FILTER_VALUE)
+            .cloned()
+            .collect();
+        qb.push(" AND (c.name = ANY(")
+            .push_bind(names.clone())
+            .push(") OR c.parent_id IN (SELECT pc.id FROM categories pc WHERE pc.family_id = ")
+            .push_bind(family_id)
+            .push(" AND pc.name = ANY(")
+            .push_bind(names)
+            .push("))");
+        if include_uncategorized {
+            qb.push(format!(
+                " OR (c.id IS NULL AND t.kind NOT IN {UNCATEGORIZED_EXCLUDED_KINDS_SQL})"
+            ));
+        }
+        qb.push(")");
+    }
+    if !filters.merchants.is_empty() {
+        // Sure's Transaction::Search.apply_merchant_filter: the No merchant bucket is the rows
+        // without a merchant.
+        let include_no_merchant = filters
+            .merchants
+            .iter()
+            .any(|name| name == NO_MERCHANT_FILTER_VALUE);
+        let names: Vec<String> = filters
+            .merchants
+            .iter()
+            .filter(|name| name.as_str() != NO_MERCHANT_FILTER_VALUE)
+            .cloned()
+            .collect();
+        if include_no_merchant {
+            qb.push(" AND (m.name = ANY(")
+                .push_bind(names)
+                .push(") OR m.id IS NULL)");
+        } else {
+            qb.push(" AND m.name = ANY(").push_bind(names).push(")");
+        }
     }
 }
 
@@ -411,6 +536,45 @@ fn badges(filters: &Filters) -> Vec<Badge> {
             href: href_for(&without),
         });
     }
+    if let Some((operator, amount)) = filters.amount {
+        let mut without = filters.clone();
+        without.amount = None;
+        let operator_label = match operator {
+            AmountOperator::Equal => t("transactions.searches.search.equal_to"),
+            AmountOperator::Greater => t("transactions.searches.search.greater_than"),
+            AmountOperator::Less => t("transactions.searches.search.less_than"),
+        };
+        badges.push(Badge {
+            label: format!("{operator_label} {amount}"),
+            href: href_for(&without),
+        });
+    }
+    for category in &filters.categories {
+        let mut without = filters.clone();
+        without.categories.retain(|name| name != category);
+        let label = if category == UNCATEGORIZED_FILTER_VALUE {
+            t("models.category.uncategorized")
+        } else {
+            category.clone()
+        };
+        badges.push(Badge {
+            label,
+            href: href_for(&without),
+        });
+    }
+    for merchant in &filters.merchants {
+        let mut without = filters.clone();
+        without.merchants.retain(|name| name != merchant);
+        let label = if merchant == NO_MERCHANT_FILTER_VALUE {
+            t("models.merchant.no_merchant")
+        } else {
+            merchant.clone()
+        };
+        badges.push(Badge {
+            label,
+            href: href_for(&without),
+        });
+    }
     for account in &filters.accounts {
         let mut without = filters.clone();
         without.accounts.retain(|name| name != account);
@@ -437,6 +601,40 @@ fn type_label_key(kind: TypeFilter) -> &'static str {
         TypeFilter::Income => "transactions.form.income",
         TypeFilter::Transfer => "transactions.form.transfer",
     }
+}
+
+/// An option of a filter select, with whether the current search selects it.
+#[derive(Debug)]
+struct FilterOption {
+    value: String,
+    label: String,
+    selected: bool,
+}
+
+/// A family's names for a filter select, with the bucket that means "none" first.
+async fn filter_options(
+    state: &AppState,
+    list_sql: &'static str,
+    family_id: Uuid,
+    selected: &[String],
+    bucket: (&str, String),
+) -> anyhow::Result<Vec<FilterOption>> {
+    let names: Vec<(String,)> = sqlx::query_as(list_sql)
+        .bind(family_id)
+        .fetch_all(&state.db)
+        .await?;
+    let is_selected = |value: &str| selected.iter().any(|name| name == value);
+    let mut options = vec![FilterOption {
+        value: bucket.0.to_string(),
+        label: bucket.1,
+        selected: is_selected(bucket.0),
+    }];
+    options.extend(names.into_iter().map(|(name,)| FilterOption {
+        selected: is_selected(&name),
+        value: name.clone(),
+        label: name,
+    }));
+    Ok(options)
 }
 
 /// An option for the bulk selects: a family's category or merchant.
@@ -506,8 +704,60 @@ pub async fn index(
     )
     .await?;
 
+    let category_options = filter_options(
+        &state,
+        "SELECT name FROM categories WHERE family_id = $1 ORDER BY name",
+        family_id,
+        &filters.categories,
+        (
+            UNCATEGORIZED_FILTER_VALUE,
+            t("models.category.uncategorized"),
+        ),
+    )
+    .await?;
+    let merchant_options = filter_options(
+        &state,
+        "SELECT name FROM merchants WHERE family_id = $1 ORDER BY name",
+        family_id,
+        &filters.merchants,
+        (NO_MERCHANT_FILTER_VALUE, t("models.merchant.no_merchant")),
+    )
+    .await?;
+    let selected_operator = filters.amount.map(|(operator, _)| operator);
+    let amount_operators = [
+        (
+            AmountOperator::Equal,
+            t("transactions.searches.filters.amount_filter.equal_to"),
+        ),
+        (
+            AmountOperator::Greater,
+            t("transactions.searches.filters.amount_filter.greater_than"),
+        ),
+        (
+            AmountOperator::Less,
+            t("transactions.searches.filters.amount_filter.less_than"),
+        ),
+    ]
+    .into_iter()
+    .map(|(operator, label)| FilterOption {
+        value: operator.as_str().to_string(),
+        label,
+        selected: selected_operator.unwrap_or(AmountOperator::Equal) == operator,
+    })
+    .collect();
+
     let view = IndexView {
         title: t("transactions.index.title"),
+        amount_filter_label: t("transactions.searches.menu.amount_filter"),
+        amount_value: filters
+            .amount
+            .map(|(_, amount)| amount.to_string())
+            .unwrap_or_default(),
+        amount_operators,
+        category_label_filter: t("transactions.searches.menu.category_filter"),
+        category_options,
+        merchant_label_filter: t("transactions.searches.menu.merchant_filter"),
+        merchant_options,
         csrf_token: ui::context::csrf_token().unwrap_or_default(),
         categories,
         merchants,
@@ -608,6 +858,13 @@ struct IndexView {
     types_label: String,
     apply_label: String,
     filter_label: String,
+    amount_filter_label: String,
+    amount_value: String,
+    amount_operators: Vec<FilterOption>,
+    category_label_filter: String,
+    category_options: Vec<FilterOption>,
+    merchant_label_filter: String,
+    merchant_options: Vec<FilterOption>,
     csrf_token: String,
     categories: Vec<Choice>,
     merchants: Vec<Choice>,

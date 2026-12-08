@@ -246,6 +246,104 @@ async fn the_account_type_and_date_filters_sit_in_a_popover() {
 }
 
 #[tokio::test]
+async fn the_amount_filter_keeps_rows_whose_absolute_amount_matches() {
+    let app = SignedIn::new().await;
+    seed(&app).await;
+
+    let equal = body(
+        app.get("/transactions?q%5Bamount%5D=4.50&q%5Bamount_operator%5D=equal")
+            .await,
+    )
+    .await;
+    let greater = body(
+        app.get("/transactions?q%5Bamount%5D=100&q%5Bamount_operator%5D=greater")
+            .await,
+    )
+    .await;
+
+    assert!(equal.contains("Coffee shop"), "{equal}");
+    assert!(!greater.contains("Coffee shop"), "{greater}");
+}
+
+#[tokio::test]
+async fn the_category_filter_matches_a_named_category_or_the_uncategorized_bucket() {
+    let app = SignedIn::new().await;
+    seed(&app).await;
+    create_transaction(
+        &app.state,
+        family_id(),
+        NewTransaction {
+            account_id: identify("depository"),
+            name: "Dinner out".to_string(),
+            date: date("2026-03-11"),
+            amount: Decimal::from_str("20").unwrap(),
+            nature: Nature::Outflow,
+            currency: "USD".to_string(),
+            kind: TransactionKind::Standard,
+            category_id: Some(identify("food_and_drink")),
+            merchant_id: None,
+            notes: None,
+            excluded: false,
+        },
+    )
+    .await
+    .unwrap();
+
+    let named = body(
+        app.get("/transactions?q%5Bcategories%5D%5B%5D=Food%20%26%20Drink")
+            .await,
+    )
+    .await;
+    let uncategorized = body(
+        app.get("/transactions?q%5Bcategories%5D%5B%5D=__uncategorized__")
+            .await,
+    )
+    .await;
+
+    assert!(named.contains("Dinner out"), "{named}");
+    assert!(!named.contains("Coffee shop"), "{named}");
+    assert!(uncategorized.contains("Coffee shop"), "{uncategorized}");
+    assert!(!uncategorized.contains("Dinner out"), "{uncategorized}");
+}
+
+#[tokio::test]
+async fn the_merchant_filter_matches_a_named_merchant_or_no_merchant() {
+    let app = SignedIn::new().await;
+    seed(&app).await;
+    create_transaction(
+        &app.state,
+        family_id(),
+        NewTransaction {
+            account_id: identify("depository"),
+            name: "Online order".to_string(),
+            date: date("2026-03-12"),
+            amount: Decimal::from_str("15").unwrap(),
+            nature: Nature::Outflow,
+            currency: "USD".to_string(),
+            kind: TransactionKind::Standard,
+            category_id: None,
+            merchant_id: Some(identify("amazon")),
+            notes: None,
+            excluded: false,
+        },
+    )
+    .await
+    .unwrap();
+
+    let named = body(app.get("/transactions?q%5Bmerchants%5D%5B%5D=Amazon").await).await;
+    let none = body(
+        app.get("/transactions?q%5Bmerchants%5D%5B%5D=__no_merchant__")
+            .await,
+    )
+    .await;
+
+    assert!(named.contains("Online order"), "{named}");
+    assert!(!named.contains("Coffee shop"), "{named}");
+    assert!(none.contains("Coffee shop"), "{none}");
+    assert!(!none.contains("Online order"), "{none}");
+}
+
+#[tokio::test]
 async fn the_list_needs_a_signed_in_user() {
     let app = SignedIn::new().await;
 
