@@ -25,6 +25,9 @@ pub struct AccountEdit {
     pub institution_name: Option<String>,
     pub institution_domain: Option<String>,
     pub exclude_from_reports: bool,
+    /// The currency the form submits, written when present. A balance change keeps the currency
+    /// the account had, as Sure's update does.
+    pub currency: Option<String>,
     /// A property's own columns, written when set. Only properties set it.
     pub property: Option<PropertyColumns>,
     /// A vehicle's own columns and purchase fields. Only vehicles set it.
@@ -190,7 +193,7 @@ pub async fn update_account(
     sqlx::query(
         "UPDATE accounts \
             SET name = $3, notes = $4, institution_name = $5, institution_domain = $6, \
-                exclude_from_reports = $7, updated_at = $8 \
+                exclude_from_reports = $7, updated_at = $8, currency = COALESCE($9, currency) \
           WHERE family_id = $1 AND id = $2",
     )
     .bind(family_id)
@@ -201,6 +204,7 @@ pub async fn update_account(
     .bind(edit.institution_domain.as_deref())
     .bind(edit.exclude_from_reports)
     .bind(now)
+    .bind(edit.currency.as_deref())
     .execute(&mut *tx)
     .await?;
 

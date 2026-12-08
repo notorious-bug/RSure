@@ -1,0 +1,83 @@
+//! Sure's `test/models/account_test.rb`, the create-and-sync cases that a manual depository reaches
+//! through the create form: the opening anchor written on create, its currency, and its date. The
+//! rest of the file is classified in the workstream plan; this file holds only what is ported here.
+
+mod common;
+
+use axum::http::{Method, StatusCode};
+use chrono::NaiveDate;
+use common::SignedIn;
+use rust_decimal::Decimal;
+
+/// The form fields of a manual depository, with its opening balance date.
+fn depository_fields(name: &str, balance: &str, currency: &str, opening: &str) -> String {
+    format!(
+        "account[name]={name}&account[balance]={balance}&account[currency]={currency}\
+         &account[opening_balance_date]={opening}&account[accountable_attributes][subtype]=savings"
+    )
+}
+
+/// The opening anchor of the account named `name`, as (date, amount, currency).
+async fn opening_anchor(app: &SignedIn, name: &str) -> (NaiveDate, Decimal, String) {
+    sqlx::query_as(
+        "SELECT e.date, e.amount, e.currency FROM entries e \
+           JOIN valuations v ON v.id = e.entryable_id \
+           JOIN accounts a ON a.id = e.account_id \
+          WHERE a.family_id = $1 AND a.name = $2 AND v.kind = 'opening_anchor'",
+    )
+    .bind(common::family_id())
+    .bind(name)
+    .fetch_one(&*app.db)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn create_and_sync_creates_opening_anchor_with_correct_currency() {
+    let app = SignedIn::new().await;
+
+    let response = app
+        .send(
+            Method::POST,
+            "/depositories",
+            &depository_fields("Anchor currency", "1000", "GBP", "2025-01-15"),
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::FOUND);
+    let (_, amount, currency) = opening_anchor(&app, "Anchor currency").await;
+    assert_eq!(currency, "GBP");
+    assert_eq!(amount, Decimal::from(1000));
+}
+
+#[tokio::test]
+async fn create_and_sync_keeps_a_depository_accounts_opening_balance_date() {
+    let app = SignedIn::new().await;
+    let opening = NaiveDate::from_ymd_opt(2020, 1, 15).unwrap();
+
+    app.send(
+        Method::POST,
+        "/depositories",
+        &depository_fields("Dated checking", "1000", "USD", &opening.to_string()),
+    )
+    .await;
+
+    let (date, _, _) = opening_anchor(&app, "Dated checking").await;
+    assert_eq!(date, opening);
+}
+
+#[tokio::test]
+async fn create_and_sync_uses_provided_opening_balance_date() {
+    let app = SignedIn::new().await;
+    let today = chrono::Utc::now().date_naive();
+
+    app.send(
+        Method::POST,
+        "/depositories",
+        &depository_fields("Opened today", "1000", "USD", &today.to_string()),
+    )
+    .await;
+
+    let (date, _, _) = opening_anchor(&app, "Opened today").await;
+    assert_eq!(date, today);
+}

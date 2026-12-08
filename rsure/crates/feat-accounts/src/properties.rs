@@ -392,6 +392,8 @@ async fn update_market_value(
         institution_name: edit.institution_name,
         institution_domain: edit.institution_domain,
         exclude_from_reports: edit.exclude_from_reports,
+        // The value step writes its currency before the market value.
+        currency: None,
         property: None,
         vehicle: None,
         credit_card: None,

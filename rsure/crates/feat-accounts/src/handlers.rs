@@ -460,6 +460,7 @@ pub(crate) async fn update_of(
         institution_name: non_blank(account_field(&fields, "institution_name")),
         institution_domain: non_blank(account_field(&fields, "institution_domain")),
         exclude_from_reports: account_field(&fields, "exclude_from_reports") == Some("1"),
+        currency: non_blank(account_field(&fields, "currency")).map(|c| c.to_ascii_uppercase()),
         property: (kind == AccountableType::Property).then(|| property_columns(&fields)),
         vehicle: (kind == AccountableType::Vehicle).then(|| VehicleEdit {
             columns: vehicle_columns(&fields),
