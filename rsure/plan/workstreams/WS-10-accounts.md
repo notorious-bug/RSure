@@ -241,6 +241,23 @@ Pending, WS-10 scope, not yet ported (manual-account behaviour whose routes or v
 - Ported, sync (`crates/feat-accounts/tests/sync_account.rs`): "should sync account". "syncing unlinked account calls account sync_later" is covered by the same pending-sync row check.
 - Deferred, sync of a linked account (lines 2129–2145) and Plaid sync-all (1250–1263): provider workstream.
 
+## Batch 3 (classification)
+
+Covered by the Rust sync-health tests (`crates/feat-accounts/tests/account_health.rs`), so not repeated:
+- `test/models/account/health_status_test.rb`: "a failed last sync is an error" (ported as "a failed latest sync is reported"), "a retry whose job was lost after a failure is a stale warning" (ported as "a pending sync past its visible time is reported as unfinished"), "a sync still running shows no issue" (ported as "a recent pending sync is not reported"), "a sync that went through after a failed one clears the issue" (ported as "a later completed sync clears an earlier failure").
+
+Deferred, other workstream:
+- `health_status_test.rb`: "a stale last sync is a warning" (the Sure `stale` sync status, which the Rust sync model does not carry yet: sync workstream), "a healthy account has no issues" (covered by the absence of the failure cases, not separately ported), "positions below zero list each security and link to the holdings tab" (holdings, investments workstream).
+- `test/controllers/accounts_new_localization_test.rb` (3 cases, German and English keyboard labels): locale catalog and view workstream.
+- `test/helpers/accounts_helper_test.rb` (9 cases, sidebar logo wrapper ids, sidebar cache keys): sidebar and logo workstreams.
+- `test/views/accounts/balance_card_view_test.rb` (2 cases): UI component workstream.
+- `test/views/accounts/logo_view_test.rb` (2 cases) and `test/models/account/logoable_test.rb` (3 cases): logo workstream.
+- `test/components/UI/account/health_status_test.rb` (3 cases) and `test/components/UI/account/chart_test.rb` (27 cases): UI component workstream.
+- `test/models/account/destroy_later_test.rb` (11 cases): account deletion, deferred by the coordinator's constraint.
+- `test/models/entry_test.rb` (56 cases) and `test/models/transaction_test.rb` (84 cases): entries workstream (`crates/feat-entries`).
+
+Nothing in batch 3 is ported in this pass; the manual-account behaviour it describes is covered by the sync-health tests above and by the cases ported in steps 2 and 3.
+
 ## Sure source map
 
 <!-- SOURCE-MAP:START -->
