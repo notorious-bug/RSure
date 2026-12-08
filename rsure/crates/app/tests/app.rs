@@ -27,6 +27,60 @@ async fn a_panicking_handler_answers_500_instead_of_dropping_the_connection() {
 }
 
 #[tokio::test]
+async fn a_method_override_field_sends_the_post_to_the_patch_route() {
+    use axum::extract::Form;
+    use axum::http::header::CONTENT_TYPE;
+    use axum::routing::patch;
+
+    let router = Router::new().route(
+        "/things/{id}",
+        patch(|Form(fields): Form<Vec<(String, String)>>| async move {
+            let kept = fields
+                .iter()
+                .any(|(key, value)| key == "authenticity_token" && value == "tok");
+            if kept { "patched" } else { "fields lost" }
+        }),
+    );
+    let request = Request::post("/things/1")
+        .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from("_method=patch&authenticity_token=tok"))
+        .unwrap();
+
+    let response = app::with_method_override(router)
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(&bytes[..], b"patched");
+}
+
+#[tokio::test]
+async fn a_post_without_the_override_field_keeps_its_method() {
+    use axum::http::header::CONTENT_TYPE;
+    use axum::routing::{patch, post};
+
+    let router = Router::new()
+        .route("/things/{id}", post(|| async { "posted" }))
+        .route("/things/{id}", patch(|| async { "patched" }));
+    let request = Request::post("/things/1")
+        .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from("name=x"))
+        .unwrap();
+
+    let response = app::with_method_override(router)
+        .oneshot(request)
+        .await
+        .unwrap();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(&bytes[..], b"posted");
+}
+
+#[tokio::test]
 async fn up_answers_200_through_the_whole_app() {
     let db = test_support::test_db().await;
     let state = test_support::app_state(&db);
