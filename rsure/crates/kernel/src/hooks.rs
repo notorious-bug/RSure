@@ -58,11 +58,13 @@ pub struct AccountContext {
     pub account_id: Uuid,
 }
 
-/// What a layout slot is rendered for.
+/// What a layout slot is rendered for. The layout renders the sidebar slot twice (desktop and the
+/// mobile overlay), so a provider uses `mobile` to keep element ids unique in the page.
 #[derive(Debug, Clone)]
 pub struct LayoutContext {
     pub family_id: Uuid,
     pub user_id: Uuid,
+    pub mobile: bool,
 }
 
 type Renderer<C> = Arc<dyn Fn(AppState, C) -> BoxFuture<anyhow::Result<String>> + Send + Sync>;

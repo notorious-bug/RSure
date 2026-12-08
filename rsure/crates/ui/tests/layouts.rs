@@ -374,7 +374,11 @@ async fn state_with(hooks: Hooks) -> (kernel::AppState, kernel::test_support::Te
 async fn slots_come_from_the_registered_hooks_and_the_family_stream() {
     let mut hooks = Hooks::default();
     hooks.set_sidebar_accounts(|_state, context| async move {
-        Ok(format!("<ul id='accounts-{}'></ul>", context.user_id))
+        let suffix = if context.mobile { "-mobile" } else { "" };
+        Ok(format!(
+            "<ul id='accounts-{}{suffix}'></ul>",
+            context.user_id
+        ))
     });
     hooks.set_sync_toast(|_state, _context| async move { Ok("<i id='toast'></i>".to_string()) });
     let (state, _db) = state_with(hooks).await;
@@ -386,7 +390,10 @@ async fn slots_come_from_the_registered_hooks_and_the_family_stream() {
         format!("<ul id='accounts-{user}'></ul>"),
         slots.sidebar_accounts.0
     );
-    assert_eq!(slots.sidebar_accounts, slots.sidebar_accounts_mobile);
+    assert_eq!(
+        format!("<ul id='accounts-{user}-mobile'></ul>"),
+        slots.sidebar_accounts_mobile.0
+    );
     assert_eq!("<i id='toast'></i>", slots.sync_toast.0);
     assert_eq!(
         kernel::events::turbo_stream_source(SECRET, &family_stream(family)),

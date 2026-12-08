@@ -1,11 +1,41 @@
-//! WS-10: accounts and the simple account types. See `rsure/plan/workstreams/` for the scope and the Sure files it ports.
+//! WS-10: accounts and the simple account types. See `rsure/plan/workstreams/WS-10-accounts.md`
+//! for the scope and the Sure files it ports.
 
+mod accounts;
+mod handlers;
+mod service;
+mod show;
+mod sidebar;
+
+use axum::Router;
+use axum::routing::{get, patch, post};
 use kernel::AppState;
 
-pub fn routes() -> axum::Router<AppState> {
-    axum::Router::new()
+/// The persisted name of an account type's opening anchor (Sure's `Valuation`). WS-11 writes
+/// anchors with the same names.
+pub use service::opening_anchor_name;
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/accounts/{id}", get(show::show))
+        .route(
+            "/accounts/{id}/toggle_exclude_from_reports",
+            patch(handlers::toggle_exclude_from_reports),
+        )
+        .route(
+            "/accounts/{id}/toggle_active",
+            patch(handlers::toggle_active),
+        )
+        .route("/accounts/{id}/sync", post(handlers::sync))
+        .route("/depositories", post(handlers::create_depository))
+        .route("/credit_cards", post(handlers::create_credit_card))
+        .route("/vehicles", post(handlers::create_vehicle))
+        .route("/other_assets", post(handlers::create_other_asset))
+        .route("/other_liabilities", post(handlers::create_other_liability))
 }
 
 pub fn register_jobs(_registry: &mut kernel::jobs::Registry) {}
 
-pub fn register_hooks(_hooks: &mut kernel::hooks::Hooks) {}
+pub fn register_hooks(hooks: &mut kernel::hooks::Hooks) {
+    hooks.set_sidebar_accounts(sidebar::render);
+}
