@@ -75,10 +75,15 @@
       </div>
       <p class="col-span-2 col-start-11 md:col-start-auto justify-self-end md:block">{{ amount_label }}</p>
     </div>
+    <form id="transactions-bulk" method="post" action="/transactions/bulk_update" data-turbo-frame="_top">
+    <input type="hidden" name="authenticity_token" value="{{ csrf_token }}">
     <ul class="space-y-2">
       {% for row in rows %}
       <li id="entry_{{ row.id }}" class="grid grid-cols-12 items-center text-primary text-sm font-medium p-3 lg:p-4">
-        <div class="col-span-7 min-w-0 {% if row.excluded %}opacity-50 text-secondary{% endif %}">
+        <label class="col-span-1 flex items-center">
+          <input type="checkbox" name="entry_ids[]" value="{{ row.id }}" class="checkbox" aria-label="{{ row.name }}">
+        </label>
+        <div class="col-span-6 min-w-0 {% if row.excluded %}opacity-50 text-secondary{% endif %}">
           <p class="truncate">{{ row.name }}</p>
           <p class="text-xs text-secondary">{{ row.date }} &middot; {{ row.account_name }}{% if !row.category.is_empty() %} &middot; {{ row.category }}{% endif %}{% if !row.merchant.is_empty() %} &middot; {{ row.merchant }}{% endif %}</p>
         </div>
@@ -86,6 +91,25 @@
       </li>
       {% endfor %}
     </ul>
+    <div class="flex flex-wrap items-center gap-2 pt-4 text-sm">
+      <span class="text-secondary">{{ selected_label }}</span>
+      <select name="category_id" class="select">
+        <option value="">{{ bulk_category_prompt }}</option>
+        {% for category in categories %}
+        <option value="{{ category.value }}">{{ category.label }}</option>
+        {% endfor %}
+      </select>
+      <select name="merchant_id" class="select">
+        <option value="">{{ bulk_merchant_prompt }}</option>
+        {% for merchant in merchants %}
+        <option value="{{ merchant.value }}">{{ merchant.label }}</option>
+        {% endfor %}
+      </select>
+      <input type="text" name="notes" class="input" placeholder="{{ bulk_notes_placeholder }}">
+      <button type="submit" class="btn btn--primary">{{ bulk_save_label }}</button>
+      <button type="submit" formaction="/transactions/bulk_deletion" class="btn btn--destructive">{{ delete_label }}</button>
+    </div>
+    </form>
     {% else %}
     <p class="text-sm text-secondary py-8 text-center">{{ empty_label }}</p>
     {% endif %}

@@ -439,6 +439,32 @@ fn type_label_key(kind: TypeFilter) -> &'static str {
     }
 }
 
+/// An option for the bulk selects: a family's category or merchant.
+#[derive(Debug)]
+struct Choice {
+    value: String,
+    label: String,
+}
+
+/// The family's rows for a bulk select, in the order of `list_sql`.
+async fn choices(
+    state: &AppState,
+    list_sql: &'static str,
+    family_id: Uuid,
+) -> anyhow::Result<Vec<Choice>> {
+    let rows: Vec<(Uuid, String)> = sqlx::query_as(list_sql)
+        .bind(family_id)
+        .fetch_all(&state.db)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, label)| Choice {
+            value: id.to_string(),
+            label,
+        })
+        .collect())
+}
+
 pub async fn index(
     State(state): State<AppState>,
     current: CurrentUser,
@@ -467,8 +493,30 @@ pub async fn index(
     }
     pagination = pagination.param("per_page", per_page);
 
+    let categories = choices(
+        &state,
+        "SELECT id, name FROM categories WHERE family_id = $1 ORDER BY name",
+        family_id,
+    )
+    .await?;
+    let merchants = choices(
+        &state,
+        "SELECT id, name FROM merchants WHERE family_id = $1 ORDER BY name",
+        family_id,
+    )
+    .await?;
+
     let view = IndexView {
         title: t("transactions.index.title"),
+        csrf_token: ui::context::csrf_token().unwrap_or_default(),
+        categories,
+        merchants,
+        bulk_category_prompt: t("transactions.bulk_updates.new.category_prompt"),
+        bulk_merchant_prompt: t("transactions.bulk_updates.new.merchant_prompt"),
+        bulk_notes_placeholder: t("transactions.bulk_updates.new.notes_placeholder"),
+        bulk_save_label: t("transactions.bulk_updates.new.save"),
+        selected_label: t("transactions.selection_bar.selected"),
+        delete_label: t("transactions.show.delete_title"),
         income_label: t("transactions.summary.income"),
         expenses_label: t("transactions.summary.expenses"),
         income_total: Money::new(summary.income, &family_currency).format(),
@@ -557,6 +605,15 @@ struct IndexView {
     types_label: String,
     apply_label: String,
     filter_label: String,
+    csrf_token: String,
+    categories: Vec<Choice>,
+    merchants: Vec<Choice>,
+    bulk_category_prompt: String,
+    bulk_merchant_prompt: String,
+    bulk_notes_placeholder: String,
+    bulk_save_label: String,
+    selected_label: String,
+    delete_label: String,
     transaction_label: String,
     amount_label: String,
     empty_label: String,

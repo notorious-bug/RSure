@@ -302,6 +302,108 @@ pub async fn delete_transaction(
     Ok(())
 }
 
+/// A bulk edit from the transactions index. `None` leaves that field as it is.
+#[derive(Debug, Default, Clone)]
+pub struct BulkChanges {
+    pub category_id: Option<Uuid>,
+    pub merchant_id: Option<Uuid>,
+    pub notes: Option<String>,
+}
+
+impl BulkChanges {
+    fn is_empty(&self) -> bool {
+        self.category_id.is_none() && self.merchant_id.is_none() && self.notes.is_none()
+    }
+}
+
+/// The ids among `entry_ids` that are transactions of `family_id`. Anything else is dropped, so
+/// a batch can never reach another family's rows.
+async fn family_transaction_ids(
+    state: &AppState,
+    family_id: Uuid,
+    entry_ids: &[Uuid],
+) -> anyhow::Result<Vec<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT e.id FROM entries e \
+         JOIN accounts a ON a.id = e.account_id \
+         WHERE e.id = ANY($1) AND a.family_id = $2 AND e.entryable_type = 'Transaction'",
+    )
+    .bind(entry_ids)
+    .bind(family_id)
+    .fetch_all(&state.db)
+    .await?)
+}
+
+/// Applies `changes` to every transaction of the family in `entry_ids`, in one database
+/// transaction. Returns how many were updated.
+pub async fn bulk_update_transactions(
+    state: &AppState,
+    family_id: Uuid,
+    entry_ids: &[Uuid],
+    changes: &BulkChanges,
+) -> anyhow::Result<usize> {
+    let ids = family_transaction_ids(state, family_id, entry_ids).await?;
+    if ids.is_empty() || changes.is_empty() {
+        return Ok(0);
+    }
+
+    let now = Utc::now().naive_utc();
+    let mut tx = state.db.begin().await?;
+    let mut changed = Vec::with_capacity(ids.len());
+    for entry_id in ids {
+        let stored = lock_transaction_entry(&mut tx, family_id, entry_id).await?;
+        if changes.category_id.is_some() || changes.merchant_id.is_some() {
+            sqlx::query(
+                "UPDATE transactions \
+                 SET category_id = COALESCE($2, category_id), merchant_id = COALESCE($3, merchant_id) \
+                 WHERE id = $1",
+            )
+            .bind(stored.transaction_id)
+            .bind(changes.category_id)
+            .bind(changes.merchant_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        if let Some(notes) = &changes.notes {
+            sqlx::query("UPDATE entries SET notes = $2 WHERE id = $1")
+                .bind(entry_id)
+                .bind(notes)
+                .execute(&mut *tx)
+                .await?;
+        }
+        sync::request_in(&mut tx, stored.account_id, Some(stored.date), now).await?;
+        changed.push((entry_id, stored));
+    }
+    tx.commit().await?;
+
+    let count = changed.len();
+    for (entry_id, stored) in changed {
+        publish(
+            state,
+            family_id,
+            stored.account_id,
+            entry_id,
+            EntryChange::Updated,
+            stored.date,
+        )
+        .await;
+    }
+    Ok(count)
+}
+
+/// Deletes every transaction of the family in `entry_ids`. Returns how many were deleted.
+pub async fn bulk_delete_transactions(
+    state: &AppState,
+    family_id: Uuid,
+    entry_ids: &[Uuid],
+) -> anyhow::Result<usize> {
+    let ids = family_transaction_ids(state, family_id, entry_ids).await?;
+    for entry_id in &ids {
+        delete_transaction(state, family_id, *entry_id).await?;
+    }
+    Ok(ids.len())
+}
+
 /// A balance update: the account's balance on `date`.
 #[derive(Debug, Clone)]
 pub struct NewValuation {
