@@ -1,0 +1,153 @@
+//! Sign-in and the authenticity token for feature routes, enforced once in `app::app` the way
+//! Rails' `authenticate_user!` and `protect_from_forgery` are: a signed-out request is sent to sign
+//! in, and a signed-in unsafe request without its token gets `422` and changes nothing.
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum_extra::extract::cookie::SignedCookieJar;
+use chrono::Utc;
+use kernel::AppState;
+use kernel::auth::{cookie_key, csrf, session_cookie};
+use kernel::models::Session;
+use kernel::test_support::{self, TestDb, identify};
+use tower::ServiceExt;
+
+struct Browser {
+    db: TestDb,
+    router: Router,
+    cookie: Option<String>,
+    token: String,
+}
+
+impl Browser {
+    async fn signed_in() -> Self {
+        let db = test_support::test_db().await;
+        test_support::fixtures(&db).await.unwrap();
+        let state: AppState = test_support::app_state(&db);
+        let session = Session::create(
+            &db,
+            identify("family_admin"),
+            None,
+            None,
+            Utc::now().naive_utc(),
+        )
+        .await
+        .unwrap();
+        let jar = SignedCookieJar::new(cookie_key(&state.config.secret_key_base))
+            .add(session_cookie(session.id));
+        let set_cookie = jar.into_response();
+        let set_cookie = set_cookie.headers()[header::SET_COOKIE].to_str().unwrap();
+        let cookie = set_cookie.split(';').next().unwrap().to_string();
+        let token = csrf::token(&state.config.secret_key_base, session.id);
+        Self {
+            db,
+            router: app::app(state),
+            cookie: Some(cookie),
+            token,
+        }
+    }
+
+    /// The same browser after its session is gone: no cookie, so no token either.
+    fn signed_out(self) -> Self {
+        Self {
+            cookie: None,
+            token: String::new(),
+            ..self
+        }
+    }
+
+    async fn send(&self, method: Method, path: &str, form: &str) -> Response {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        if let Some(cookie) = &self.cookie {
+            request = request.header(header::COOKIE, cookie);
+        }
+        self.router
+            .clone()
+            .oneshot(request.body(Body::from(form.to_string())).unwrap())
+            .await
+            .unwrap()
+    }
+
+    /// The form with the session's authenticity token first, as the browser sends it.
+    fn with_token(&self, form: &str) -> String {
+        if form.is_empty() {
+            format!("authenticity_token={}", self.token)
+        } else {
+            format!("authenticity_token={}&{form}", self.token)
+        }
+    }
+
+    async fn savings_accounts(&self) -> i64 {
+        let (count,): (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM accounts WHERE name = 'Savings'")
+                .fetch_one(&*self.db)
+                .await
+                .unwrap();
+        count
+    }
+}
+
+const SAVINGS: &str = "account%5Bname%5D=Savings&account%5Bbalance%5D=100";
+
+fn location(response: &Response) -> &str {
+    response.headers()[header::LOCATION].to_str().unwrap()
+}
+
+#[tokio::test]
+async fn a_signed_in_post_without_the_token_is_refused_and_writes_nothing() {
+    let browser = Browser::signed_in().await;
+
+    let response = browser.send(Method::POST, "/depositories", SAVINGS).await;
+
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(browser.savings_accounts().await, 0);
+}
+
+#[tokio::test]
+async fn a_signed_in_post_with_the_token_creates_the_account() {
+    let browser = Browser::signed_in().await;
+    let form = browser.with_token(SAVINGS);
+
+    let response = browser.send(Method::POST, "/depositories", &form).await;
+
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(browser.savings_accounts().await, 1);
+}
+
+#[tokio::test]
+async fn a_signed_in_action_without_the_token_is_refused() {
+    let browser = Browser::signed_in().await;
+    let path = format!("/accounts/{}/sync", identify("dylan_checking"));
+
+    let response = browser.send(Method::POST, &path, "").await;
+
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn a_signed_out_post_is_sent_to_sign_in_and_writes_nothing() {
+    let browser = Browser::signed_in().await.signed_out();
+    let form = browser.with_token(SAVINGS);
+
+    let response = browser.send(Method::POST, "/depositories", &form).await;
+
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(location(&response), "/sessions/new");
+    assert_eq!(browser.savings_accounts().await, 0);
+}
+
+#[tokio::test]
+async fn a_signed_out_page_is_sent_to_sign_in() {
+    let browser = Browser::signed_in().await.signed_out();
+    let path = format!("/accounts/{}", identify("dylan_checking"));
+
+    let response = browser.send(Method::GET, &path, "").await;
+
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(location(&response), "/sessions/new");
+}

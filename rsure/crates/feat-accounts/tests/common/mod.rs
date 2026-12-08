@@ -63,7 +63,11 @@ impl SignedIn {
         let cookie = set_cookie.split(';').next().unwrap().to_string();
         let token = csrf::token(&state.config.secret_key_base, session.id);
         SignedIn {
-            router: feat_accounts::routes().with_state(state.clone()),
+            router: kernel::auth::protect(
+                ui::context::layer(feat_accounts::routes(), &state),
+                &state,
+            )
+            .with_state(state.clone()),
             db,
             state,
             cookie,
@@ -101,39 +105,6 @@ impl SignedIn {
                     .header(header::COOKIE, &self.cookie)
                     .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                     .body(Body::from(body))
-                    .unwrap(),
-            )
-            .await
-            .unwrap()
-    }
-
-    /// Sends `method` with the form fields and no session cookie, as a signed-out browser would.
-    pub async fn send_anonymously(&self, method: Method, path: &str, extra: &str) -> Response {
-        self.router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(method)
-                    .uri(path)
-                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                    .body(Body::from(extra.to_string()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap()
-    }
-
-    /// Sends `method` with no authenticity token, as a forged cross-site form would.
-    pub async fn send_without_token(&self, method: Method, path: &str) -> Response {
-        self.router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(method)
-                    .uri(path)
-                    .header(header::COOKIE, &self.cookie)
-                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                    .body(Body::from(""))
                     .unwrap(),
             )
             .await

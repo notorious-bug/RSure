@@ -11,6 +11,10 @@ use axum::Router;
 use axum::routing::{get, patch, post};
 use kernel::AppState;
 
+/// The persisted name of an account type's opening anchor (Sure's `Valuation`). WS-11 writes
+/// anchors with the same names.
+pub use service::opening_anchor_name;
+
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/accounts/{id}", get(show::show))
