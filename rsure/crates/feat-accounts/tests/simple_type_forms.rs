@@ -7,7 +7,8 @@ use common::{SignedIn, body, location};
 use kernel::test_support::identify;
 use uuid::Uuid;
 
-const NAME_BLANK: &str = "Enter an account name.";
+/// Sure's `Account` validates the name's presence, and the form shows the full message.
+const NAME_BLANK: &str = "Name can&#39;t be blank";
 
 /// The fields of a depository form, as the browser posts them (without the token).
 fn depository_fields(name: &str, balance: &str) -> String {
@@ -127,6 +128,25 @@ async fn a_create_with_a_blank_name_redraws_the_form_with_422() {
     let html = body(response).await;
     assert!(html.contains(NAME_BLANK), "{html}");
     assert!(html.contains(r#"name="account[name]""#), "{html}");
+    assert_eq!(account_count(&app).await, before);
+}
+
+#[tokio::test]
+async fn a_create_with_a_blank_balance_names_the_balance_as_blank() {
+    let app = SignedIn::new().await;
+    let before = account_count(&app).await;
+
+    let response = app
+        .send(
+            Method::POST,
+            "/depositories",
+            &depository_fields("Rainy day", ""),
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body(response).await;
+    assert!(html.contains("Balance can&#39;t be blank"), "{html}");
     assert_eq!(account_count(&app).await, before);
 }
 

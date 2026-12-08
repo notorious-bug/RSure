@@ -10,8 +10,10 @@ use rust_decimal::Decimal;
 use sqlx::{AssertSqlSafe, PgConnection};
 use uuid::Uuid;
 
+use ui::i18n::t;
+
 use crate::balances::{self, Written};
-use crate::service::fire_entry_changed;
+use crate::service::{fire_entry_changed, purchase_date_message};
 
 /// The values an edit form submits. `balance` is `None` when the form leaves it out.
 #[derive(Debug, Clone, PartialEq)]
@@ -291,26 +293,31 @@ async fn apply_purchase(
     let anchor_date = anchor.as_ref().map(|a| a.date);
     let baseline = match anchor.as_ref() {
         Some(anchor) => anchor.amount,
-        None => first_valuation_amount(conn, account.id).await?.unwrap_or(current),
+        None => first_valuation_amount(conn, account.id)
+            .await?
+            .unwrap_or(current),
     };
     let precision = kernel::money::Currency::find(&account.currency)
         .map_or(2, |currency| currency.default_precision);
     let rounded = |value: Decimal| value.round_dp(precision);
 
-    let price_edited = purchase.price.is_some_and(|price| {
-        rounded(price) != rounded(purchase.price_shown.unwrap_or(baseline))
-    });
+    let price_edited = purchase
+        .price
+        .is_some_and(|price| rounded(price) != rounded(purchase.price_shown.unwrap_or(baseline)));
     let date_edited = purchase.date.is_some_and(|date| Some(date) != anchor_date);
     if !price_edited && !date_edited {
         return Ok(Ok(None));
     }
-    let refusal = if date_edited {
-        balances::opening_date_error(conn, account.id, purchase.date).await?
-    } else {
-        None
-    };
-    if let Some(message) = refusal {
-        return Ok(Err(message.to_string()));
+    // The vehicle form's own validation (Sure's `Vehicle#purchase_date_is_valid`), not the
+    // opening balance's, which the value step shows.
+    let refused = date_edited
+        && balances::opening_date_error(conn, account.id, purchase.date)
+            .await?
+            .is_some();
+    if refused {
+        let message =
+            t("activerecord.errors.models.vehicle.attributes.purchase_date.must_precede_entries");
+        return Ok(Err(purchase_date_message(&message)));
     }
 
     let unedited = match (purchase.price_shown, anchor_date) {
@@ -322,8 +329,8 @@ async fn apply_purchase(
         _ => unedited,
     };
     let date = if date_edited { purchase.date } else { None };
-    let outcome = balances::set_opening_balance(conn, account, anchor_balance, date, today, now)
-        .await?;
+    let outcome =
+        balances::set_opening_balance(conn, account, anchor_balance, date, today, now).await?;
     if let Some(error) = outcome.error {
         return Ok(Err(error));
     }

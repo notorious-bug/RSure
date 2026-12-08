@@ -11,14 +11,15 @@ use kernel::auth::flash::{self, Flash};
 use kernel::auth::{CurrentUser, cookie_key};
 use kernel::models::{AccountableType, User};
 use serde_json::Value;
-use ui::i18n::t;
+use ui::i18n::{t, t_with};
 use uuid::Uuid;
 
 use crate::accounts;
 use crate::forms::{self, FormValues};
 use crate::service::{self, Invalid, NewAccount};
 use crate::update::{
-    self, AccountEdit, CreditCardColumns, PropertyColumns, PurchaseEdit, VehicleColumns, VehicleEdit,
+    self, AccountEdit, CreditCardColumns, PropertyColumns, PurchaseEdit, VehicleColumns,
+    VehicleEdit,
 };
 
 /// The submitted form, as ordered pairs: nested keys such as `account[accountable_attributes][x]`
@@ -70,14 +71,30 @@ fn values_from(fields: &Fields) -> FormValues {
         area_unit: accountable_field(fields, "area_unit")
             .unwrap_or_default()
             .to_string(),
-        make: accountable_field(fields, "make").unwrap_or_default().to_string(),
-        model: accountable_field(fields, "model").unwrap_or_default().to_string(),
-        year: accountable_field(fields, "year").unwrap_or_default().to_string(),
-        mileage_value: accountable_field(fields, "mileage_value").unwrap_or_default().to_string(),
-        mileage_unit: accountable_field(fields, "mileage_unit").unwrap_or_default().to_string(),
-        purchase_price: accountable_field(fields, "initial_balance").unwrap_or_default().to_string(),
-        purchase_price_shown: accountable_field(fields, "initial_balance_shown").unwrap_or_default().to_string(),
-        purchase_date: accountable_field(fields, "purchase_date").unwrap_or_default().to_string(),
+        make: accountable_field(fields, "make")
+            .unwrap_or_default()
+            .to_string(),
+        model: accountable_field(fields, "model")
+            .unwrap_or_default()
+            .to_string(),
+        year: accountable_field(fields, "year")
+            .unwrap_or_default()
+            .to_string(),
+        mileage_value: accountable_field(fields, "mileage_value")
+            .unwrap_or_default()
+            .to_string(),
+        mileage_unit: accountable_field(fields, "mileage_unit")
+            .unwrap_or_default()
+            .to_string(),
+        purchase_price: accountable_field(fields, "initial_balance")
+            .unwrap_or_default()
+            .to_string(),
+        purchase_price_shown: accountable_field(fields, "initial_balance_shown")
+            .unwrap_or_default()
+            .to_string(),
+        purchase_date: accountable_field(fields, "purchase_date")
+            .unwrap_or_default()
+            .to_string(),
     }
 }
 
@@ -113,7 +130,8 @@ fn vehicle_columns(fields: &Fields) -> VehicleColumns {
         mileage_value: non_blank(accountable_field(fields, "mileage_value"))
             .and_then(|v| v.parse().ok()),
         mileage_unit: Some(
-            non_blank(accountable_field(fields, "mileage_unit")).unwrap_or_else(|| "mi".to_string()),
+            non_blank(accountable_field(fields, "mileage_unit"))
+                .unwrap_or_else(|| "mi".to_string()),
         ),
     }
 }
@@ -140,14 +158,35 @@ fn credit_card_columns(fields: &Fields) -> CreditCardColumns {
     }
 }
 
-/// Whether the submitted statement days are blank, or within the month (1 to 31).
-fn statement_days_valid(fields: &Fields) -> bool {
-    ["statement_close_day", "due_day"]
-        .iter()
-        .all(|name| match non_blank(accountable_field(fields, name)) {
-            None => true,
-            Some(value) => value.parse::<i32>().is_ok_and(|day| (1..=31).contains(&day)),
-        })
+/// The first submitted statement day the card refuses, as Sure's `CreditCard` validation words it:
+/// a day must be a whole number from 1 to 31 (blank is allowed).
+fn statement_day_error(fields: &Fields) -> Option<String> {
+    [
+        ("statement_close_day", "Statement close day"),
+        ("due_day", "Due day"),
+    ]
+    .into_iter()
+    .find_map(|(name, attribute)| {
+        let value = non_blank(accountable_field(fields, name))?;
+        numericality_error(&value).map(|message| service::full_message(attribute, &message))
+    })
+}
+
+/// The message Rails' numericality validation gives a day, or `None` when it is valid.
+fn numericality_error(value: &str) -> Option<String> {
+    match value.parse::<i32>() {
+        Ok(day) if day < 1 => Some(t_with(
+            "errors.messages.greater_than_or_equal_to",
+            &[("count", &1)],
+        )),
+        Ok(day) if day > 31 => Some(t_with(
+            "errors.messages.less_than_or_equal_to",
+            &[("count", &31)],
+        )),
+        Ok(_) => None,
+        Err(_) if value.parse::<f64>().is_ok() => Some(t("errors.messages.not_an_integer")),
+        Err(_) => Some(t("errors.messages.not_a_number")),
+    }
 }
 
 /// The account from the submitted fields; `Err` names what is missing.
@@ -162,12 +201,16 @@ pub(crate) fn new_account(
         account_field(fields, "name"),
         account_field(fields, "balance").or(draft.then_some("0")),
     )?;
-    if !statement_days_valid(fields) {
-        return Err(Invalid::StatementDay);
+    if let Some(message) = statement_day_error(fields) {
+        return Err(Invalid::StatementDay(message));
     }
     Ok(NewAccount {
         name,
-        balance: if draft { rust_decimal::Decimal::ZERO } else { balance },
+        balance: if draft {
+            rust_decimal::Decimal::ZERO
+        } else {
+            balance
+        },
         draft,
         currency: non_blank(account_field(fields, "currency"))
             .or_else(|| family_currency.map(str::to_string))
@@ -189,10 +232,9 @@ pub(crate) fn new_account(
 
 fn invalid_message(error: &Invalid) -> String {
     match error {
-        Invalid::NameBlank => t("accounts.form.errors.name_blank"),
-        Invalid::BalanceMissing => t("accounts.form.errors.balance_missing"),
-        Invalid::StatementDay => t("accounts.form.errors.statement_day"),
-        Invalid::PurchaseDate(message) => message.clone(),
+        Invalid::NameBlank => service::blank_message("Name"),
+        Invalid::BalanceMissing => service::blank_message("Balance"),
+        Invalid::StatementDay(message) | Invalid::PurchaseDate(message) => message.clone(),
     }
 }
 
@@ -307,7 +349,11 @@ pub(crate) async fn create_with(
         format!("/accounts/{account_id}")
     };
     let notice = Flash::notice(forms::type_message("accounts.create.success", kind));
-    Ok((flash::set(cookies(&headers, &state), &notice), redirect(&location)).into_response())
+    Ok((
+        flash::set(cookies(&headers, &state), &notice),
+        redirect(&location),
+    )
+        .into_response())
 }
 
 pub(crate) async fn edit_of(
@@ -336,12 +382,24 @@ pub(crate) async fn edit_of(
         make: edit.make.unwrap_or_default(),
         model: edit.model.unwrap_or_default(),
         year: edit.year.map(|y| y.to_string()).unwrap_or_default(),
-        mileage_value: edit.mileage_value.map(|m| m.to_string()).unwrap_or_default(),
+        mileage_value: edit
+            .mileage_value
+            .map(|m| m.to_string())
+            .unwrap_or_default(),
         mileage_unit: edit.mileage_unit.unwrap_or_else(|| "mi".to_string()),
         // The price field shows two decimals; the shown price keeps one, as Sure's form does.
-        purchase_price: edit.purchase_price.map(|p| format!("{p:.2}")).unwrap_or_default(),
-        purchase_price_shown: edit.purchase_price.map(|p| format!("{p:.1}")).unwrap_or_default(),
-        purchase_date: edit.purchase_date.map(|d| d.to_string()).unwrap_or_default(),
+        purchase_price: edit
+            .purchase_price
+            .map(|p| format!("{p:.2}"))
+            .unwrap_or_default(),
+        purchase_price_shown: edit
+            .purchase_price
+            .map(|p| format!("{p:.1}"))
+            .unwrap_or_default(),
+        purchase_date: edit
+            .purchase_date
+            .map(|d| d.to_string())
+            .unwrap_or_default(),
         ..FormValues::default()
     };
     Ok(render_form(&state, &current, kind, Some(id), &values, None).await)
@@ -365,16 +423,32 @@ pub(crate) async fn update_of(
             return Ok(render_form(&state, &current, kind, Some(id), &values, Some(error)).await);
         }
     };
-    if !statement_days_valid(&fields) {
+    if let Some(message) = statement_day_error(&fields) {
         let values = values_from(&fields);
-        return Ok(render_form(&state, &current, kind, Some(id), &values, Some(Invalid::StatementDay)).await);
+        return Ok(render_form(
+            &state,
+            &current,
+            kind,
+            Some(id),
+            &values,
+            Some(Invalid::StatementDay(message)),
+        )
+        .await);
     }
     if non_blank(accountable_field(&fields, "purchase_date"))
         .is_some_and(|date| chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").is_err())
     {
         let values = values_from(&fields);
-        let message = t("accounts.form.errors.purchase_date_invalid");
-        return Ok(render_form(&state, &current, kind, Some(id), &values, Some(Invalid::PurchaseDate(message))).await);
+        let message = service::purchase_date_message(&t("errors.messages.invalid"));
+        return Ok(render_form(
+            &state,
+            &current,
+            kind,
+            Some(id),
+            &values,
+            Some(Invalid::PurchaseDate(message)),
+        )
+        .await);
     }
     let edit = AccountEdit {
         name,
@@ -397,7 +471,15 @@ pub(crate) async fn update_of(
         update::Outcome::NotFound => return Ok(StatusCode::NOT_FOUND.into_response()),
         update::Outcome::PurchaseDate(message) => {
             let values = values_from(&fields);
-            return Ok(render_form(&state, &current, kind, Some(id), &values, Some(Invalid::PurchaseDate(message))).await);
+            return Ok(render_form(
+                &state,
+                &current,
+                kind,
+                Some(id),
+                &values,
+                Some(Invalid::PurchaseDate(message)),
+            )
+            .await);
         }
     }
     let notice = Flash::notice(forms::type_message("accounts.update.success", kind));

@@ -57,7 +57,13 @@ async fn create_draft(app: &SignedIn) -> Uuid {
 }
 
 /// Adds a manual reconciliation of `amount` on `date`, in `currency`.
-async fn add_reconciliation(app: &SignedIn, account: Uuid, date: NaiveDate, amount: i64, currency: &str) {
+async fn add_reconciliation(
+    app: &SignedIn,
+    account: Uuid,
+    date: NaiveDate,
+    amount: i64,
+    currency: &str,
+) {
     let valuation = Uuid::new_v4();
     sqlx::query("INSERT INTO valuations (id, kind, created_at, updated_at) VALUES ($1, 'reconciliation', now(), now())")
         .bind(valuation)
@@ -223,7 +229,9 @@ async fn value_step_dates_the_first_valuation_on_the_purchase_date() {
         .send(
             Method::PATCH,
             &update_balances(id),
-            &format!("account[balance]=150000000&account[currency]=PYG&account[purchase_date]={purchase}"),
+            &format!(
+                "account[balance]=150000000&account[currency]=PYG&account[purchase_date]={purchase}"
+            ),
         )
         .await;
 
@@ -253,7 +261,11 @@ async fn value_step_defaults_the_purchase_date_to_today() {
         .await;
 
     assert_eq!(response.status(), StatusCode::FOUND);
-    let dates: Vec<NaiveDate> = valuations(&app, id).await.into_iter().map(|v| v.0).collect();
+    let dates: Vec<NaiveDate> = valuations(&app, id)
+        .await
+        .into_iter()
+        .map(|v| v.0)
+        .collect();
     assert_eq!(dates, vec![today()]);
 }
 
@@ -264,7 +276,10 @@ async fn resubmitting_the_value_step_moves_the_purchase_valuation_instead_of_add
     app.send(
         Method::PATCH,
         &update_balances(id),
-        &format!("account[balance]=100&account[currency]=EUR&account[purchase_date]={}", months_ago(12)),
+        &format!(
+            "account[balance]=100&account[currency]=EUR&account[purchase_date]={}",
+            months_ago(12)
+        ),
     )
     .await;
 
@@ -272,7 +287,10 @@ async fn resubmitting_the_value_step_moves_the_purchase_valuation_instead_of_add
         .send(
             Method::PATCH,
             &update_balances(id),
-            &format!("account[balance]=150000000&account[currency]=PYG&account[purchase_date]={}", months_ago(24)),
+            &format!(
+                "account[balance]=150000000&account[currency]=PYG&account[purchase_date]={}",
+                months_ago(24)
+            ),
         )
         .await;
 
@@ -311,8 +329,14 @@ async fn value_step_shows_the_purchase_date_only_while_the_property_is_being_set
     let draft_html = body(app.get(&update_balances(draft)).await).await;
     let active_html = body(app.get(&update_balances(active)).await).await;
 
-    assert!(draft_html.contains(r#"name="account[purchase_date]""#), "{draft_html}");
-    assert!(!active_html.contains(r#"name="account[purchase_date]""#), "{active_html}");
+    assert!(
+        draft_html.contains(r#"name="account[purchase_date]""#),
+        "{draft_html}"
+    );
+    assert!(
+        !active_html.contains(r#"name="account[purchase_date]""#),
+        "{active_html}"
+    );
 }
 
 #[tokio::test]
@@ -325,8 +349,14 @@ async fn value_step_asks_for_the_purchase_price_while_the_property_is_being_set_
     let active_html = body(app.get(&update_balances(active)).await).await;
 
     assert!(draft_html.contains("Purchase price"), "{draft_html}");
-    assert!(!draft_html.contains("Estimated market value"), "{draft_html}");
-    assert!(active_html.contains("Estimated market value"), "{active_html}");
+    assert!(
+        !draft_html.contains("Estimated market value"),
+        "{draft_html}"
+    );
+    assert!(
+        active_html.contains("Estimated market value"),
+        "{active_html}"
+    );
     assert!(!active_html.contains("Purchase price"), "{active_html}");
 }
 
@@ -347,11 +377,21 @@ async fn value_step_defaults_the_purchase_date_to_before_a_value_the_draft_alrea
         .send(
             Method::PATCH,
             &update_balances(id),
-            &format!("account[balance]=100000&account[currency]=EUR&account[purchase_date]={yesterday}"),
+            &format!(
+                "account[balance]=100000&account[currency]=EUR&account[purchase_date]={yesterday}"
+            ),
         )
         .await;
     assert_eq!(response.status(), StatusCode::FOUND);
-    assert_eq!(valuations(&app, id).await.iter().find(|v| v.1 == Decimal::from(100_000)).unwrap().0, yesterday);
+    assert_eq!(
+        valuations(&app, id)
+            .await
+            .iter()
+            .find(|v| v.1 == Decimal::from(100_000))
+            .unwrap()
+            .0,
+        yesterday
+    );
 }
 
 #[tokio::test]
@@ -370,7 +410,11 @@ async fn value_step_dates_a_blank_purchase_date_before_a_value_the_draft_already
         .await;
 
     assert_eq!(response.status(), StatusCode::FOUND);
-    let purchase = valuations(&app, id).await.into_iter().find(|v| v.1 == Decimal::from(100_000)).unwrap();
+    let purchase = valuations(&app, id)
+        .await
+        .into_iter()
+        .find(|v| v.1 == Decimal::from(100_000))
+        .unwrap();
     assert_eq!(purchase.0, oldest.pred_opt().unwrap());
 }
 
@@ -397,13 +441,19 @@ async fn value_step_shows_the_saved_purchase_price_not_a_later_value() {
     app.send(
         Method::PATCH,
         &update_balances(id),
-        &format!("account[balance]=100000&account[currency]=EUR&account[purchase_date]={}", months_ago(12)),
+        &format!(
+            "account[balance]=100000&account[currency]=EUR&account[purchase_date]={}",
+            months_ago(12)
+        ),
     )
     .await;
 
     let html = body(app.get(&update_balances(id)).await).await;
 
-    assert!(field_tag(&html, "account[balance]").contains(r#"value="100000.00""#), "{html}");
+    assert!(
+        field_tag(&html, "account[balance]").contains(r#"value="100000.00""#),
+        "{html}"
+    );
 }
 
 #[tokio::test]
@@ -414,7 +464,10 @@ async fn value_step_keeps_showing_the_saved_purchase_price_when_a_blank_price_is
     app.send(
         Method::PATCH,
         &update_balances(id),
-        &format!("account[balance]=100000&account[currency]=EUR&account[purchase_date]={}", months_ago(12)),
+        &format!(
+            "account[balance]=100000&account[currency]=EUR&account[purchase_date]={}",
+            months_ago(12)
+        ),
     )
     .await;
     let future = today().succ_opt().unwrap();
@@ -429,7 +482,10 @@ async fn value_step_keeps_showing_the_saved_purchase_price_when_a_blank_price_is
 
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let html = body(response).await;
-    assert!(field_tag(&html, "account[balance]").contains(r#"value="100000.00""#), "{html}");
+    assert!(
+        field_tag(&html, "account[balance]").contains(r#"value="100000.00""#),
+        "{html}"
+    );
 }
 
 #[tokio::test]
@@ -464,7 +520,10 @@ async fn value_step_rejects_an_unknown_currency() {
 
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let html = body(response).await;
-        assert!(field_tag(&html, "account[balance]").contains(r#"value="250000.00""#), "{html}");
+        assert!(
+            field_tag(&html, "account[balance]").contains(r#"value="250000.00""#),
+            "{html}"
+        );
     }
     assert_eq!(account_row(&app, id).await.1, "EUR");
     assert!(!has_opening_anchor(&app, id).await);
@@ -479,7 +538,10 @@ async fn value_step_rejects_an_unknown_currency_on_a_valid_submission() {
         .send(
             Method::PATCH,
             &update_balances(id),
-            &format!("account[balance]=250000&account[currency]=XXX&account[purchase_date]={}", months_ago(12)),
+            &format!(
+                "account[balance]=250000&account[currency]=XXX&account[purchase_date]={}",
+                months_ago(12)
+            ),
         )
         .await;
 
@@ -487,6 +549,29 @@ async fn value_step_rejects_an_unknown_currency_on_a_valid_submission() {
     let html = body(response).await;
     assert!(html.contains("Choose a currency from the list."), "{html}");
     assert_eq!(account_row(&app, id).await.1, "EUR");
+    assert!(!has_opening_anchor(&app, id).await);
+}
+
+#[tokio::test]
+async fn value_step_names_a_missing_balance_as_blank() {
+    let app = SignedIn::new().await;
+    let id = create_draft(&app).await;
+    add_reconciliation(&app, id, months_ago(12), 90_000, "EUR").await;
+
+    let response = app
+        .send(
+            Method::PATCH,
+            &update_balances(id),
+            &format!(
+                "account[balance]=&account[currency]=EUR&account[purchase_date]={}",
+                months_ago(6)
+            ),
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body(response).await;
+    assert!(html.contains("Balance can&#39;t be blank"), "{html}");
     assert!(!has_opening_anchor(&app, id).await);
 }
 
@@ -500,25 +585,39 @@ async fn value_step_keeps_the_submitted_price_when_the_purchase_date_is_rejected
         .send(
             Method::PATCH,
             &update_balances(id),
-            &format!("account[balance]=250000&account[currency]=EUR&account[purchase_date]={}", today()),
+            &format!(
+                "account[balance]=250000&account[currency]=EUR&account[purchase_date]={}",
+                today()
+            ),
         )
         .await;
     assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let html = body(refused).await;
-    assert!(field_tag(&html, "account[balance]").contains(r#"value="250000.00""#), "{html}");
-    assert!(html.contains("Purchase date must be before the account"), "{html}");
+    assert!(
+        field_tag(&html, "account[balance]").contains(r#"value="250000.00""#),
+        "{html}"
+    );
+    assert!(
+        html.contains("Opening balance date must be before the oldest entry date"),
+        "{html}"
+    );
 
     let future = today().succ_opt().unwrap();
     let invalid = app
         .send(
             Method::PATCH,
             &update_balances(id),
-            &format!("account[balance]=260000&account[currency]=EUR&account[purchase_date]={future}"),
+            &format!(
+                "account[balance]=260000&account[currency]=EUR&account[purchase_date]={future}"
+            ),
         )
         .await;
     assert_eq!(invalid.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let html = body(invalid).await;
-    assert!(field_tag(&html, "account[balance]").contains(r#"value="260000.00""#), "{html}");
+    assert!(
+        field_tag(&html, "account[balance]").contains(r#"value="260000.00""#),
+        "{html}"
+    );
 }
 
 #[tokio::test]
@@ -531,13 +630,18 @@ async fn value_step_rejects_an_oversized_purchase_date_and_keeps_the_submitted_p
         .send(
             Method::PATCH,
             &update_balances(id),
-            &format!("account[balance]=250000&account[currency]=EUR&account[purchase_date]={oversized}"),
+            &format!(
+                "account[balance]=250000&account[currency]=EUR&account[purchase_date]={oversized}"
+            ),
         )
         .await;
 
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let html = body(response).await;
-    assert!(field_tag(&html, "account[balance]").contains(r#"value="250000.00""#), "{html}");
+    assert!(
+        field_tag(&html, "account[balance]").contains(r#"value="250000.00""#),
+        "{html}"
+    );
     assert!(!has_opening_anchor(&app, id).await);
 }
 
@@ -552,7 +656,10 @@ async fn new_and_edit_forms_let_the_user_keep_notes_on_the_property() {
         .unwrap();
 
     let edit = body(app.get(&format!("/properties/{id}/edit")).await).await;
-    assert!(edit.contains(r#"name="account[notes]""#) && edit.contains("Cadastral number 12345"), "{edit}");
+    assert!(
+        edit.contains(r#"name="account[notes]""#) && edit.contains("Cadastral number 12345"),
+        "{edit}"
+    );
 
     let new = body(app.get("/properties/new").await).await;
     assert!(new.contains(r#"name="account[notes]""#), "{new}");

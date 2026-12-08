@@ -147,7 +147,9 @@ async fn saved_purchase(
 ) -> anyhow::Result<(Decimal, NaiveDate)> {
     let mut conn = db.acquire().await?;
     let anchor = balances::opening_anchor(&mut conn, account.id).await?;
-    let price = anchor.as_ref().map_or(account.balance, |anchor| anchor.amount);
+    let price = anchor
+        .as_ref()
+        .map_or(account.balance, |anchor| anchor.amount);
     let date = balances::purchase_default_date(&mut conn, account.id, today).await?;
     Ok((price, date))
 }
@@ -229,7 +231,10 @@ pub async fn update_balances(
     };
     let today = current.family.local_date(Utc::now());
     let draft = account.status == "draft";
-    let submitted_balance = account_value(&fields, "balance").unwrap_or_default().trim().to_string();
+    let submitted_balance = account_value(&fields, "balance")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
     let submitted_currency = account_value(&fields, "currency")
         .unwrap_or_default()
         .trim()
@@ -239,7 +244,8 @@ pub async fn update_balances(
         .unwrap_or_default()
         .to_string();
     let date_blank = submitted_date.trim().is_empty();
-    let currency_known = submitted_currency.is_empty() || Currency::find(&submitted_currency).is_some();
+    let currency_known =
+        submitted_currency.is_empty() || Currency::find(&submitted_currency).is_some();
     let (saved, default_date) = if draft {
         saved_purchase(&state.db, &account, today).await?
     } else {
@@ -284,7 +290,8 @@ pub async fn update_balances(
         None
     };
     let Ok(balance) = submitted_balance.parse::<Decimal>() else {
-        let message = t("accounts.form.errors.balance_missing");
+        // Sure's Account validates the balance's presence and shows this full message.
+        let message = service::blank_message("Balance");
         return Ok(rejected(&state, &current, id, draft, shown(), message).await);
     };
     let currency = (!submitted_currency.is_empty()).then(|| submitted_currency.clone());
@@ -308,16 +315,18 @@ pub async fn update_balances(
         currency: currency_now,
         kind: KIND,
     };
-    if balances::opening_date_error(&mut tx, id, Some(purchase_date))
-        .await?
-        .is_some()
-    {
-        let message = t("accounts.form.errors.purchase_date_must_precede_entries");
-        return Ok(rejected(&state, &current, id, draft, shown(), message).await);
+    if let Some(message) = balances::opening_date_error(&mut tx, id, Some(purchase_date)).await? {
+        return Ok(rejected(&state, &current, id, draft, shown(), message.to_string()).await);
     }
-    let outcome =
-        balances::set_opening_balance(&mut tx, &balance_account, balance, Some(purchase_date), today, now)
-            .await?;
+    let outcome = balances::set_opening_balance(
+        &mut tx,
+        &balance_account,
+        balance,
+        Some(purchase_date),
+        today,
+        now,
+    )
+    .await?;
     if let Some(error) = outcome.error {
         return Ok(rejected(&state, &current, id, draft, shown(), error).await);
     }
@@ -472,11 +481,13 @@ pub async fn update_address(
 async fn activate(db: &Db, id: Uuid) -> anyhow::Result<()> {
     let now = Utc::now().naive_utc();
     let mut tx = db.begin().await.context("begin the activation")?;
-    sqlx::query("UPDATE accounts SET status = 'active', updated_at = $2 WHERE id = $1 AND status = 'draft'")
-        .bind(id)
-        .bind(now)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "UPDATE accounts SET status = 'active', updated_at = $2 WHERE id = $1 AND status = 'draft'",
+    )
+    .bind(id)
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
     sync::request_in(&mut tx, id, None, now).await?;
     tx.commit().await?;
     Ok(())

@@ -7,6 +7,7 @@ use kernel::hooks::{EntryChange, EntryChanged};
 use kernel::models::{AccountableType, Family};
 use kernel::sync;
 use rust_decimal::Decimal;
+use ui::i18n::{t, t_with};
 
 use crate::balances;
 use crate::update::{
@@ -41,15 +42,35 @@ pub struct NewAccount {
     pub draft: bool,
 }
 
-/// Why an account could not be created from the submitted fields.
+/// Why an account could not be created from the submitted fields. The payloads are the full
+/// messages Rails' validations show, which the form lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Invalid {
     NameBlank,
     BalanceMissing,
-    /// A statement close or due day outside the month.
-    StatementDay,
-    /// A purchase date the opening balance refuses, with the reason.
+    /// A statement close or due day the card's numericality validation refuses.
+    StatementDay(String),
+    /// A purchase date the account refuses, with the reason.
     PurchaseDate(String),
+}
+
+/// Rails' full message for a failed validation: the attribute's name, then the message
+/// (`errors.format`).
+pub fn full_message(attribute: &str, message: &str) -> String {
+    t_with(
+        "errors.format",
+        &[("attribute", &attribute), ("message", &message)],
+    )
+}
+
+/// The full message for a blank attribute, such as `Name can't be blank`.
+pub fn blank_message(attribute: &str) -> String {
+    full_message(attribute, &t("errors.messages.blank"))
+}
+
+/// The full message for a vehicle's purchase date, named as the vehicle form names it.
+pub fn purchase_date_message(message: &str) -> String {
+    full_message(&t("activerecord.attributes.vehicle.purchase_date"), message)
 }
 
 /// Creates an account of `kind` owned by `owner_id`, with its opening anchor and a sync requested.

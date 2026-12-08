@@ -6,7 +6,7 @@ mod common;
 
 use axum::http::{Method, StatusCode};
 use chrono::{Months, Utc};
-use common::{SignedIn, location};
+use common::{SignedIn, body, location};
 use kernel::test_support::identify;
 use rust_decimal::Decimal;
 use sqlx::Row;
@@ -62,11 +62,20 @@ async fn creating_a_vehicle_stores_its_details() {
     .await
     .unwrap();
     assert_eq!(row.get::<Decimal, _>("balance"), Decimal::from(30000));
-    assert_eq!(row.get::<Option<String>, _>("make").as_deref(), Some("Toyota"));
-    assert_eq!(row.get::<Option<String>, _>("model").as_deref(), Some("Camry"));
+    assert_eq!(
+        row.get::<Option<String>, _>("make").as_deref(),
+        Some("Toyota")
+    );
+    assert_eq!(
+        row.get::<Option<String>, _>("model").as_deref(),
+        Some("Camry")
+    );
     assert_eq!(row.get::<Option<i32>, _>("year"), Some(2020));
     assert_eq!(row.get::<Option<i32>, _>("mileage_value"), Some(15000));
-    assert_eq!(row.get::<Option<String>, _>("mileage_unit").as_deref(), Some("mi"));
+    assert_eq!(
+        row.get::<Option<String>, _>("mileage_unit").as_deref(),
+        Some("mi")
+    );
     assert!(location(&response).starts_with("/accounts/"));
 }
 
@@ -79,7 +88,10 @@ async fn updating_a_vehicle_stores_details_and_moves_its_purchase_anchor() {
         .fetch_one(&*app.db)
         .await
         .unwrap();
-    let purchased = Utc::now().date_naive().checked_sub_months(Months::new(36)).unwrap();
+    let purchased = Utc::now()
+        .date_naive()
+        .checked_sub_months(Months::new(36))
+        .unwrap();
 
     let response = app
         .send(
@@ -107,7 +119,10 @@ async fn updating_a_vehicle_stores_details_and_moves_its_purchase_anchor() {
             .unwrap();
     assert_eq!(make.as_deref(), Some("Honda"));
     assert_eq!(year, Some(2021));
-    assert_eq!(anchor(&app, id).await, Some((Decimal::from(32000), purchased)));
+    assert_eq!(
+        anchor(&app, id).await,
+        Some((Decimal::from(32000), purchased))
+    );
 }
 
 #[tokio::test]
@@ -136,14 +151,26 @@ async fn creating_a_credit_card_stores_its_details() {
     .fetch_one(&*app.db)
     .await
     .unwrap();
-    assert_eq!(row.get::<Option<Decimal>, _>("available_credit"), Some(Decimal::from(5000)));
-    assert_eq!(row.get::<Option<Decimal>, _>("minimum_payment"), Some("25.51".parse().unwrap()));
-    assert_eq!(row.get::<Option<Decimal>, _>("apr"), Some("15.99".parse().unwrap()));
+    assert_eq!(
+        row.get::<Option<Decimal>, _>("available_credit"),
+        Some(Decimal::from(5000))
+    );
+    assert_eq!(
+        row.get::<Option<Decimal>, _>("minimum_payment"),
+        Some("25.51".parse().unwrap())
+    );
+    assert_eq!(
+        row.get::<Option<Decimal>, _>("apr"),
+        Some("15.99".parse().unwrap())
+    );
     assert_eq!(
         row.get::<Option<chrono::NaiveDate>, _>("expiration_date"),
         Some(chrono::NaiveDate::from_ymd_opt(2030, 6, 30).unwrap())
     );
-    assert_eq!(row.get::<Option<Decimal>, _>("annual_fee"), Some(Decimal::from(99)));
+    assert_eq!(
+        row.get::<Option<Decimal>, _>("annual_fee"),
+        Some(Decimal::from(99))
+    );
 }
 
 #[tokio::test]
@@ -179,10 +206,22 @@ async fn updating_a_credit_card_stores_its_details() {
     .fetch_one(&*app.db)
     .await
     .unwrap();
-    assert_eq!(row.get::<Option<Decimal>, _>("available_credit"), Some(Decimal::from(6000)));
-    assert_eq!(row.get::<Option<Decimal>, _>("minimum_payment"), Some(Decimal::from(50)));
-    assert_eq!(row.get::<Option<Decimal>, _>("apr"), Some("14.99".parse().unwrap()));
-    assert_eq!(row.get::<Option<Decimal>, _>("annual_fee"), Some(Decimal::ZERO));
+    assert_eq!(
+        row.get::<Option<Decimal>, _>("available_credit"),
+        Some(Decimal::from(6000))
+    );
+    assert_eq!(
+        row.get::<Option<Decimal>, _>("minimum_payment"),
+        Some(Decimal::from(50))
+    );
+    assert_eq!(
+        row.get::<Option<Decimal>, _>("apr"),
+        Some("14.99".parse().unwrap())
+    );
+    assert_eq!(
+        row.get::<Option<Decimal>, _>("annual_fee"),
+        Some(Decimal::ZERO)
+    );
 }
 
 #[tokio::test]
@@ -277,6 +316,11 @@ async fn a_statement_cycle_day_outside_the_month_is_rejected() {
         .await;
 
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body(response).await;
+    assert!(
+        html.contains("Statement close day must be less than or equal to 31"),
+        "{html}"
+    );
     let close: Option<i32> =
         sqlx::query_scalar("SELECT statement_close_day FROM credit_cards WHERE id = $1")
             .bind(accountable)
