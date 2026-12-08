@@ -233,6 +233,19 @@ async fn rows_show_their_category_and_merchant() {
 }
 
 #[tokio::test]
+async fn the_account_type_and_date_filters_sit_in_a_popover() {
+    let app = SignedIn::new().await;
+
+    let html = body(app.get("/transactions").await).await;
+
+    assert!(html.contains("<details"), "{html}");
+    assert!(html.contains("<summary"), "{html}");
+    assert!(html.contains("name=\"q[accounts][]\""), "{html}");
+    assert!(html.contains("name=\"q[types][]\""), "{html}");
+    assert!(html.contains("name=\"q[start_date]\""), "{html}");
+}
+
+#[tokio::test]
 async fn the_list_needs_a_signed_in_user() {
     let app = SignedIn::new().await;
 

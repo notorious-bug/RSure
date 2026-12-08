@@ -4,38 +4,53 @@
   </header>
 
   <div id="transactions" class="flex flex-col bg-container rounded-xl shadow-border-xs px-3 py-4 lg:p-4 relative group">
-    <form method="get" action="/transactions" class="grid gap-3 md:grid-cols-5 pb-4" data-turbo-frame="_top">
-      <label class="flex flex-col gap-1 text-sm text-secondary md:col-span-2">
+    <form method="get" action="/transactions" class="flex flex-wrap items-center gap-3 pb-4" data-turbo-frame="_top">
+      <label class="flex flex-col gap-1 text-sm text-secondary grow min-w-[12rem]">
         <span class="sr-only">{{ search_placeholder }}</span>
         <input type="search" name="q[search]" value="{{ search }}" class="input" placeholder="{{ search_placeholder }}">
       </label>
-      <label class="flex flex-col gap-1 text-sm text-secondary">
-        <span>{{ start_date_label }}</span>
-        <input type="date" name="q[start_date]" value="{{ start_date }}" class="input">
-      </label>
-      <label class="flex flex-col gap-1 text-sm text-secondary">
-        <span>{{ end_date_label }}</span>
-        <input type="date" name="q[end_date]" value="{{ end_date }}" class="input">
-      </label>
-      <label class="flex flex-col gap-1 text-sm text-secondary">
-        <span>{{ accounts_label }}</span>
-        <select name="q[accounts][]" multiple class="select">
-          {% for account in accounts %}
-          <option value="{{ account.name }}"{% if account.selected %} selected{% endif %}>{{ account.name }}</option>
-          {% endfor %}
-        </select>
-      </label>
-      <label class="flex flex-col gap-1 text-sm text-secondary">
-        <span>{{ types_label }}</span>
-        <select name="q[types][]" multiple class="select">
-          {% for option in type_options %}
-          <option value="{{ option.value }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>
-          {% endfor %}
-        </select>
-      </label>
-      <div class="md:col-span-5 flex justify-end">
-        <button type="submit" class="btn btn--primary">{{ apply_label }}</button>
-      </div>
+
+      <details class="relative">
+        <summary class="btn btn--outline cursor-pointer list-none">{{ filter_label }}</summary>
+        <div class="absolute right-0 z-10 mt-2 w-[min(540px,calc(100vw-2rem))] bg-surface shadow-border-lg rounded-lg p-4 space-y-3">
+          <div class="grid gap-3 md:grid-cols-2">
+            <label class="flex flex-col gap-1 text-sm text-secondary">
+              <span>{{ start_date_label }}</span>
+              <input type="date" name="q[start_date]" value="{{ start_date }}" class="input">
+            </label>
+            <label class="flex flex-col gap-1 text-sm text-secondary">
+              <span>{{ end_date_label }}</span>
+              <input type="date" name="q[end_date]" value="{{ end_date }}" class="input">
+            </label>
+            <label class="flex flex-col gap-1 text-sm text-secondary">
+              <span>{{ accounts_label }}</span>
+              <select name="q[accounts][]" multiple class="select">
+                {% for account in accounts %}
+                <option value="{{ account.name }}"{% if account.selected %} selected{% endif %}>{{ account.name }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <label class="flex flex-col gap-1 text-sm text-secondary">
+              <span>{{ types_label }}</span>
+              <select name="q[types][]" multiple class="select">
+                {% for option in type_options %}
+                <option value="{{ option.value }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>
+                {% endfor %}
+              </select>
+            </label>
+          </div>
+          <div class="flex justify-between items-center gap-2 pt-2">
+            {% if has_filters %}
+            <a href="/transactions" class="text-sm text-secondary hover:text-primary">{{ clear_label }}</a>
+            {% else %}
+            <span></span>
+            {% endif %}
+            <div class="flex gap-2">
+              <button type="submit" class="btn btn--primary">{{ apply_label }}</button>
+            </div>
+          </div>
+        </div>
+      </details>
     </form>
 
     <div class="flex flex-wrap items-center justify-between gap-4 pb-4 text-sm">
