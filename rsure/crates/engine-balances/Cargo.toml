@@ -9,6 +9,7 @@ publish.workspace = true
 kernel.workspace = true
 anyhow.workspace = true
 axum.workspace = true
+axum-extra.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
 rust_decimal.workspace = true
@@ -21,6 +22,8 @@ uuid.workspace = true
 
 [dev-dependencies]
 rust_decimal_macros.workspace = true
+http-body-util.workspace = true
+tower.workspace = true
 
 [lints]
 workspace = true

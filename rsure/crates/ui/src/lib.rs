@@ -28,4 +28,12 @@ pub fn routes() -> axum::Router<AppState> {
 
 pub fn register_jobs(_registry: &mut kernel::jobs::Registry) {}
 
-pub fn register_hooks(_hooks: &mut kernel::hooks::Hooks) {}
+pub fn register_hooks(hooks: &mut kernel::hooks::Hooks) {
+    // `Family::SyncCompleteEvent`: a finished sync replaces the (empty) sync toast.
+    hooks.add_sync_complete_stream(|_state, _context| async {
+        Ok(format!(
+            "<turbo-stream action=\"replace\" target=\"sync-toast\"><template>{}</template></turbo-stream>",
+            layouts::parts::sync_toast().0
+        ))
+    });
+}

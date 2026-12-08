@@ -23,7 +23,7 @@ Turn entries into the daily `balances` rows and the net-worth numbers every page
   - Pick forward vs reverse calculation exactly as the materialiser does. For manual accounts that means forward from the opening anchor.
   - Write every component column of `balances`: `start_cash_balance`, cash and non-cash inflows and outflows, adjustments, `net_market_flows`, `flows_factor`. The `end_*` columns are generated.
   - Purge balances outside the account's date range.
-- **Investments hook.** If `kernel::hooks::HoldingsMaterializer` is registered (WS-24), call it during sync and use its holdings values for the non-cash part. Without it, the non-cash part is 0.
+- **Investments hook.** If `kernel::hooks::HoldingsMaterializer` is registered (WS-24), call it during sync and use its holdings values for the non-cash part. Without it, the non-cash part is read from the `holdings` rows already in the database (Sure's own behaviour, and what its tests assume); an account with none has 0.
 - **Series and charts:**
   - `Balance::ChartSeriesBuilder`, `SeriesAggregator`, `LinkedInvestmentSeriesNormalizer`, `Account::Chartable`.
   - Output: the series JSON that Sure's `time_series_chart_controller` reads, converted to the family currency with `kernel::fx`.

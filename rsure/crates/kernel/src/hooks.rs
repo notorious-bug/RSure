@@ -58,6 +58,12 @@ pub struct AccountContext {
     pub account_id: Uuid,
 }
 
+/// What a broadcast after a sync is rendered for: no user, as the stream reaches every member.
+#[derive(Debug, Clone)]
+pub struct FamilyContext {
+    pub family_id: Uuid,
+}
+
 /// What a layout slot is rendered for.
 #[derive(Debug, Clone)]
 pub struct LayoutContext {
@@ -123,6 +129,7 @@ pub struct Hooks {
     account_tabs: HashMap<AccountableType, Vec<AccountTab>>,
     sidebar_accounts: Option<Renderer<LayoutContext>>,
     sync_toast: Option<Renderer<LayoutContext>>,
+    sync_complete_streams: Vec<Renderer<FamilyContext>>,
     holdings_materializer: Option<Materializer>,
 }
 
@@ -244,6 +251,31 @@ impl Hooks {
             "the sync toast slot is already filled"
         );
         self.sync_toast = Some(Arc::new(move |s, c| Box::pin(render(s, c))));
+    }
+
+    /// Adds a renderer of Turbo Stream elements that the balance engine publishes to the family's
+    /// stream whenever a sync completes (`Family#broadcast_sync_complete`: the sync toast, the
+    /// accounts page's sync controls). Each returns complete `<turbo-stream>` elements.
+    pub fn add_sync_complete_stream<F, Fut>(&mut self, render: F)
+    where
+        F: Fn(AppState, FamilyContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = anyhow::Result<String>> + Send + 'static,
+    {
+        self.sync_complete_streams
+            .push(Arc::new(move |s, c| Box::pin(render(s, c))));
+    }
+
+    /// The registered sync-complete renderers' output, in registration order.
+    pub async fn render_sync_complete_streams(
+        &self,
+        state: &AppState,
+        context: FamilyContext,
+    ) -> Vec<anyhow::Result<String>> {
+        let mut rendered = Vec::new();
+        for render in &self.sync_complete_streams {
+            rendered.push(render(state.clone(), context.clone()).await);
+        }
+        rendered
     }
 
     /// The sidebar's account list, or `None` while no crate fills the slot.
