@@ -166,7 +166,7 @@ fn menu_html(account: &AccountDetail) -> String {
     menu.render().0
 }
 
-/// The edit form of a simple account type; other types' forms belong to their workstreams.
+/// The edit form of an account type this crate serves; other types' forms belong to their workstreams.
 fn edit_path(accountable_type: &str, id: Uuid) -> Option<String> {
     let collection = match accountable_type {
         "Depository" => "depositories",
@@ -174,6 +174,7 @@ fn edit_path(accountable_type: &str, id: Uuid) -> Option<String> {
         "Vehicle" => "vehicles",
         "OtherAsset" => "other_assets",
         "OtherLiability" => "other_liabilities",
+        "Property" => "properties",
         _ => return None,
     };
     Some(format!("/{collection}/{id}/edit"))
