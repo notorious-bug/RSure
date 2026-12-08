@@ -134,6 +134,14 @@
         <option value="{{ merchant.value }}">{{ merchant.label }}</option>
         {% endfor %}
       </select>
+      <label class="flex items-center gap-1 text-secondary">
+        <span class="sr-only">{{ bulk_name_label }}</span>
+        <input type="text" name="name" class="input" placeholder="{{ bulk_name_placeholder }}">
+      </label>
+      <label class="flex items-center gap-1 text-secondary">
+        <span>{{ bulk_date_label }}</span>
+        <input type="date" name="date" class="input">
+      </label>
       <input type="text" name="notes" class="input" placeholder="{{ bulk_notes_placeholder }}">
       <button type="submit" class="btn btn--primary">{{ bulk_save_label }}</button>
       <button type="submit" formaction="/transactions/bulk_deletion" class="btn btn--destructive">{{ delete_label }}</button>

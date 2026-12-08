@@ -308,11 +308,17 @@ pub struct BulkChanges {
     pub category_id: Option<Uuid>,
     pub merchant_id: Option<Uuid>,
     pub notes: Option<String>,
+    pub name: Option<String>,
+    pub date: Option<NaiveDate>,
 }
 
 impl BulkChanges {
     fn is_empty(&self) -> bool {
-        self.category_id.is_none() && self.merchant_id.is_none() && self.notes.is_none()
+        self.category_id.is_none()
+            && self.merchant_id.is_none()
+            && self.notes.is_none()
+            && self.name.is_none()
+            && self.date.is_none()
     }
 }
 
@@ -371,20 +377,38 @@ pub async fn bulk_update_transactions(
                 .execute(&mut *tx)
                 .await?;
         }
-        sync::request_in(&mut tx, stored.account_id, Some(stored.date), now).await?;
-        changed.push((entry_id, stored));
+        if let Some(name) = &changes.name {
+            sqlx::query("UPDATE entries SET name = $2 WHERE id = $1")
+                .bind(entry_id)
+                .bind(name)
+                .execute(&mut *tx)
+                .await?;
+        }
+        // A moved date syncs from the earlier of the old and new dates, as Sure's bulk update.
+        let earliest = changes
+            .date
+            .map_or(stored.date, |date| date.min(stored.date));
+        if let Some(date) = changes.date {
+            sqlx::query("UPDATE entries SET date = $2 WHERE id = $1")
+                .bind(entry_id)
+                .bind(date)
+                .execute(&mut *tx)
+                .await?;
+        }
+        sync::request_in(&mut tx, stored.account_id, Some(earliest), now).await?;
+        changed.push((entry_id, stored, earliest));
     }
     tx.commit().await?;
 
     let count = changed.len();
-    for (entry_id, stored) in changed {
+    for (entry_id, stored, earliest) in changed {
         publish(
             state,
             family_id,
             stored.account_id,
             entry_id,
             EntryChange::Updated,
-            stored.date,
+            earliest,
         )
         .await;
     }

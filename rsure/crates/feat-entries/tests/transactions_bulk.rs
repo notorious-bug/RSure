@@ -82,6 +82,34 @@ async fn bulk_update_sets_the_category_on_the_checked_rows_only() {
 }
 
 #[tokio::test]
+async fn bulk_update_renames_and_moves_the_checked_rows_only() {
+    let app = SignedIn::new().await;
+    add(&app, "First").await;
+    add(&app, "Second").await;
+    let first = entry_id(&app, "First").await;
+
+    let response = app
+        .send(
+            Method::POST,
+            "/transactions/bulk_update",
+            &format!("entry_ids%5B%5D={first}&name=Renamed&date=2026-05-01"),
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert!(exists(&app, "Renamed").await);
+    assert!(!exists(&app, "First").await);
+    assert!(exists(&app, "Second").await);
+    let moved: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM entries WHERE name = 'Renamed' AND date = '2026-05-01'",
+    )
+    .fetch_one(&*app.db)
+    .await
+    .unwrap();
+    assert_eq!(moved, 1);
+}
+
+#[tokio::test]
 async fn bulk_deletion_removes_the_checked_rows_only() {
     let app = SignedIn::new().await;
     add(&app, "First").await;

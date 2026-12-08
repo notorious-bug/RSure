@@ -5,6 +5,7 @@ use axum::extract::{Form, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum_extra::extract::cookie::SignedCookieJar;
+use chrono::NaiveDate;
 use kernel::AppState;
 use kernel::auth::CurrentUser;
 use kernel::auth::flash::{self, Flash};
@@ -23,6 +24,10 @@ fn selection(pairs: &[(String, String)]) -> (Vec<Uuid>, BulkChanges) {
             "category_id" if !value.is_empty() => changes.category_id = Uuid::parse_str(value).ok(),
             "merchant_id" if !value.is_empty() => changes.merchant_id = Uuid::parse_str(value).ok(),
             "notes" if !value.trim().is_empty() => changes.notes = Some(value.clone()),
+            "name" if !value.trim().is_empty() => changes.name = Some(value.trim().to_string()),
+            "date" if !value.is_empty() => {
+                changes.date = NaiveDate::parse_from_str(value, "%Y-%m-%d").ok();
+            }
             _ => {}
         }
     }
