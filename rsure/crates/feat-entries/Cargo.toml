@@ -7,8 +7,10 @@ publish.workspace = true
 
 [dependencies]
 kernel.workspace = true
+ui.workspace = true
 axum.workspace = true
 anyhow.workspace = true
+askama.workspace = true
 chrono.workspace = true
 rust_decimal.workspace = true
 serde_json.workspace = true
@@ -17,7 +19,10 @@ uuid.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+axum-extra.workspace = true
+http-body-util.workspace = true
 tokio.workspace = true
+tower.workspace = true
 
 [lints]
 workspace = true

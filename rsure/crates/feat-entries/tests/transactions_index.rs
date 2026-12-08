@@ -1,0 +1,148 @@
+//! `GET /transactions`: the list, its search and filters, and pagination.
+
+mod common;
+
+use axum::http::StatusCode;
+use chrono::NaiveDate;
+use common::{SignedIn, body, family_id};
+use feat_entries::service::{Nature, NewTransaction, create_transaction};
+use kernel::models::TransactionKind;
+use kernel::test_support::identify;
+use rust_decimal::Decimal;
+use std::str::FromStr;
+
+fn date(text: &str) -> NaiveDate {
+    NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
+}
+
+async fn add(app: &SignedIn, name: &str, day: &str, amount: &str, nature: Nature) {
+    create_transaction(
+        &app.state,
+        family_id(),
+        NewTransaction {
+            account_id: identify("depository"),
+            name: name.to_string(),
+            date: date(day),
+            amount: Decimal::from_str(amount).unwrap(),
+            nature,
+            currency: "USD".to_string(),
+            kind: TransactionKind::Standard,
+            category_id: None,
+            merchant_id: None,
+            notes: None,
+            excluded: false,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// Adds the two rows most tests use: an outflow (coffee) and an inflow (paycheck).
+async fn seed(app: &SignedIn) {
+    add(app, "Coffee shop", "2026-03-10", "4.50", Nature::Outflow).await;
+    add(app, "Paycheck", "2026-03-09", "1000", Nature::Inflow).await;
+}
+
+#[tokio::test]
+async fn the_list_shows_the_family_transactions_with_their_account() {
+    let app = SignedIn::new().await;
+    seed(&app).await;
+
+    let response = app.get("/transactions").await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body(response).await;
+    assert!(html.contains("Coffee shop"), "{html}");
+    assert!(html.contains("Paycheck"), "{html}");
+    assert!(html.contains("Checking Account"), "{html}");
+    assert!(html.contains("$4.50"), "{html}");
+}
+
+#[tokio::test]
+async fn the_search_box_narrows_the_list_by_name() {
+    let app = SignedIn::new().await;
+    seed(&app).await;
+
+    let html = body(app.get("/transactions?q%5Bsearch%5D=coffee").await).await;
+
+    assert!(html.contains("Coffee shop"), "{html}");
+    assert!(!html.contains("Paycheck"), "{html}");
+}
+
+#[tokio::test]
+async fn the_income_type_keeps_inflows_only() {
+    let app = SignedIn::new().await;
+    seed(&app).await;
+
+    let html = body(app.get("/transactions?q%5Btypes%5D%5B%5D=income").await).await;
+
+    assert!(html.contains("Paycheck"), "{html}");
+    assert!(!html.contains("Coffee shop"), "{html}");
+}
+
+#[tokio::test]
+async fn the_date_range_keeps_rows_inside_it() {
+    let app = SignedIn::new().await;
+    seed(&app).await;
+
+    let html = body(
+        app.get("/transactions?q%5Bstart_date%5D=2026-03-10&q%5Bend_date%5D=2026-03-10")
+            .await,
+    )
+    .await;
+
+    assert!(html.contains("Coffee shop"), "{html}");
+    assert!(!html.contains("Paycheck"), "{html}");
+}
+
+#[tokio::test]
+async fn pagination_moves_the_oldest_rows_to_the_next_page() {
+    let app = SignedIn::new().await;
+    seed(&app).await;
+    // Eleven rows in all: at the default size of 10 the oldest one goes to page 2.
+    for day in 1..=9 {
+        add(
+            &app,
+            &format!("Filler {day}"),
+            &format!("2026-02-0{day}"),
+            "1",
+            Nature::Outflow,
+        )
+        .await;
+    }
+    add(&app, "Oldest entry", "2026-01-01", "2", Nature::Outflow).await;
+
+    let first = body(app.get("/transactions").await).await;
+    let second = body(app.get("/transactions?page=2").await).await;
+
+    assert!(first.contains("Coffee shop"), "{first}");
+    assert!(!first.contains("Oldest entry"), "{first}");
+    assert!(second.contains("Oldest entry"), "{second}");
+    assert!(!second.contains("Coffee shop"), "{second}");
+    assert!(
+        first.contains("page=2"),
+        "the first page links to the next one: {first}"
+    );
+}
+
+#[tokio::test]
+async fn an_unsupported_per_page_falls_back_to_the_default() {
+    let app = SignedIn::new().await;
+    seed(&app).await;
+
+    let html = body(app.get("/transactions?per_page=7").await).await;
+
+    assert!(html.contains("Coffee shop"), "{html}");
+    assert!(html.contains("Paycheck"), "{html}");
+}
+
+#[tokio::test]
+async fn the_list_needs_a_signed_in_user() {
+    let app = SignedIn::new().await;
+
+    let response = app
+        .send_anonymously(axum::http::Method::GET, "/transactions", "")
+        .await;
+
+    assert_ne!(response.status(), StatusCode::OK);
+}
