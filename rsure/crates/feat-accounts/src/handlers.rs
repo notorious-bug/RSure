@@ -5,7 +5,7 @@ use axum::extract::{Form, Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use kernel::AppState;
-use kernel::auth::{CurrentUser, csrf};
+use kernel::auth::CurrentUser;
 use kernel::models::AccountableType;
 use uuid::Uuid;
 
@@ -61,12 +61,6 @@ fn new_account(
     })
 }
 
-/// Whether the form carries the session's authenticity token (Rails' `protect_from_forgery`).
-fn token_is_valid(state: &AppState, current: &CurrentUser, fields: &Fields) -> bool {
-    field(fields, csrf::FORM_FIELD)
-        .is_some_and(|token| csrf::valid(&state.config.secret_key_base, current.session.id, token))
-}
-
 fn redirect(path: &str) -> Response {
     (StatusCode::FOUND, [(header::LOCATION, path.to_string())]).into_response()
 }
@@ -77,9 +71,6 @@ async fn create_of(
     kind: AccountableType,
     fields: Fields,
 ) -> Result<Response, kernel::AppError> {
-    if !token_is_valid(&state, &current, &fields) {
-        return Ok(StatusCode::UNPROCESSABLE_ENTITY.into_response());
-    }
     let input = match new_account(&fields, current.family.currency.as_deref()) {
         Ok(input) => input,
         Err(_) => return Ok(StatusCode::UNPROCESSABLE_ENTITY.into_response()),
@@ -134,11 +125,7 @@ pub async fn toggle_exclude_from_reports(
     State(state): State<AppState>,
     current: CurrentUser,
     Path(id): Path<Uuid>,
-    Form(fields): Form<Fields>,
 ) -> Result<Response, kernel::AppError> {
-    if !token_is_valid(&state, &current, &fields) {
-        return Ok(StatusCode::UNPROCESSABLE_ENTITY.into_response());
-    }
     if service::toggle_exclude_from_reports(&state.db, current.family.id, id).await? {
         Ok(redirect("/accounts"))
     } else {
@@ -151,11 +138,7 @@ pub async fn toggle_active(
     State(state): State<AppState>,
     current: CurrentUser,
     Path(id): Path<Uuid>,
-    Form(fields): Form<Fields>,
 ) -> Result<Response, kernel::AppError> {
-    if !token_is_valid(&state, &current, &fields) {
-        return Ok(StatusCode::UNPROCESSABLE_ENTITY.into_response());
-    }
     if service::toggle_active(&state.db, current.family.id, id).await? {
         Ok(redirect("/accounts"))
     } else {
@@ -168,11 +151,7 @@ pub async fn sync(
     State(state): State<AppState>,
     current: CurrentUser,
     Path(id): Path<Uuid>,
-    Form(fields): Form<Fields>,
 ) -> Result<Response, kernel::AppError> {
-    if !token_is_valid(&state, &current, &fields) {
-        return Ok(StatusCode::UNPROCESSABLE_ENTITY.into_response());
-    }
     if accounts::find_for_family(&state.db, current.family.id, id)
         .await?
         .is_none()
