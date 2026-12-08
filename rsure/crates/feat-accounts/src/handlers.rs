@@ -658,7 +658,7 @@ pub async fn sync_all(
 }
 
 /// `snake_case` group key to its Rails class name, as `credit_card` to `CreditCard`.
-fn camel_case(snake: &str) -> String {
+pub(crate) fn camel_case(snake: &str) -> String {
     snake
         .split('_')
         .map(|word| {

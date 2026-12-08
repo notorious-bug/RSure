@@ -1,6 +1,6 @@
-//! Edits to an existing account: its own fields, and a changed balance written as a current-balance
-//! anchor, as Sure's `update` and `Account::CurrentBalanceManager` do. Both happen in one
-//! transaction, and the account is queued for a sync.
+//! Edits to an existing account: its own fields, and a changed balance written through the manual
+//! current-balance manager, as Sure's `update` does. Both happen in one transaction, and the
+//! account is queued for a sync.
 
 use chrono::{NaiveDate, Utc};
 use kernel::AppState;
@@ -10,6 +10,7 @@ use rust_decimal::Decimal;
 use sqlx::AssertSqlSafe;
 use uuid::Uuid;
 
+use crate::balances;
 use crate::service::fire_entry_changed;
 
 /// The values an edit form submits. `balance` is `None` when the form leaves it out.
@@ -55,12 +56,9 @@ pub(crate) async fn write_property_columns(
     Ok(())
 }
 
-/// Sure's `Valuation.build_current_anchor_name`.
-pub const CURRENT_ANCHOR_NAME: &str = "Current balance";
-
 /// Applies `edit` to the account `account_id` of `family_id`. `today` is the family's local date,
-/// the day a changed balance is written on. Returns `false` when the family has no such account.
-/// A changed balance fires an entry-changed event for its new anchor, once the edit has committed.
+/// the day a changed balance is recorded on. Returns `false` when the family has no such account.
+/// A changed balance fires an entry-changed event for the entry it wrote, once the edit has committed.
 pub async fn update_account(
     state: &AppState,
     family_id: Uuid,
@@ -115,73 +113,47 @@ pub async fn update_account(
         write_property_columns(&mut tx, accountable_id, columns, now).await?;
     }
 
-    let mut new_anchor = None;
+    let mut written = None;
     if let Some(new_balance) = edit.balance.filter(|new| *new != balance) {
-        new_anchor = Some(
-            write_current_anchor(&mut tx, account_id, &currency, new_balance, today, now).await?,
-        );
-        sqlx::query(
-            "UPDATE accounts SET balance = $2, cash_balance = $2, updated_at = $3 WHERE id = $1",
-        )
-        .bind(account_id)
-        .bind(new_balance)
-        .bind(now)
-        .execute(&mut *tx)
-        .await?;
+        // The manager reads the cached balance under its own row lock, so it runs before the cache is
+        // rewritten here.
+        let account = balances::Account {
+            id: account_id,
+            currency,
+            kind,
+        };
+        let outcome =
+            balances::set_manual_current_balance(&mut tx, &account, new_balance, today, now)
+                .await?;
+        written = outcome.written;
+        sqlx::query("UPDATE accounts SET cash_balance = $2, updated_at = $3 WHERE id = $1")
+            .bind(account_id)
+            .bind(new_balance)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
     }
 
     kernel::sync::request_in(&mut tx, account_id, None, now).await?;
     tx.commit().await?;
 
-    if let Some(entry_id) = new_anchor {
+    if let Some(written) = written {
+        let change = if written.created {
+            EntryChange::Created
+        } else {
+            EntryChange::Updated
+        };
         fire_entry_changed(
             state,
             EntryChanged {
                 family_id,
                 account_id,
-                entry_id,
-                change: EntryChange::Created,
-                date: today,
+                entry_id: written.entry_id,
+                change,
+                date: written.date,
             },
         )
         .await;
     }
     Ok(true)
-}
-
-/// Writes the current-balance anchor and its entry, returning the entry's id.
-async fn write_current_anchor(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    account_id: Uuid,
-    currency: &str,
-    balance: Decimal,
-    date: NaiveDate,
-    now: chrono::NaiveDateTime,
-) -> anyhow::Result<Uuid> {
-    let valuation_id = Uuid::new_v4();
-    let entry_id = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO valuations (id, kind, created_at, updated_at) \
-         VALUES ($1, 'current_anchor', $2, $2)",
-    )
-    .bind(valuation_id)
-    .bind(now)
-    .execute(&mut **tx)
-    .await?;
-    sqlx::query(
-        "INSERT INTO entries (id, account_id, amount, currency, date, name, entryable_type, \
-             entryable_id, created_at, updated_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, 'Valuation', $7, $8, $8)",
-    )
-    .bind(entry_id)
-    .bind(account_id)
-    .bind(balance)
-    .bind(currency)
-    .bind(date)
-    .bind(CURRENT_ANCHOR_NAME)
-    .bind(valuation_id)
-    .bind(now)
-    .execute(&mut **tx)
-    .await?;
-    Ok(entry_id)
 }

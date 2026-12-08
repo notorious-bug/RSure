@@ -150,7 +150,7 @@ async fn updating_a_depository_renames_it_and_redirects_with_a_flash() {
 }
 
 #[tokio::test]
-async fn updating_a_changed_balance_writes_a_current_anchor() {
+async fn updating_a_changed_balance_records_a_reconciliation() {
     let app = SignedIn::new().await;
     let id = identify("depository");
 
@@ -165,7 +165,8 @@ async fn updating_a_changed_balance_writes_a_current_anchor() {
     assert_eq!(response.status(), StatusCode::FOUND);
     let anchors: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM entries e JOIN valuations v ON v.id = e.entryable_id \
-          WHERE e.account_id = $1 AND e.entryable_type = 'Valuation' AND v.kind = 'current_anchor'",
+          WHERE e.account_id = $1 AND e.entryable_type = 'Valuation' AND v.kind = 'reconciliation' \
+            AND e.amount = 9876.54",
     )
     .bind(id)
     .fetch_one(&*app.db)

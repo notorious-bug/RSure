@@ -124,15 +124,19 @@ impl SignedIn {
     }
 
     pub async fn get(&self, path: &str) -> Response {
+        self.get_with(path, &[]).await
+    }
+
+    /// Like [`get`](Self::get), with extra request headers such as `If-None-Match`.
+    pub async fn get_with(&self, path: &str, headers: &[(header::HeaderName, &str)]) -> Response {
+        let mut request = Request::get(path).header(header::COOKIE, self.cookie_header());
+        for (name, value) in headers {
+            request = request.header(name.clone(), *value);
+        }
         let response = self
             .router
             .clone()
-            .oneshot(
-                Request::get(path)
-                    .header(header::COOKIE, self.cookie_header())
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+            .oneshot(request.body(Body::empty()).unwrap())
             .await
             .unwrap();
         self.remember_flash(&response);

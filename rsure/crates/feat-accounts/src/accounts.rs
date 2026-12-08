@@ -17,6 +17,21 @@ pub struct AccountSummary {
     pub currency: String,
 }
 
+/// `Accountable#color`: the colour an account's avatar takes from its type.
+pub fn color_of(kind: kernel::models::AccountableType) -> &'static str {
+    use kernel::models::AccountableType::*;
+    match kind {
+        Depository => "#875BF7",
+        CreditCard => "#F13636",
+        Investment => "#1570EF",
+        Property => "#06AED4",
+        Vehicle => "#F23E94",
+        Loan => "#D444F1",
+        OtherAsset => "#12B76A",
+        OtherLiability => "#737373",
+    }
+}
+
 /// The visible accounts of a family, by name. Balances are the cached `accounts.balance`; the
 /// balance engine (WS-12) owns the figures the balance sheet shows.
 pub async fn visible_for_family(db: &Db, family_id: Uuid) -> sqlx::Result<Vec<AccountSummary>> {

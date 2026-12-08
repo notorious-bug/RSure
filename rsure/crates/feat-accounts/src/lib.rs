@@ -1,14 +1,18 @@
 //! WS-10: accounts and the simple account types. See `rsure/plan/workstreams/WS-10-accounts.md`
 //! for the scope and the Sure files it ports.
 
+mod account_order;
 mod accounts;
+mod balances;
 mod forms;
 mod handlers;
+mod health;
 mod index;
 mod properties;
 mod service;
 mod show;
 mod sidebar;
+mod sparkline;
 mod update;
 
 use axum::Router;
@@ -24,6 +28,11 @@ pub fn routes() -> Router<AppState> {
         .route("/accounts", get(index::index))
         .route("/accounts/new", get(index::new_account))
         .route("/accounts/{id}", get(show::show))
+        .route("/accounts/{id}/sparkline", get(sparkline::account))
+        .route(
+            "/accountable_sparklines/{accountable_type}",
+            get(sparkline::accountable),
+        )
         .route(
             "/accounts/{id}/toggle_exclude_from_reports",
             patch(handlers::toggle_exclude_from_reports),

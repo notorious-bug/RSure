@@ -97,6 +97,18 @@ GET    /accountable_sparklines/:accountable_type
 - [ ] The account page shows tabs registered by other crates. Use a dummy tab in a test.
 - [ ] The listed tests are ported and pass.
 
+## Deferred from the balance-manager port
+
+The manual-account cases of `OpeningBalanceManager` and `CurrentBalanceManager` are ported
+in `crates/feat-accounts/src/balances.rs`. These cases are deferred to the provider workstreams,
+which own the linked-account path:
+
+- Linked-account `set_current_balance`: writing and reading the `current_anchor` valuation.
+- Stale-anchor rotation (`preserve_anchor_as_reconciliation_if_stale`) and ledger explanation
+  (`ledger_explains?`, `Account::LedgerFlows`).
+- Historical statement recording (`record_historical_balance`, the `historical?` result).
+- Provider-import cases in `anchor_behavior_scenarios_test.rb` and `linkable_test.rb`.
+
 ## Sure source map
 
 <!-- SOURCE-MAP:START -->
