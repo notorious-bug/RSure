@@ -7,7 +7,7 @@ pub mod index;
 pub mod service;
 pub mod valuation;
 
-use axum::routing::{get, patch, post};
+use axum::routing::{get, post};
 use kernel::AppState;
 
 pub fn routes() -> axum::Router<AppState> {
@@ -16,7 +16,9 @@ pub fn routes() -> axum::Router<AppState> {
         .route("/valuations", post(valuation::create))
         .route(
             "/valuations/{id}",
-            patch(valuation::update).delete(valuation::destroy),
+            get(valuation::show)
+                .patch(valuation::update)
+                .delete(valuation::destroy),
         )
         .route("/transactions", get(index::index).post(form::create))
         .route("/transactions/new", get(form::new))

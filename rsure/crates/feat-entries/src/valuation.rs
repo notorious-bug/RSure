@@ -11,6 +11,7 @@ use chrono::NaiveDate;
 use kernel::AppState;
 use kernel::auth::CurrentUser;
 use kernel::auth::flash::{self, Flash};
+use kernel::money::Money;
 use rust_decimal::Decimal;
 use std::str::FromStr;
 use ui::html::Html;
@@ -162,6 +163,78 @@ pub async fn update(
 
     let jar = flash::set(jar, &Flash::notice(t("valuations.update.entry_updated")));
     Ok((jar, redirect(&format!("/accounts/{account_id}"))).into_response())
+}
+
+/// `GET /valuations/:id`: a balance update's date and amount, with its notes to edit and a delete
+/// button. Changing the date or amount is not here yet. Another family's valuation, or an id that
+/// is not one, is a 404.
+pub async fn show(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> Result<Response, kernel::AppError> {
+    let row: Option<(String, NaiveDate, Decimal, Option<String>, String)> = sqlx::query_as(
+        "SELECT e.name, e.date, e.amount, e.notes, a.currency FROM entries e \
+         JOIN accounts a ON a.id = e.account_id \
+         WHERE e.id = $1 AND a.family_id = $2 AND e.entryable_type = 'Valuation'",
+    )
+    .bind(id)
+    .bind(current.family.id)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some((name, date, amount, notes, currency)) = row else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+
+    let title = name.clone();
+    let view = ShowView {
+        title: title.clone(),
+        id: id.to_string(),
+        csrf_token: ui::context::csrf_token().unwrap_or_default(),
+        name_label: t("valuations.show.name_label"),
+        name,
+        date_label: t("valuations.show.date_label"),
+        date: kernel::i18n::l_date(date, &t("date.formats.long")),
+        amount_label: t("valuations.show.amount_label"),
+        amount: Money::new(amount, &currency).format(),
+        note_label: t("valuations.show.note_label"),
+        note_placeholder: t("valuations.show.note_placeholder"),
+        notes: notes.unwrap_or_default(),
+        save_label: t("transactions.bulk_updates.new.save"),
+        delete_label: t("valuations.show.delete"),
+        delete_subtitle: t("valuations.show.delete_subtitle"),
+    };
+    let body = view.render().unwrap_or_default();
+
+    let layout = Layout::for_request(&state, &current)
+        .await
+        .path("/valuations");
+    let page = Page::new(Html::raw(body))
+        .title(&title)
+        .breadcrumbs(&[("Home", Some("/")), ("Accounts", Some("/accounts"))]);
+    Ok(HtmlResponse(layout.application(&page).0).into_response())
+}
+
+/// The valuation page's fields. The notes form submits `PATCH`, and delete submits `DELETE`
+/// through `_method`, as the transaction form does.
+#[derive(Template)]
+#[template(path = "valuations/show.html")]
+struct ShowView {
+    title: String,
+    id: String,
+    csrf_token: String,
+    name_label: String,
+    name: String,
+    date_label: String,
+    date: String,
+    amount_label: String,
+    amount: String,
+    note_label: String,
+    note_placeholder: String,
+    notes: String,
+    save_label: String,
+    delete_label: String,
+    delete_subtitle: String,
 }
 
 /// `DELETE /valuations/:id`: removes a valuation, then returns to its account. Another family's

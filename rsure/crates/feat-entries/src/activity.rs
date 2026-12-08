@@ -97,7 +97,7 @@ fn day(date: NaiveDate, group: Vec<Entry>) -> Day {
         let (shown, href) = if kind == "Transaction" {
             (-amount, format!("/transactions/{id}"))
         } else {
-            (*amount, String::new())
+            (*amount, format!("/valuations/{id}"))
         };
         rows.push(Row {
             name: name.clone(),
