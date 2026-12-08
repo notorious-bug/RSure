@@ -29,4 +29,13 @@ pub fn register_jobs(registry: &mut kernel::jobs::Registry) {
     syncer::register_jobs(registry);
 }
 
-pub fn register_hooks(_hooks: &mut kernel::hooks::Hooks) {}
+/// A written entry dated in the future is excluded from balances until its date, so a job runs
+/// on that date to sync the account (`Entry#sync_account_later`'s `EntryScheduledSyncJob`).
+pub fn register_hooks(hooks: &mut kernel::hooks::Hooks) {
+    hooks.on_entry_changed(|state, event| async move {
+        if event.change != kernel::hooks::EntryChange::Deleted {
+            scheduled::schedule_for(&state.db, event.entry_id).await?;
+        }
+        Ok(())
+    });
+}

@@ -65,6 +65,8 @@ None besides anything in `syncs_controller` that the sync toast uses.
 - [ ] The parity check `ws12` passes on the copy of your data: after wiping and recomputing, every account's daily `balances` rows (`end_balance`, `end_cash_balance`, `end_non_cash_balance`) and the family net-worth series match Sure within 0.01. Investment accounts are checked once WS-24 lands.
 - [ ] Creating a transaction in the UI updates the account's balances, and the sync toast appears and disappears.
 
+> **Status note (WS-12):** `tools/parity/src/checks/ws12.rs` is written (`checks::ws12::run`) and the same comparison runs in `crates/engine-balances/tests/parity.rs` and the ignored Ruby-oracle tests in `tests/oracle.rs`. Calling `checks::ws12::run` from the `parity` binary belongs to WS-02.
+
 ## Sure source map
 
 <!-- SOURCE-MAP:START -->

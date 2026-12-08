@@ -3,6 +3,7 @@
 
 pub mod cli;
 pub mod server;
+pub mod sync_toast;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -60,6 +61,7 @@ pub fn registries() -> (kernel::jobs::Registry, kernel::hooks::Hooks) {
         };
     }
     for_each_crate!(register);
+    sync_toast::register(&mut hooks);
     (jobs, hooks)
 }
 
