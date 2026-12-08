@@ -1,3 +1,6 @@
+{% if let Some(toggle) = toggle %}
+<p class="text-sm pb-3"><a href="{{ toggle.href }}" class="text-link underline underline-offset-2 hover:no-underline">{{ toggle.label }}</a></p>
+{% endif %}
 {% if days.is_empty() %}
 <div class="bg-container rounded-xl shadow-border-xs p-3">
   <p class="text-sm text-secondary py-8 text-center">{{ empty_label }}</p>
@@ -12,10 +15,18 @@
         <span>&middot;</span>
         <span>{{ day.count }}</span>
       </p>
-      <div class="privacy-sensitive flex gap-2">
-        {% for total in day.totals %}
-        <span>{{ total }}</span>
-        {% endfor %}
+      <div class="flex items-center gap-4">
+        <div class="privacy-sensitive flex gap-2">
+          {% for total in day.totals %}
+          <span>{{ total }}</span>
+          {% endfor %}
+        </div>
+        <div class="flex items-center gap-2">
+          {% if day.projected %}
+          <span class="rounded-full bg-container px-2 py-0.5 text-secondary">{{ projected_label }}</span>
+          {% endif %}
+          <span class="font-medium privacy-sensitive">{{ day.balance }}</span>
+        </div>
       </div>
     </div>
     <div class="bg-container shadow-border-xs rounded-lg">
@@ -33,4 +44,5 @@
   </div>
   {% endfor %}
 </div>
+<div class="pt-4">{{ pagination }}</div>
 {% endif %}

@@ -26,6 +26,7 @@ async fn activity_html(app: &SignedIn, family: uuid::Uuid) -> String {
         AccountContext {
             family_id: family,
             account_id: identify("depository"),
+            query: Vec::new(),
         },
     )
     .await
@@ -76,6 +77,205 @@ async fn the_activity_tab_lists_the_accounts_transactions_and_balance_updates() 
     assert!(html.contains("April 04, 2026"), "{html}");
     assert!(html.contains("March 10, 2026"), "{html}");
     assert!(html.contains("/transactions/"), "{html}");
+}
+
+/// The activity tab rendered with the account page's query pairs.
+async fn activity_with(app: &SignedIn, query: &[(&str, &str)]) -> String {
+    let tabs = app.state.hooks.account_tabs(AccountableType::Depository);
+    let tab = tabs
+        .into_iter()
+        .find(|tab| tab.key == "activity")
+        .expect("the activity tab is registered for depositories");
+    tab.render(
+        app.state.clone(),
+        AccountContext {
+            family_id: family_id(),
+            account_id: identify("depository"),
+            query: query
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect(),
+        },
+    )
+    .await
+    .unwrap()
+}
+
+/// Writes the balance row Balance::Materializer writes for `date`: the day ends at `end`.
+async fn balance_row(app: &SignedIn, date: NaiveDate, end: Decimal) {
+    sqlx::query(
+        "INSERT INTO balances (account_id, date, currency, balance, cash_balance, \
+           start_cash_balance, start_non_cash_balance, cash_inflows, cash_outflows, \
+           non_cash_inflows, non_cash_outflows, cash_adjustments, non_cash_adjustments, \
+           net_market_flows, flows_factor, created_at, updated_at) \
+         VALUES ($1, $2, 'USD', $3, $3, 0, 0, $3, 0, 0, 0, 0, 0, 0, 1, now(), now())",
+    )
+    .bind(identify("depository"))
+    .bind(date)
+    .bind(end)
+    .execute(&*app.db)
+    .await
+    .unwrap();
+}
+
+async fn outflow(app: &SignedIn, name: &str, date: NaiveDate, amount: &str) {
+    create_transaction(
+        &app.state,
+        family_id(),
+        NewTransaction {
+            account_id: identify("depository"),
+            name: name.to_string(),
+            date,
+            amount: Decimal::from_str(amount).unwrap(),
+            nature: Nature::Outflow,
+            currency: "USD".to_string(),
+            kind: TransactionKind::Standard,
+            category_id: None,
+            merchant_id: None,
+            notes: None,
+            excluded: false,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_day_shows_its_end_of_day_balance_from_the_balance_row() {
+    let app = SignedIn::with_hooks(feat_entries::register_hooks).await;
+    let day = NaiveDate::from_ymd_opt(2026, 3, 10).unwrap();
+    balance_row(&app, day, Decimal::from_str("1100").unwrap()).await;
+    outflow(&app, "Coffee shop", day, "4.50").await;
+
+    let html = activity_with(&app, &[]).await;
+
+    assert!(html.contains("$1,100.00"), "{html}");
+}
+
+#[tokio::test]
+async fn a_day_with_no_balance_row_falls_back_to_zero() {
+    let app = SignedIn::with_hooks(feat_entries::register_hooks).await;
+    outflow(
+        &app,
+        "Coffee shop",
+        NaiveDate::from_ymd_opt(2026, 3, 10).unwrap(),
+        "4.50",
+    )
+    .await;
+
+    let html = activity_with(&app, &[]).await;
+
+    assert!(html.contains("$0.00"), "{html}");
+    assert!(!html.contains("Projected"), "{html}");
+}
+
+#[tokio::test]
+async fn a_scheduled_day_is_projected_from_the_current_balance() {
+    let app = SignedIn::with_hooks(feat_entries::register_hooks).await;
+    sqlx::query("UPDATE accounts SET balance = 1000 WHERE id = $1")
+        .bind(identify("depository"))
+        .execute(&*app.db)
+        .await
+        .unwrap();
+    let scheduled = kernel::period::today_in("") + chrono::Duration::days(5);
+    outflow(&app, "Scheduled bill", scheduled, "150").await;
+
+    let html = activity_with(&app, &[]).await;
+
+    assert!(html.contains("$850.00"), "{html}");
+    assert!(html.contains("Projected"), "{html}");
+}
+
+#[tokio::test]
+async fn a_scheduled_day_with_its_own_balance_row_shows_that_row() {
+    let app = SignedIn::with_hooks(feat_entries::register_hooks).await;
+    sqlx::query("UPDATE accounts SET balance = 1000 WHERE id = $1")
+        .bind(identify("depository"))
+        .execute(&*app.db)
+        .await
+        .unwrap();
+    let scheduled = kernel::period::today_in("") + chrono::Duration::days(5);
+    outflow(&app, "Scheduled bill", scheduled, "150").await;
+    balance_row(&app, scheduled, Decimal::from_str("700").unwrap()).await;
+
+    let html = activity_with(&app, &[]).await;
+
+    assert!(html.contains("$700.00"), "{html}");
+    assert!(!html.contains("Projected"), "{html}");
+}
+
+#[tokio::test]
+async fn the_feed_pages_ten_entries_by_default() {
+    let app = SignedIn::with_hooks(feat_entries::register_hooks).await;
+    for day in 1..=12 {
+        outflow(
+            &app,
+            &format!("Day {day:02}"),
+            NaiveDate::from_ymd_opt(2026, 3, day).unwrap(),
+            "1",
+        )
+        .await;
+    }
+
+    let first = activity_with(&app, &[]).await;
+    let second = activity_with(&app, &[("page", "2")]).await;
+
+    assert!(first.contains("Day 12"), "{first}");
+    assert!(!first.contains("Day 02"), "{first}");
+    assert!(first.contains("page=2"), "{first}");
+    assert!(second.contains("Day 02"), "{second}");
+    assert!(!second.contains("Day 12"), "{second}");
+}
+
+#[tokio::test]
+async fn a_per_page_choice_changes_the_page_size() {
+    let app = SignedIn::with_hooks(feat_entries::register_hooks).await;
+    for day in 1..=12 {
+        outflow(
+            &app,
+            &format!("Day {day:02}"),
+            NaiveDate::from_ymd_opt(2026, 3, day).unwrap(),
+            "1",
+        )
+        .await;
+    }
+
+    let html = activity_with(&app, &[("per_page", "20")]).await;
+
+    assert!(html.contains("Day 02"), "{html}");
+}
+
+#[tokio::test]
+async fn a_linked_accounts_balance_updates_are_hidden_unless_asked_for() {
+    let app = SignedIn::with_hooks(feat_entries::register_hooks).await;
+    create_valuation(
+        &app.state,
+        family_id(),
+        NewValuation {
+            account_id: identify("depository"),
+            date: NaiveDate::from_ymd_opt(2026, 3, 20).unwrap(),
+            amount: Decimal::from_str("880").unwrap(),
+            currency: "USD".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO account_providers (id, account_id, created_at, provider_id, provider_type, updated_at) \
+         VALUES ($1, $2, now(), $3, 'SimplefinAccount', now())",
+    )
+    .bind(uuid::Uuid::new_v4())
+    .bind(identify("depository"))
+    .bind(uuid::Uuid::new_v4())
+    .execute(&*app.db)
+    .await
+    .unwrap();
+
+    let hidden = activity_with(&app, &[]).await;
+    let shown = activity_with(&app, &[("q[balance_updates]", "show")]).await;
+
+    assert!(!hidden.contains("/valuations/"), "{hidden}");
+    assert!(shown.contains("/valuations/"), "{shown}");
 }
 
 #[tokio::test]

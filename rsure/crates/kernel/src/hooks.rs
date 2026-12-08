@@ -56,6 +56,9 @@ pub struct FamilySynced {
 pub struct AccountContext {
     pub family_id: Uuid,
     pub account_id: Uuid,
+    /// The account page's query pairs, such as `page`, `per_page` and `q[...]` filters. Empty when
+    /// the tab is rendered without a request.
+    pub query: Vec<(String, String)>,
 }
 
 /// What a broadcast after a sync is rendered for: no user, as the stream reaches every member.

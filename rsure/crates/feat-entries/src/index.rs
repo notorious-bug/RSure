@@ -211,7 +211,7 @@ fn parse_date(value: &str) -> Option<NaiveDate> {
 
 /// The `page` and `per_page` parameters. `per_page` follows Sure's `safe_per_page`: zero or
 /// garbage gives the default, anything else snaps to the nearest allowed size.
-fn paging(pairs: &[(String, String)]) -> (u32, u32) {
+pub(crate) fn paging(pairs: &[(String, String)]) -> (u32, u32) {
     let find = |key: &str| {
         pairs
             .iter()
