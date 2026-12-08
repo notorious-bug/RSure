@@ -3,8 +3,10 @@
 
 mod account_order;
 mod accounts;
+mod address;
 mod balances;
 mod bulk_reconcile;
+pub mod credit_card_cycle;
 mod decimal_input;
 mod forms;
 mod handlers;
@@ -24,6 +26,7 @@ use kernel::AppState;
 
 /// The persisted name of an account type's opening anchor (Sure's `Valuation`). WS-11 writes
 /// anchors with the same names.
+pub use address::{AddressParts, format_address};
 pub use service::opening_anchor_name;
 
 /// The sidebar account list as it reads at a given instant (the layout's hook renders it at the
