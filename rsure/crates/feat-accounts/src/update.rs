@@ -1,0 +1,128 @@
+//! Edits to an existing account: its own fields, and a changed balance written as a current-balance
+//! anchor, as Sure's `update` and `Account::CurrentBalanceManager` do. Both happen in one
+//! transaction, and the account is queued for a sync.
+
+use chrono::{NaiveDate, Utc};
+use kernel::models::AccountableType;
+use rust_decimal::Decimal;
+use sqlx::AssertSqlSafe;
+use uuid::Uuid;
+
+/// The values an edit form submits. `balance` is `None` when the form leaves it out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AccountEdit {
+    pub name: String,
+    pub balance: Option<Decimal>,
+    pub subtype: Option<String>,
+    pub notes: Option<String>,
+    pub institution_name: Option<String>,
+    pub institution_domain: Option<String>,
+    pub exclude_from_reports: bool,
+}
+
+/// Sure's `Valuation.build_current_anchor_name`.
+pub const CURRENT_ANCHOR_NAME: &str = "Current balance";
+
+/// Applies `edit` to the account `account_id` of `family_id`. `today` is the family's local date,
+/// the day a changed balance is written on. Returns `false` when the family has no such account.
+pub async fn update_account(
+    db: &kernel::db::Db,
+    family_id: Uuid,
+    account_id: Uuid,
+    kind: AccountableType,
+    today: NaiveDate,
+    edit: AccountEdit,
+) -> anyhow::Result<bool> {
+    let now = Utc::now().naive_utc();
+    let mut tx = db.begin().await?;
+
+    let row: Option<(Uuid, String, Decimal)> = sqlx::query_as(
+        "SELECT accountable_id, COALESCE(currency, ''), COALESCE(balance, 0) \
+           FROM accounts WHERE family_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(family_id)
+    .bind(account_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((accountable_id, currency, balance)) = row else {
+        return Ok(false);
+    };
+
+    sqlx::query(
+        "UPDATE accounts \
+            SET name = $3, notes = $4, institution_name = $5, institution_domain = $6, \
+                exclude_from_reports = $7, updated_at = $8 \
+          WHERE family_id = $1 AND id = $2",
+    )
+    .bind(family_id)
+    .bind(account_id)
+    .bind(&edit.name)
+    .bind(edit.notes.as_deref())
+    .bind(edit.institution_name.as_deref())
+    .bind(edit.institution_domain.as_deref())
+    .bind(edit.exclude_from_reports)
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(AssertSqlSafe(format!(
+        "UPDATE {} SET subtype = $2, updated_at = $3 WHERE id = $1",
+        kind.table()
+    )))
+    .bind(accountable_id)
+    .bind(edit.subtype.as_deref())
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+
+    if let Some(new_balance) = edit.balance.filter(|new| *new != balance) {
+        write_current_anchor(&mut tx, account_id, &currency, new_balance, today, now).await?;
+        sqlx::query(
+            "UPDATE accounts SET balance = $2, cash_balance = $2, updated_at = $3 WHERE id = $1",
+        )
+        .bind(account_id)
+        .bind(new_balance)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    kernel::sync::request_in(&mut tx, account_id, None, now).await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+async fn write_current_anchor(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    account_id: Uuid,
+    currency: &str,
+    balance: Decimal,
+    date: NaiveDate,
+    now: chrono::NaiveDateTime,
+) -> anyhow::Result<()> {
+    let valuation_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO valuations (id, kind, created_at, updated_at) \
+         VALUES ($1, 'current_anchor', $2, $2)",
+    )
+    .bind(valuation_id)
+    .bind(now)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO entries (id, account_id, amount, currency, date, name, entryable_type, \
+             entryable_id, created_at, updated_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, 'Valuation', $7, $8, $8)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(account_id)
+    .bind(balance)
+    .bind(currency)
+    .bind(date)
+    .bind(CURRENT_ANCHOR_NAME)
+    .bind(valuation_id)
+    .bind(now)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}

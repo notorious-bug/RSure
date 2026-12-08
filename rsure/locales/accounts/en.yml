@@ -88,6 +88,21 @@ en:
       opening_balance_date_label: Opening balance date
       name_label: Account name
       name_placeholder: Example account name
+      submit_create: Create account
+      submit_update: Update account
+      new_title: "New %{type}"
+      edit_title: "Edit %{type}"
+      subtype_label: Subtype
+      subtypes:
+        cash: Cash
+        checking: Checking
+        savings: Savings
+        hsa: HSA
+        cd: CD
+        money_market: Money market
+      errors:
+        name_blank: Enter an account name.
+        balance_missing: Enter a balance.
       additional_details: Additional details
       institution_name_label: Institution name
       institution_name_placeholder: e.g., Chase Bank

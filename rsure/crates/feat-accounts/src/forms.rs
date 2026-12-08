@@ -1,0 +1,181 @@
+//! The account form (Sure's `accounts/_form`): one body shared by the simple types' new and edit
+//! pages. A type adds its own fields here; only the depository's subtype is so far.
+
+use kernel::AppState;
+use kernel::auth::CurrentUser;
+use kernel::models::AccountableType;
+use ui::ds::alert::Alert;
+use ui::forms::{Field, FormBuilder};
+use ui::html::{Attrs, Html};
+use ui::i18n::{t, t_with};
+use ui::layouts::{Layout, Page};
+
+use crate::sidebar::snake_case;
+
+/// What the form shows: the submitted values, or a stored account's.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FormValues {
+    pub name: String,
+    pub balance: String,
+    pub opening_balance_date: String,
+    pub subtype: String,
+    pub institution_name: String,
+    pub institution_domain: String,
+    pub notes: String,
+    pub exclude_from_reports: bool,
+}
+
+/// Sure's `Depository::SUBTYPES`, in its order.
+pub const DEPOSITORY_SUBTYPES: &[&str] =
+    &["cash", "checking", "savings", "hsa", "cd", "money_market"];
+
+/// The account type's name, as a flash and a page title show it.
+pub fn type_label(kind: AccountableType) -> String {
+    t(&format!("accounts.types.{}", snake_case(kind.as_str())))
+}
+
+/// A message with the account type's name in it, such as "Cash account created".
+pub fn type_message(key: &str, kind: AccountableType) -> String {
+    let label = type_label(kind);
+    let arg: &dyn std::fmt::Display = &label;
+    t_with(key, &[("type", arg)])
+}
+
+/// The form for a simple type. `creating` adds the opening-balance date and the create button.
+/// `error` is the message shown above the fields when a submit was refused.
+pub fn account_form(
+    kind: AccountableType,
+    action: &str,
+    method: &str,
+    values: &FormValues,
+    error: Option<&str>,
+    creating: bool,
+) -> Html {
+    let fields = FormBuilder::new("account");
+    let subtype_field = FormBuilder::new("account[accountable_attributes]");
+    let attrs = Attrs::new().set("class", "flex flex-col gap-4 grow text-primary");
+    fields.form_with(action, method, &attrs, |f| {
+        let mut body = String::new();
+        if let Some(message) = error {
+            body.push_str(&Alert::new().variant("error").message(message).render().0);
+        }
+        body.push_str(
+            &f.text_field(
+                "name",
+                &Field::new()
+                    .label(&t("accounts.form.name_label"))
+                    .placeholder(&t("accounts.form.name_placeholder"))
+                    .required()
+                    .value(&values.name),
+            )
+            .0,
+        );
+        body.push_str(
+            &f.text_field(
+                "balance",
+                &Field::new()
+                    .label(&t("accounts.form.balance"))
+                    .required()
+                    .value(&values.balance),
+            )
+            .0,
+        );
+        if creating {
+            body.push_str(
+                &f.date_field(
+                    "opening_balance_date",
+                    &Field::new()
+                        .label(&t("accounts.form.opening_balance_date_label"))
+                        .required()
+                        .value(&values.opening_balance_date),
+                )
+                .0,
+            );
+        }
+        if kind == AccountableType::Depository {
+            let labels: Vec<String> = DEPOSITORY_SUBTYPES
+                .iter()
+                .map(|key| t(&format!("accounts.form.subtypes.{key}")))
+                .collect();
+            let choices: Vec<(&str, &str)> = labels
+                .iter()
+                .map(String::as_str)
+                .zip(DEPOSITORY_SUBTYPES.iter().copied())
+                .collect();
+            body.push_str(
+                &subtype_field
+                    .select(
+                        "subtype",
+                        &choices,
+                        &Field::new()
+                            .label(&t("accounts.form.subtype_label"))
+                            .selected(&values.subtype),
+                    )
+                    .0,
+            );
+        }
+        body.push_str(
+            &f.text_field(
+                "institution_name",
+                &Field::new()
+                    .label(&t("accounts.form.institution_name_label"))
+                    .placeholder(&t("accounts.form.institution_name_placeholder"))
+                    .value(&values.institution_name),
+            )
+            .0,
+        );
+        body.push_str(
+            &f.text_field(
+                "institution_domain",
+                &Field::new()
+                    .label(&t("accounts.form.institution_domain_label"))
+                    .placeholder(&t("accounts.form.institution_domain_placeholder"))
+                    .value(&values.institution_domain),
+            )
+            .0,
+        );
+        body.push_str(
+            &f.textarea(
+                "notes",
+                &Field::new()
+                    .label(&t("accounts.form.notes_label"))
+                    .placeholder(&t("accounts.form.notes_placeholder"))
+                    .value(&values.notes),
+            )
+            .0,
+        );
+        body.push_str(&format!(
+            "<div class=\"flex items-center justify-between gap-2\"><span class=\"text-sm\">{}</span>{}</div>",
+            t("accounts.form.exclude_from_reports"),
+            f.toggle("exclude_from_reports", values.exclude_from_reports)
+                .render()
+                .0
+        ));
+        let submit = if creating {
+            t("accounts.form.submit_create")
+        } else {
+            t("accounts.form.submit_update")
+        };
+        body.push_str(&f.submit(&submit).0);
+        Html::raw(body)
+    })
+}
+
+/// The page around a form: the application layout, titled with the type's name.
+pub async fn form_page(
+    state: &AppState,
+    current: &CurrentUser,
+    kind: AccountableType,
+    title_key: &str,
+    path: &str,
+    body: Html,
+) -> Html {
+    let title = type_message(title_key, kind);
+    let layout = Layout::for_request(state, current).await.path(path);
+    let page = Page::new(body).title(&title).breadcrumbs(&[
+        ("Home", Some("/")),
+        ("Accounts", Some("/accounts")),
+        (title.as_str(), None),
+    ]);
+    layout.application(&page)
+}
