@@ -668,7 +668,7 @@ pub async fn sync(
 }
 
 /// Redirects to `to`, carrying `flash` to the page it lands on when there is one.
-fn redirect_with_flash(
+pub(crate) fn redirect_with_flash(
     state: &AppState,
     headers: &HeaderMap,
     flash: Option<Flash>,

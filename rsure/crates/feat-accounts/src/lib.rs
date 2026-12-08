@@ -4,6 +4,7 @@
 mod account_order;
 mod accounts;
 mod balances;
+mod bulk_reconcile;
 mod forms;
 mod handlers;
 mod health;
@@ -45,6 +46,7 @@ pub fn routes() -> Router<AppState> {
         .route("/accounts/{id}/sync", post(handlers::sync))
         .route("/accounts/sync_all", post(handlers::sync_all))
         .route("/accounts/reorder", patch(handlers::reorder))
+        .route("/accounts/{id}/reconcile_all", patch(bulk_reconcile::reconcile_all))
         .route("/accounts/{id}/set_default", patch(handlers::set_default))
         .route(
             "/accounts/{id}/remove_default",
