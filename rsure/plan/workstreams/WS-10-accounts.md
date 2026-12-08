@@ -235,8 +235,11 @@ Pending, WS-10 scope, not yet ported (manual-account behaviour whose routes or v
 - Set default and remove default, reorder and the sidebar drag handles (lines 2339–2366, 2537–2561).
 - Ported, sparkline freshness (`crates/feat-accounts/tests/sparkline_freshness.rs`): "sparkline is re-rendered when the account's balances change" (ported as the account's own record changing, which the version digests), "an outdated version must be revalidated" (`must-revalidate`).
 - Pending, sparkline controller: "sparkline stays fresh when another account syncs", "re-rendered after the account's own sync", "re-rendered when the provider link changes", "investment sparkline is re-rendered after any family sync", "sidebar sparkline URL changes the next day" (needs a clock seam), and the sidebar version cases (lines 1943–2073).
-- Sidebar fragment and the setup-CTA visibility tests (lines 2426–2448, 2630–2670): sidebar workstream, pending.
-- Account sync and should-get tests (lines 639, 1933): pending, the sync route exists.
+- Sidebar fragment tests (lines 2426–2448): sidebar workstream, pending.
+- Deferred, SimpleFIN setup CTA and relink modal (lines 2630–2670: "when unlinked SFAs exist and manuals exist, shows setup button only", "when SFAs exist and none unlinked and manuals exist, no relink modal is shown (unified flow)", "when no SFAs exist, shows neither CTA"): SimpleFIN provider workstream.
+- Ported, default and reorder (`crates/feat-accounts/tests/default_and_reorder.rs`, with the existing `account_actions.rs` cases): "set_default sets user default account", "remove_default clears user default account", "reorder saves the manual order of one account group", "reorder rejects an unknown group", "reorder drops accounts from another family". "set_default rejects ineligible account type" is covered by the property refusal case, since the fixture set has no investment account.
+- Ported, sync (`crates/feat-accounts/tests/sync_account.rs`): "should sync account". "syncing unlinked account calls account sync_later" is covered by the same pending-sync row check.
+- Deferred, sync of a linked account (lines 2129–2145) and Plaid sync-all (1250–1263): provider workstream.
 
 ## Sure source map
 
