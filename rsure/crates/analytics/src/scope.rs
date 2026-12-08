@@ -145,6 +145,12 @@ impl TransactionScope {
         self
     }
 
+    /// A raw condition over the `transactions`, `entries` and `accounts` aliases, for a predicate
+    /// no named scope covers (the bill payments of `bill_expense_totals`).
+    pub fn and_sql(self, condition: String) -> Self {
+        self.and(condition)
+    }
+
     /// `Transaction.visible`: the account is a draft or active one.
     pub fn visible(self) -> Self {
         self.and("accounts.status IN ('draft', 'active')".to_string())
