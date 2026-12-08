@@ -136,5 +136,29 @@ async fn an_empty_group_renders_an_empty_frame_without_a_trend() {
         html.contains(r#"turbo-frame id="depository_sparkline""#),
         "{html}"
     );
-    assert!(!html.contains("<p "), "no trend text for an empty group: {html}");
+    assert!(
+        !html.contains("<p "),
+        "no trend text for an empty group: {html}"
+    );
+}
+
+#[tokio::test]
+async fn sparkline_does_not_trigger_auto_sync() {
+    let app = SignedIn::new().await;
+    let id = identify("depository");
+    let syncs = || async {
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM syncs")
+            .fetch_one(&*app.db)
+            .await
+            .unwrap()
+    };
+    sqlx::query("DELETE FROM syncs")
+        .execute(&*app.db)
+        .await
+        .unwrap();
+
+    let response = app.get(&format!("/accounts/{id}/sparkline")).await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(syncs().await, 0);
 }

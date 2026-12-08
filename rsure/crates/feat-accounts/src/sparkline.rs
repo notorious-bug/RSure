@@ -83,15 +83,7 @@ pub async fn accountable(
 
     let today = current.family.local_date(Utc::now());
     let locale = current_locale();
-    // The accounts the sidebar total sums: visible and included in reports.
-    let ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM accounts WHERE family_id = $1 AND accountable_type = $2 \
-           AND status IN ('draft', 'active') AND NOT exclude_from_reports ORDER BY id",
-    )
-    .bind(current.family.id)
-    .bind(kind.as_str())
-    .fetch_all(&state.db)
-    .await?;
+    let ids = group_account_ids(&state.db, current.family.id, kind).await?;
 
     let version = group_version(&state.db, kind, &ids, today, &locale).await?;
     let url_is_current = params.get("v") == Some(&version);
@@ -140,9 +132,26 @@ fn classification(kind: AccountableType) -> &'static str {
     }
 }
 
+/// The accounts a group's sparkline sums: the family's visible accounts of one type that are
+/// included in reports. The sidebar's version for the group reads the same set.
+pub(crate) async fn group_account_ids(
+    db: &Db,
+    family_id: Uuid,
+    kind: AccountableType,
+) -> sqlx::Result<Vec<Uuid>> {
+    sqlx::query_scalar(
+        "SELECT id FROM accounts WHERE family_id = $1 AND accountable_type = $2 \
+           AND status IN ('draft', 'active') AND NOT exclude_from_reports ORDER BY id",
+    )
+    .bind(family_id)
+    .bind(kind.as_str())
+    .fetch_all(db)
+    .await
+}
+
 /// Changes whenever the group's sparkline does: the versions of its accounts, the day and the
 /// locale. Sure's `AccountableSparkline#cache_key` digests the same rows.
-async fn group_version(
+pub(crate) async fn group_version(
     db: &Db,
     kind: AccountableType,
     ids: &[Uuid],
