@@ -47,21 +47,41 @@ impl SignedIn {
     pub async fn with_hooks(register: impl FnOnce(&mut Hooks)) -> Self {
         let db = test_support::test_db().await;
         test_support::fixtures(&db).await.unwrap();
+        Self::for_user(db, identify("family_admin"), register).await
+    }
+
+    /// A signed-in app for a family with no accounts: a new family whose only member is signed in.
+    pub async fn with_empty_family() -> Self {
+        let db = test_support::test_db().await;
+        test_support::fixtures(&db).await.unwrap();
+        let (family, user) = (Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query("INSERT INTO families (id, created_at, updated_at) VALUES ($1, now(), now())")
+            .bind(family)
+            .execute(&*db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO users (id, family_id, created_at, updated_at) VALUES ($1, $2, now(), now())",
+        )
+        .bind(user)
+        .bind(family)
+        .execute(&*db)
+        .await
+        .unwrap();
+        Self::for_user(db, user, |_| {}).await
+    }
+
+    /// The app with `user` signed in, its hooks filled by `register`.
+    async fn for_user(db: TestDb, user: Uuid, register: impl FnOnce(&mut Hooks)) -> Self {
         let mut hooks = Hooks::default();
         register(&mut hooks);
         let state = AppState {
             hooks: Arc::new(hooks),
             ..test_support::app_state(&db)
         };
-        let session = Session::create(
-            &db,
-            identify("family_admin"),
-            None,
-            None,
-            Utc::now().naive_utc(),
-        )
-        .await
-        .unwrap();
+        let session = Session::create(&db, user, None, None, Utc::now().naive_utc())
+            .await
+            .unwrap();
         let jar = SignedCookieJar::new(cookie_key(&state.config.secret_key_base))
             .add(session_cookie(session.id));
         let set_cookie = jar.into_response();
