@@ -37,16 +37,6 @@ async fn reachable(state: &AppState, current: &CurrentUser, id: Uuid) -> sqlx::R
     .await
 }
 
-/// The text of a translation, or `fallback` while the locale files don't carry the key yet.
-fn translated(key: &str, fallback: &str) -> String {
-    let text = kernel::i18n::t(key);
-    if text.is_empty() || text.contains(key) {
-        fallback.to_string()
-    } else {
-        text
-    }
-}
-
 /// `redirect_back_or_to accounts_path`: back to the page on this host that sent the request.
 fn back_or_accounts(headers: &HeaderMap) -> String {
     let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
@@ -76,14 +66,8 @@ async fn cancel(
         Err(error) => return kernel::error::AppError(error.into()).into_response(),
     }
     let flash = match syncer::request_cancel(&state, id).await {
-        Ok(true) => Flash::notice(translated(
-            "syncs.cancel.cancelled",
-            "Sync cancelled. Anything already synced is kept; queued work was stopped.",
-        )),
-        Ok(false) => Flash::alert(translated(
-            "syncs.cancel.not_cancellable",
-            "This sync has already finished.",
-        )),
+        Ok(true) => Flash::notice(kernel::i18n::t("syncs.cancel.cancelled")),
+        Ok(false) => Flash::alert(kernel::i18n::t("syncs.cancel.not_cancellable")),
         Err(error) => return kernel::error::AppError(error).into_response(),
     };
     let jar = flash::set(jar, &flash);

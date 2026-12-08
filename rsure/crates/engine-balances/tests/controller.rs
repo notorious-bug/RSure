@@ -184,3 +184,17 @@ async fn cancelling_requires_a_signed_in_user() {
     assert_eq!(response.status(), StatusCode::FOUND);
     assert_ne!(location(&response), "/accounts");
 }
+
+#[test]
+fn the_cancel_messages_come_from_the_copied_sure_locale_files() {
+    kernel::i18n::ensure_loaded();
+    for locale in ["en", "de", "fr", "pt-BR", "zh-CN"] {
+        for key in ["syncs.cancel.cancelled", "syncs.cancel.not_cancellable"] {
+            assert!(kernel::i18n::has_key(locale, key), "{locale} lacks {key}");
+        }
+    }
+    assert_eq!(
+        kernel::i18n::t_in("en", "syncs.cancel.not_cancellable"),
+        "This sync has already finished."
+    );
+}
