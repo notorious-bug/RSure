@@ -13,6 +13,7 @@ use kernel::money::Money;
 use ui::html::{Html, escape};
 use ui::i18n::t;
 use ui::layouts::{Layout, Page};
+use ui::partials::color_avatar;
 
 use crate::account_order::{self, AccountOrder};
 use crate::accounts::{self, AccountSummary};
@@ -105,9 +106,12 @@ fn index_body(rows: &[AccountSummary], order: AccountOrder) -> Html {
             let balance = Money::try_new(account.balance, &account.currency)
                 .map(|money| money.format())
                 .unwrap_or_default();
+            let color = AccountableType::parse(&account.accountable_type)
+                .map_or("#737373", accounts::color_of);
+            let avatar = color_avatar(Some(&account.name), color).0;
             html.push_str(&format!(
                 "<li><a class=\"flex justify-between p-3 text-primary\" href=\"/accounts/{}\">\
-                 <span>{}</span><span>{}</span></a></li>",
+                 <span class=\"flex items-center gap-3\">{avatar}<span>{}</span></span><span>{}</span></a></li>",
                 account.id,
                 escape(&account.name),
                 escape(&balance)

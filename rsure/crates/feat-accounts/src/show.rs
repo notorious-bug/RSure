@@ -6,6 +6,7 @@ use askama::Template;
 use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html as HtmlResponse, IntoResponse, Response};
+use chrono::Utc;
 use kernel::AppState;
 use kernel::auth::CurrentUser;
 use kernel::auth::flash;
@@ -13,14 +14,16 @@ use kernel::hooks::{AccountContext, AccountTab};
 use kernel::models::AccountableType;
 use kernel::money::Money;
 use ui::ds::overlays::{Menu, MenuItem, Trigger};
-use ui::html::{Attrs, Html};
+use ui::html::{Attrs, Html, escape};
 use ui::i18n::t;
 use ui::icons::icon;
 use ui::layouts::{Layout, Page};
+use ui::partials::color_avatar;
 use uuid::Uuid;
 
 use crate::accounts::{self, AccountDetail};
 use crate::handlers::cookies;
+use crate::health::{self, Issue, Severity};
 use crate::sidebar::snake_case;
 
 pub async fn show(
@@ -75,6 +78,10 @@ pub async fn show(
         })
         .collect();
 
+    let issues = health::issues(&state.db, id, Utc::now().naive_utc()).await?;
+    let color =
+        AccountableType::parse(&account.accountable_type).map_or("#737373", accounts::color_of);
+
     let view = ShowView {
         title: account.name.clone(),
         type_label: t(&format!(
@@ -82,6 +89,8 @@ pub async fn show(
             snake_case(&account.accountable_type)
         )),
         balance: balance_text(&account),
+        avatar: color_avatar(Some(&account.name), color).0,
+        health: health_html(&issues),
         menu: menu_html(&account),
         tabs: tab_links,
         content,
@@ -119,9 +128,29 @@ struct ShowView {
     title: String,
     type_label: String,
     balance: String,
+    avatar: String,
+    health: String,
     menu: String,
     tabs: Vec<TabLink>,
     content: String,
+}
+
+/// Sure's `UI::Account::HealthStatus`: each issue with its hint, in the colour of its severity.
+fn health_html(issues: &[Issue]) -> String {
+    issues
+        .iter()
+        .map(|issue| {
+            let tone = match issue.severity {
+                Severity::Error => "bg-destructive/10 text-destructive",
+                Severity::Warning => "bg-warning/10 text-primary",
+            };
+            format!(
+                "<div role=\"status\" class=\"rounded-lg p-3 {tone}\"><p class=\"text-sm font-medium\">{}</p><p class=\"text-sm text-secondary\">{}</p></div>",
+                escape(&issue.message),
+                escape(&issue.hint),
+            )
+        })
+        .collect()
 }
 
 fn balance_text(account: &AccountDetail) -> String {

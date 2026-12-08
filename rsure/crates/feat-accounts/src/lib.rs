@@ -6,6 +6,7 @@ mod accounts;
 mod balances;
 mod forms;
 mod handlers;
+mod health;
 mod index;
 mod properties;
 mod service;
