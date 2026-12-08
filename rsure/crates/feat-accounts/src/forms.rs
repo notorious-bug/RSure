@@ -23,6 +23,22 @@ pub struct FormValues {
     pub institution_domain: String,
     pub notes: String,
     pub exclude_from_reports: bool,
+    /// A property's own fields; empty for the other types.
+    pub year_built: String,
+    pub area_value: String,
+    pub area_unit: String,
+}
+
+/// A property's address, as Sure's `address` form shows it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AddressValues {
+    pub line1: String,
+    pub line2: String,
+    pub locality: String,
+    pub region: String,
+    pub country: String,
+    pub postal_code: String,
+    pub county: String,
 }
 
 /// Sure's `Depository::SUBTYPES`, in its order.
@@ -114,6 +130,19 @@ pub fn account_form(
                     .0,
             );
         }
+        if kind == AccountableType::Property {
+            for (name, label, value) in [
+                ("year_built", "accounts.form.year_built_label", &values.year_built),
+                ("area_value", "accounts.form.area_value_label", &values.area_value),
+                ("area_unit", "accounts.form.area_unit_label", &values.area_unit),
+            ] {
+                body.push_str(
+                    &subtype_field
+                        .text_field(name, &Field::new().label(&t(label)).value(value))
+                        .0,
+                );
+            }
+        }
         body.push_str(
             &f.text_field(
                 "institution_name",
@@ -178,4 +207,74 @@ pub async fn form_page(
         (title.as_str(), None),
     ]);
     layout.application(&page)
+}
+
+/// The balances screen (Sure's `properties/balances`): the balance, with the submit that writes it.
+pub fn balances_form(action: &str, balance: &str, error: Option<&str>) -> Html {
+    let fields = FormBuilder::new("account");
+    let attrs = Attrs::new().set("class", "flex flex-col gap-4 grow text-primary");
+    fields.form_with(action, "patch", &attrs, |f| {
+        let mut body = String::new();
+        if let Some(message) = error {
+            body.push_str(&Alert::new().variant("error").message(message).render().0);
+        }
+        body.push_str(
+            &f.text_field(
+                "balance",
+                &Field::new()
+                    .label(&t("accounts.form.balance"))
+                    .required()
+                    .value(balance),
+            )
+            .0,
+        );
+        body.push_str(&f.submit(&t("accounts.form.submit_update")).0);
+        Html::raw(body)
+    })
+}
+
+/// The address screen (Sure's `properties/address`): the address fields, under `address[...]`.
+pub fn address_form(action: &str, values: &AddressValues) -> Html {
+    let fields = FormBuilder::new("address");
+    let attrs = Attrs::new().set("class", "flex flex-col gap-4 grow text-primary");
+    fields.form_with(action, "patch", &attrs, |f| {
+        let rows = [
+            ("line1", "accounts.form.address.line1_label", &values.line1),
+            ("line2", "accounts.form.address.line2_label", &values.line2),
+            (
+                "locality",
+                "accounts.form.address.locality_label",
+                &values.locality,
+            ),
+            (
+                "region",
+                "accounts.form.address.region_label",
+                &values.region,
+            ),
+            (
+                "country",
+                "accounts.form.address.country_label",
+                &values.country,
+            ),
+            (
+                "postal_code",
+                "accounts.form.address.postal_code_label",
+                &values.postal_code,
+            ),
+            (
+                "county",
+                "accounts.form.address.county_label",
+                &values.county,
+            ),
+        ];
+        let mut body = String::new();
+        for (name, label, value) in rows {
+            body.push_str(
+                &f.text_field(name, &Field::new().label(&t(label)).value(value))
+                    .0,
+            );
+        }
+        body.push_str(&f.submit(&t("accounts.form.submit_update")).0);
+        Html::raw(body)
+    })
 }

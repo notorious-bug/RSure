@@ -18,6 +18,37 @@ pub struct AccountEdit {
     pub institution_name: Option<String>,
     pub institution_domain: Option<String>,
     pub exclude_from_reports: bool,
+    /// A property's own columns, written when set. Only properties set it.
+    pub property: Option<PropertyColumns>,
+}
+
+/// The columns of a property's own row (Sure's `properties` table).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PropertyColumns {
+    pub year_built: Option<i32>,
+    pub area_value: Option<i32>,
+    pub area_unit: Option<String>,
+}
+
+/// Writes a property's own columns to the `properties` row `accountable_id`.
+pub(crate) async fn write_property_columns(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    accountable_id: Uuid,
+    columns: &PropertyColumns,
+    now: chrono::NaiveDateTime,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE properties SET year_built = $2, area_value = $3, area_unit = $4, updated_at = $5 \
+          WHERE id = $1",
+    )
+    .bind(accountable_id)
+    .bind(columns.year_built)
+    .bind(columns.area_value)
+    .bind(columns.area_unit.as_deref())
+    .bind(now)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 /// Sure's `Valuation.build_current_anchor_name`.
@@ -74,6 +105,10 @@ pub async fn update_account(
     .bind(now)
     .execute(&mut *tx)
     .await?;
+
+    if let Some(columns) = &edit.property {
+        write_property_columns(&mut tx, accountable_id, columns, now).await?;
+    }
 
     if let Some(new_balance) = edit.balance.filter(|new| *new != balance) {
         write_current_anchor(&mut tx, account_id, &currency, new_balance, today, now).await?;

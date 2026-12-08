@@ -5,6 +5,7 @@ mod accounts;
 mod forms;
 mod handlers;
 mod index;
+mod properties;
 mod service;
 mod show;
 mod sidebar;
@@ -57,6 +58,18 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/other_liabilities/{id}",
             patch(handlers::update_other_liability),
+        )
+        .route("/properties/new", get(properties::new_property))
+        .route("/properties", post(properties::create_property))
+        .route("/properties/{id}/edit", get(properties::edit_property))
+        .route("/properties/{id}", patch(properties::update_property))
+        .route(
+            "/properties/{id}/balances",
+            get(properties::balances).patch(properties::update_balances),
+        )
+        .route(
+            "/properties/{id}/address",
+            get(properties::address).patch(properties::update_address),
         )
 }
 

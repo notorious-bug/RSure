@@ -69,6 +69,10 @@ pub struct EditFields {
     pub institution_name: Option<String>,
     pub institution_domain: Option<String>,
     pub exclude_from_reports: bool,
+    /// A property's own columns; `None` for the other types.
+    pub year_built: Option<i32>,
+    pub area_value: Option<i32>,
+    pub area_unit: Option<String>,
 }
 
 /// The edit form's values for the account `id` of `family_id`, whose accountable lives in `table`.
@@ -109,6 +113,18 @@ pub async fn find_edit_fields(
     .fetch_optional(db)
     .await?
     .flatten();
+    let property: Option<(Option<i32>, Option<i32>, Option<String>)> = if table == "properties" {
+        sqlx::query_as(
+            "SELECT year_built, area_value, area_unit FROM properties \
+              WHERE id = (SELECT accountable_id FROM accounts WHERE id = $1)",
+        )
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+    } else {
+        None
+    };
+    let (year_built, area_value, area_unit) = property.unwrap_or((None, None, None));
     Ok(Some(EditFields {
         id,
         name,
@@ -119,6 +135,9 @@ pub async fn find_edit_fields(
         institution_name,
         institution_domain,
         exclude_from_reports: excluded,
+        year_built,
+        area_value,
+        area_unit,
     }))
 }
 

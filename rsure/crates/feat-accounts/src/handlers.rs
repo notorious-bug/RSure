@@ -16,7 +16,7 @@ use uuid::Uuid;
 use crate::accounts;
 use crate::forms::{self, FormValues};
 use crate::service::{self, Invalid, NewAccount};
-use crate::update::{self, AccountEdit};
+use crate::update::{self, AccountEdit, PropertyColumns};
 
 /// The submitted form, as ordered pairs: nested keys such as `account[accountable_attributes][x]`
 /// stay as they were sent.
@@ -58,11 +58,38 @@ fn values_from(fields: &Fields) -> FormValues {
         institution_domain: text("institution_domain"),
         notes: text("notes"),
         exclude_from_reports: account_field(fields, "exclude_from_reports") == Some("1"),
+        year_built: property_field(fields, "year_built")
+            .unwrap_or_default()
+            .to_string(),
+        area_value: property_field(fields, "area_value")
+            .unwrap_or_default()
+            .to_string(),
+        area_unit: property_field(fields, "area_unit")
+            .unwrap_or_default()
+            .to_string(),
+    }
+}
+
+/// `account[accountable_attributes][<name>]`, the properties' own fields.
+fn property_field<'a>(fields: &'a Fields, name: &str) -> Option<&'a str> {
+    field(fields, &format!("account[accountable_attributes][{name}]"))
+}
+
+/// A property's own columns from the submitted fields.
+fn property_columns(fields: &Fields) -> PropertyColumns {
+    PropertyColumns {
+        year_built: non_blank(property_field(fields, "year_built")).and_then(|v| v.parse().ok()),
+        area_value: non_blank(property_field(fields, "area_value")).and_then(|v| v.parse().ok()),
+        area_unit: non_blank(property_field(fields, "area_unit")),
     }
 }
 
 /// The account from the submitted fields; `Err` names what is missing.
-fn new_account(fields: &Fields, family_currency: Option<&str>) -> Result<NewAccount, Invalid> {
+fn new_account(
+    fields: &Fields,
+    family_currency: Option<&str>,
+    kind: AccountableType,
+) -> Result<NewAccount, Invalid> {
     let (name, balance) = service::validate(
         account_field(fields, "name"),
         account_field(fields, "balance"),
@@ -80,6 +107,7 @@ fn new_account(fields: &Fields, family_currency: Option<&str>) -> Result<NewAcco
         institution_name: non_blank(account_field(fields, "institution_name")),
         institution_domain: non_blank(account_field(fields, "institution_domain")),
         exclude_from_reports: account_field(fields, "exclude_from_reports") == Some("1"),
+        property: (kind == AccountableType::Property).then(|| property_columns(fields)),
     })
 }
 
@@ -107,6 +135,7 @@ fn collection_path(kind: AccountableType) -> &'static str {
         AccountableType::Vehicle => "/vehicles",
         AccountableType::OtherAsset => "/other_assets",
         AccountableType::OtherLiability => "/other_liabilities",
+        AccountableType::Property => "/properties",
         _ => "/accounts",
     }
 }
@@ -144,7 +173,7 @@ async fn render_form(
     (status, HtmlResponse(page.0)).into_response()
 }
 
-async fn new_of(
+pub(crate) async fn new_of(
     state: AppState,
     current: CurrentUser,
     kind: AccountableType,
@@ -157,14 +186,14 @@ async fn new_of(
     Ok(render_form(&state, &current, kind, None, &values, None).await)
 }
 
-async fn create_of(
+pub(crate) async fn create_of(
     state: AppState,
     current: CurrentUser,
     headers: HeaderMap,
     kind: AccountableType,
     fields: Fields,
 ) -> Result<Response, kernel::AppError> {
-    let input = match new_account(&fields, current.family.currency.as_deref()) {
+    let input = match new_account(&fields, current.family.currency.as_deref(), kind) {
         Ok(input) => input,
         Err(error) => {
             let values = values_from(&fields);
@@ -181,7 +210,7 @@ async fn create_of(
         .into_response())
 }
 
-async fn edit_of(
+pub(crate) async fn edit_of(
     state: AppState,
     current: CurrentUser,
     kind: AccountableType,
@@ -200,12 +229,15 @@ async fn edit_of(
         institution_domain: edit.institution_domain.unwrap_or_default(),
         notes: edit.notes.unwrap_or_default(),
         exclude_from_reports: edit.exclude_from_reports,
+        year_built: edit.year_built.map(|y| y.to_string()).unwrap_or_default(),
+        area_value: edit.area_value.map(|a| a.to_string()).unwrap_or_default(),
+        area_unit: edit.area_unit.unwrap_or_default(),
         ..FormValues::default()
     };
     Ok(render_form(&state, &current, kind, Some(id), &values, None).await)
 }
 
-async fn update_of(
+pub(crate) async fn update_of(
     state: AppState,
     current: CurrentUser,
     headers: HeaderMap,
@@ -231,6 +263,7 @@ async fn update_of(
         institution_name: non_blank(account_field(&fields, "institution_name")),
         institution_domain: non_blank(account_field(&fields, "institution_domain")),
         exclude_from_reports: account_field(&fields, "exclude_from_reports") == Some("1"),
+        property: (kind == AccountableType::Property).then(|| property_columns(&fields)),
     };
     let today = current.family.local_date(Utc::now());
     if !update::update_account(&state.db, current.family.id, id, kind, today, edit).await? {
