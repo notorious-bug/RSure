@@ -5,13 +5,22 @@
       <span class="text-sm font-medium text-primary whitespace-nowrap privacy-sensitive">{{ total }}</span>
       <turbo-frame id="{{ group_key }}_sparkline" src="{{ sparkline_src|safe }}" loading="lazy"></turbo-frame>
     </summary>
-    <div class="space-y-1">
+    <div class="space-y-1"{% if sortable %} data-controller="sortable-list" data-sortable-list-url-value="{{ reorder_url }}" data-sortable-list-param-value="account_ids" data-action="dragover->sortable-list#dragOver drop->sortable-list#drop account-sort-mode:stop@window->sortable-list#releaseKeyboardGrab turbo:before-visit@window->sortable-list#saveBeforeVisit"{% endif %}>
       {% for account in accounts %}
-      <a href="/accounts/{{ account.id }}" title="{{ account.name }}" class="block flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-surface-hover min-w-0">
-        <p class="text-sm text-primary font-medium truncate grow min-w-0">{{ account.name }}</p>
-        <p class="text-sm font-medium text-primary whitespace-nowrap privacy-sensitive">{{ account.balance }}</p>
-        <turbo-frame id="sparkline_account_{{ account.id }}" src="{{ account.sparkline_src|safe }}" loading="lazy"></turbo-frame>
-      </a>
+      <div class="flex items-center gap-1 rounded-lg"{% if sortable %} data-sortable-list-target="item" data-sortable-list-id="{{ account.id }}" data-action="dragstart->sortable-list#dragStart dragend->sortable-list#dragEnd"{% endif %}>
+        {% if sortable %}
+        <button type="button" class="shrink-0 cursor-grab active:cursor-grabbing touch-none [-webkit-touch-callout:none]" style="display:none" aria-label="{{ account.handle_label }}" title="{{ account.handle_hint }}" data-account-sort-mode-target="handle" data-action="touchstart->sortable-list#touchStart touchmove->sortable-list#touchMove touchend->sortable-list#touchEnd touchcancel->sortable-list#touchCancel contextmenu->sortable-list#suppressContextMenu keydown->sortable-list#handleKeyDown">{{ handle_icon|safe }}</button>
+        {% endif %}
+        <a href="/accounts/{{ account.id }}" title="{{ account.name }}" class="block flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-surface-hover min-w-0 grow">
+          <div class="min-w-0 grow">
+            <p class="text-sm text-primary font-medium truncate">{{ account.name }}</p>
+          </div>
+          <div class="ml-auto text-right shrink-0">
+            <p class="text-sm font-medium text-primary whitespace-nowrap privacy-sensitive">{{ account.balance }}</p>
+            <turbo-frame id="sparkline_account_{{ account.id }}" src="{{ account.sparkline_src|safe }}" loading="lazy"></turbo-frame>
+          </div>
+        </a>
+      </div>
       {% endfor %}
     </div>
   </details>
