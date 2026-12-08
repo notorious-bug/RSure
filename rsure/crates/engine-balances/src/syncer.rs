@@ -222,7 +222,8 @@ async fn perform_account_sync(
         sqlx::query_as(
             "SELECT a.accountable_type, a.cost_basis_method, \
                (EXISTS (SELECT 1 FROM account_providers ap WHERE ap.account_id = a.id) \
-                OR a.plaid_account_id IS NOT NULL OR a.simplefin_account_id IS NOT NULL) \
+                OR EXISTS (SELECT 1 FROM plaid_accounts pa WHERE pa.id = a.plaid_account_id) \
+                OR EXISTS (SELECT 1 FROM simplefin_accounts sa WHERE sa.id = a.simplefin_account_id)) \
              FROM accounts a WHERE a.id = $1",
         )
         .bind(account_id)
@@ -284,7 +285,8 @@ async fn perform_family_sync(state: &AppState, sync: &SyncRecord) -> anyhow::Res
     let accounts: Vec<Uuid> = sqlx::query_scalar(
         "SELECT a.id FROM accounts a WHERE a.family_id = $1 \
            AND NOT EXISTS (SELECT 1 FROM account_providers ap WHERE ap.account_id = a.id) \
-           AND a.plaid_account_id IS NULL AND a.simplefin_account_id IS NULL \
+           AND NOT EXISTS (SELECT 1 FROM plaid_accounts pa WHERE pa.id = a.plaid_account_id) \
+           AND NOT EXISTS (SELECT 1 FROM simplefin_accounts sa WHERE sa.id = a.simplefin_account_id) \
          ORDER BY a.created_at, a.id",
     )
     .bind(sync.syncable_id)

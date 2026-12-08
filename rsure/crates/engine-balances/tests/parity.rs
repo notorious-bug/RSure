@@ -8,6 +8,52 @@ use engine_balances::calc::Strategy;
 use engine_balances::parity::{Difference, compare_account};
 use support::*;
 
+/// `Account#linked?` needs the plaid account the row points at to exist: fixtures that name one
+/// without loading it (as Sure's `plaid_account: one` does) leave a manual account.
+#[tokio::test]
+async fn a_dangling_plaid_account_id_does_not_link_the_account() {
+    use engine_balances::facts::AccountFacts;
+    let w = world().await;
+    let account = w.bare_account("Depository", "USD").await;
+    let plaid_account = uuid::Uuid::new_v4();
+    // The fixture loader writes such rows with foreign keys off.
+    let mut tx = w.db.begin().await.unwrap();
+    sqlx::query("SET LOCAL session_replication_role = replica")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE accounts SET plaid_account_id = $2 WHERE id = $1")
+        .bind(account)
+        .bind(plaid_account)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let dangling = AccountFacts::load(&w.db, account, today()).await.unwrap();
+
+    let item: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO plaid_items (family_id, plaid_id, created_at, updated_at) \
+         VALUES ($1, 'item', now(), now()) RETURNING id",
+    )
+    .bind(w.family_id)
+    .fetch_one(&*w.db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO plaid_accounts (id, plaid_item_id, plaid_id, name, plaid_type, currency, \
+           created_at, updated_at) VALUES ($1, $2, 'acct', 'n', 'depository', 'USD', now(), now())",
+    )
+    .bind(plaid_account)
+    .bind(item)
+    .execute(&*w.db)
+    .await
+    .unwrap();
+    let present = AccountFacts::load(&w.db, account, today()).await.unwrap();
+
+    assert!(!dangling.linked);
+    assert!(present.linked);
+}
+
 async fn ledger_account(w: &World) -> uuid::Uuid {
     let account = w
         .account(

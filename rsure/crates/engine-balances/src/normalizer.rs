@@ -156,7 +156,8 @@ async fn account_facts(db: &Db, account_id: Uuid) -> sqlx::Result<AccountFacts> 
     let (investment, linked, date_format): (bool, bool, Option<String>) = sqlx::query_as(
         "SELECT a.accountable_type IN ('Investment', 'Crypto'), \
            (EXISTS (SELECT 1 FROM account_providers ap WHERE ap.account_id = a.id) \
-              OR a.plaid_account_id IS NOT NULL OR a.simplefin_account_id IS NOT NULL), \
+              OR EXISTS (SELECT 1 FROM plaid_accounts pa WHERE pa.id = a.plaid_account_id) \
+              OR EXISTS (SELECT 1 FROM simplefin_accounts sa WHERE sa.id = a.simplefin_account_id)), \
            f.date_format \
          FROM accounts a JOIN families f ON f.id = a.family_id WHERE a.id = $1",
     )

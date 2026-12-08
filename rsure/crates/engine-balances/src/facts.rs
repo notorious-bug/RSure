@@ -131,7 +131,8 @@ impl AccountFacts {
             "SELECT a.id, a.family_id, a.currency, f.currency AS family_currency, a.accountable_type, \
                     a.classification, a.balance, \
                     (EXISTS (SELECT 1 FROM account_providers ap WHERE ap.account_id = a.id) \
-                      OR a.plaid_account_id IS NOT NULL OR a.simplefin_account_id IS NOT NULL) AS linked \
+                      OR EXISTS (SELECT 1 FROM plaid_accounts pa WHERE pa.id = a.plaid_account_id) \
+                      OR EXISTS (SELECT 1 FROM simplefin_accounts sa WHERE sa.id = a.simplefin_account_id)) AS linked \
              FROM accounts a JOIN families f ON f.id = a.family_id WHERE a.id = $1",
         )
         .bind(account_id)
