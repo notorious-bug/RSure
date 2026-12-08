@@ -12,7 +12,7 @@ use crate::sql::{quote, text_list, uuid_list};
 pub const BUDGET_EXCLUDED_KINDS: [&str; 3] = ["funds_movement", "one_time", "cc_payment"];
 
 /// `Transaction::PENDING_PROVIDERS`.
-const PENDING_PROVIDERS: [&str; 10] = [
+pub(crate) const PENDING_PROVIDERS: [&str; 10] = [
     "akahu",
     "enable_banking",
     "financekit",
@@ -212,6 +212,19 @@ impl TransactionScope {
         }
         sql
     }
+}
+
+/// `Transaction.pending_sql(alias)`: a provider flags the row as pending.
+pub fn pending_sql(table_alias: &str) -> String {
+    let terms: Vec<String> = PENDING_PROVIDERS
+        .iter()
+        .map(|provider| {
+            format!(
+                "COALESCE(\"{table_alias}\".extra -> '{provider}' ->> 'pending', '') NOT IN ({PENDING_FLAG_FALSE_VALUES_SQL})"
+            )
+        })
+        .collect();
+    format!("({})", terms.join(" OR "))
 }
 
 /// `Transaction.not_pending_sql(alias)`.
