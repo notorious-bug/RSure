@@ -145,6 +145,12 @@
         <option value="{{ merchant.value }}">{{ merchant.label }}</option>
         {% endfor %}
       </select>
+      <select name="reconciled_status" class="select" aria-label="{{ bulk_reconcile_label }}">
+        <option value="">{{ bulk_reconcile_prompt }}</option>
+        {% for option in reconcile_options %}
+        <option value="{{ option.value }}">{{ option.label }}</option>
+        {% endfor %}
+      </select>
       <label class="flex items-center gap-1 text-secondary">
         <span class="sr-only">{{ bulk_name_label }}</span>
         <input type="text" name="name" class="input" placeholder="{{ bulk_name_placeholder }}">

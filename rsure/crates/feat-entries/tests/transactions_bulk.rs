@@ -60,6 +60,76 @@ async fn category_of(app: &SignedIn, name: &str) -> Option<Uuid> {
     .unwrap()
 }
 
+async fn reconciled_status_of(app: &SignedIn, id: Uuid) -> String {
+    sqlx::query_scalar("SELECT reconciled_status FROM entries WHERE id = $1")
+        .bind(id)
+        .fetch_one(&*app.db)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn bulk_update_sets_the_reconciled_status_on_manual_accounts() {
+    let app = SignedIn::new().await;
+    add(&app, "Manual row").await;
+    let id = entry_id(&app, "Manual row").await;
+
+    let response = app
+        .send(
+            Method::POST,
+            "/transactions/bulk_update",
+            &format!("entry_ids%5B%5D={id}&reconciled_status=cleared"),
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(reconciled_status_of(&app, id).await, "cleared");
+}
+
+#[tokio::test]
+async fn bulk_update_leaves_the_reconciled_status_of_synced_accounts_alone() {
+    let app = SignedIn::new().await;
+    add(&app, "Synced row").await;
+    let id = entry_id(&app, "Synced row").await;
+    sqlx::query(
+        "INSERT INTO account_providers (id, account_id, created_at, provider_id, provider_type, updated_at) \
+         VALUES ($1, $2, now(), $3, 'SimplefinAccount', now())",
+    )
+    .bind(Uuid::new_v4())
+    .bind(identify("depository"))
+    .bind(Uuid::new_v4())
+    .execute(&*app.db)
+    .await
+    .unwrap();
+
+    app.send(
+        Method::POST,
+        "/transactions/bulk_update",
+        &format!("entry_ids%5B%5D={id}&reconciled_status=reconciled"),
+    )
+    .await;
+
+    assert_eq!(reconciled_status_of(&app, id).await, "unreconciled");
+}
+
+#[tokio::test]
+async fn bulk_update_ignores_an_unknown_reconciled_status() {
+    let app = SignedIn::new().await;
+    add(&app, "Unknown status row").await;
+    let id = entry_id(&app, "Unknown status row").await;
+
+    let response = app
+        .send(
+            Method::POST,
+            "/transactions/bulk_update",
+            &format!("entry_ids%5B%5D={id}&reconciled_status=bogus"),
+        )
+        .await;
+
+    assert_ne!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(reconciled_status_of(&app, id).await, "unreconciled");
+}
+
 #[tokio::test]
 async fn bulk_update_sets_the_category_on_the_checked_rows_only() {
     let app = SignedIn::new().await;

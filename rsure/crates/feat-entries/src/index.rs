@@ -261,9 +261,11 @@ fn push_scope(qb: &mut QueryBuilder<Postgres>, family_id: Uuid, filters: &Filter
     .push(" AND e.entryable_type = 'Transaction'");
 
     if !filters.search.is_empty() {
-        // Sure's EntrySearch.apply_search_filter: a case-insensitive match on the name, or on the
-        // merchant's name when `search_merchant_names` is on.
+        // Sure's EntrySearch.apply_search_filter: a case-insensitive match on the name or the
+        // notes, or on the merchant's name when `search_merchant_names` is on.
         qb.push(" AND (strpos(lower(e.name), lower(")
+            .push_bind(filters.search.clone())
+            .push(")) > 0 OR strpos(lower(e.notes), lower(")
             .push_bind(filters.search.clone())
             .push(")) > 0");
         if filters.search_merchant_names {
@@ -835,6 +837,8 @@ pub async fn index(
         merchants,
         bulk_category_prompt: t("transactions.bulk_updates.new.category_prompt"),
         bulk_merchant_prompt: t("transactions.bulk_updates.new.merchant_prompt"),
+        bulk_reconcile_label: t("transactions.bulk_updates.new.reconciled_status_label"),
+        bulk_reconcile_prompt: t("transactions.bulk_updates.new.no_change"),
         bulk_notes_placeholder: t("transactions.bulk_updates.new.notes_placeholder"),
         bulk_name_label: t("transactions.bulk_updates.new.name_label"),
         bulk_name_placeholder: t("transactions.bulk_updates.new.name_placeholder"),
@@ -948,6 +952,8 @@ struct IndexView {
     merchants: Vec<Choice>,
     bulk_category_prompt: String,
     bulk_merchant_prompt: String,
+    bulk_reconcile_label: String,
+    bulk_reconcile_prompt: String,
     bulk_notes_placeholder: String,
     bulk_name_label: String,
     bulk_name_placeholder: String,

@@ -150,13 +150,8 @@ pub async fn update(
     let notes = field(&pairs, "entry[notes]").trim().to_string();
     let notes = (!notes.is_empty()).then_some(notes);
 
-    let Some(account_id) = service::update_valuation_notes(
-        &state,
-        family_id,
-        id,
-        if has_notes { notes } else { None },
-    )
-    .await?
+    let Some(account_id) =
+        service::update_valuation_notes(&state, family_id, id, has_notes.then_some(notes)).await?
     else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
