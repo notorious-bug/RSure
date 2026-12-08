@@ -107,7 +107,15 @@ which own the linked-account path:
 - Stale-anchor rotation (`preserve_anchor_as_reconciliation_if_stale`) and ledger explanation
   (`ledger_explains?`, `Account::LedgerFlows`).
 - Historical statement recording (`record_historical_balance`, the `historical?` result).
-- Provider-import cases in `anchor_behavior_scenarios_test.rb` and `linkable_test.rb`.
+- Provider-import cases in `anchor_behavior_scenarios_test.rb` and `linkable_test.rb`. All five
+  scenarios in `anchor_behavior_scenarios_test.rb` depend on provider syncs and the ledger, so none
+  apply to manual accounts.
+- `Account::ReconciliationIndicator` (`reconciliation_indicator_test.rb`): needs uploaded
+  `AccountStatement` records and per-transaction `reconciled_status`, neither of which is ported.
+  Deferred to the statements and transaction-reconciliation work.
+- `current_balance` lookups (`current_balance_manager_test.rb` lines 814 and 832): these read the
+  linked current anchor. Manual accounts read the cached balance directly, so there is no separate
+  accessor to port.
 
 ## Sure source map
 

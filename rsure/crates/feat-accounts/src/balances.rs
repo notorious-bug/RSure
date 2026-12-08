@@ -782,4 +782,27 @@ mod tests {
 
         assert_eq!(reconciliation_count(&db, &acct).await, before + 1);
     }
+
+    async fn reconciliation_amount(db: &TestDb, account: &Account) -> Decimal {
+        sqlx::query_scalar(
+            "SELECT e.amount FROM entries e JOIN valuations v ON v.id = e.entryable_id \
+              WHERE e.account_id = $1 AND e.entryable_type = 'Valuation' AND v.kind = 'reconciliation'",
+        )
+        .bind(account.id)
+        .fetch_one(&**db)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn setting_the_current_balance_twice_on_one_day_updates_todays_reconciliation() {
+        let db = db().await;
+        let acct = account(&db, AccountableType::Property, Decimal::from(1000)).await;
+
+        current(&db, &acct, Decimal::from(1500)).await;
+        current(&db, &acct, Decimal::from(2500)).await;
+
+        assert_eq!(reconciliation_count(&db, &acct).await, 1);
+        assert_eq!(reconciliation_amount(&db, &acct).await, Decimal::from(2500));
+    }
 }
