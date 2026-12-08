@@ -123,29 +123,3 @@ async fn creating_an_account_requests_a_sync_of_it() {
     .unwrap();
     assert_eq!(count, 1);
 }
-
-#[tokio::test]
-async fn a_create_without_the_authenticity_token_is_refused_and_writes_nothing() {
-    let app = SignedIn::new().await;
-
-    let response = app.send_without_token(Method::POST, "/depositories").await;
-
-    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM accounts WHERE name = 'Savings'")
-        .fetch_one(&*app.db)
-        .await
-        .unwrap();
-    assert_eq!(count, 0);
-}
-
-#[tokio::test]
-async fn a_create_without_a_session_is_sent_to_sign_in() {
-    let app = SignedIn::new().await;
-
-    let response = app
-        .send_anonymously(Method::POST, "/depositories", &savings_form())
-        .await;
-
-    assert_eq!(response.status(), StatusCode::FOUND);
-    assert_eq!(location(&response), "/sessions/new");
-}

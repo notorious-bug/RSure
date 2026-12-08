@@ -36,23 +36,18 @@ macro_rules! for_each_crate {
     };
 }
 
-/// The feature crates' routes.
+/// The feature crates' routes that need a signed-in user. `ui`'s routes (assets, the design
+/// page) are public and mounted by [`app`] outside [`kernel::auth::protect`].
 fn feature_routes() -> Router<AppState> {
     let mut router = Router::new();
     macro_rules! mount {
+        (ui) => {};
         ($c:ident) => {
             router = router.merge($c::routes());
         };
     }
     for_each_crate!(mount);
     router
-}
-
-/// Every crate's routes, plus the kernel's own (`/up`, `/streams/{signed_stream}`, PWA files).
-pub fn router() -> Router<AppState> {
-    Router::new()
-        .merge(kernel::routes())
-        .merge(feature_routes())
 }
 
 pub fn registries() -> (kernel::jobs::Registry, kernel::hooks::Hooks) {
@@ -79,10 +74,12 @@ pub fn with_layers(router: Router) -> Router {
 /// The whole application around a ready [`AppState`]. Feature pages run in the request's locale
 /// and time zone; the health check, streams and PWA files don't touch the session.
 pub fn app(state: AppState) -> Router {
-    let features = feature_routes().layer(axum::middleware::from_fn_with_state(
-        state.clone(),
-        kernel::localize::localize,
-    ));
+    let features = kernel::auth::protect(ui::context::layer(feature_routes(), &state), &state)
+        .merge(ui::context::layer(ui::routes(), &state))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            kernel::localize::localize,
+        ));
     with_layers(with_method_override(
         Router::new()
             .merge(kernel::routes())

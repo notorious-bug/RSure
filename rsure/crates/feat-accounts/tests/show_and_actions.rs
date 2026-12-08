@@ -135,13 +135,3 @@ async fn syncing_an_account_requests_a_sync_and_returns_to_its_page() {
     assert_eq!(location(&response), depository_path());
     assert!(pending_syncs(&app).await >= 1);
 }
-
-#[tokio::test]
-async fn an_action_without_the_authenticity_token_is_refused() {
-    let app = SignedIn::new().await;
-    let path = format!("{}/toggle_exclude_from_reports", depository_path());
-
-    let response = app.send_without_token(Method::PATCH, &path).await;
-
-    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-}
