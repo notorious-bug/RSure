@@ -28,6 +28,15 @@ pub struct FormValues {
     pub year_built: String,
     pub area_value: String,
     pub area_unit: String,
+    /// A vehicle's own fields and purchase; empty for the other types.
+    pub make: String,
+    pub model: String,
+    pub year: String,
+    pub mileage_value: String,
+    pub mileage_unit: String,
+    pub purchase_price: String,
+    pub purchase_price_shown: String,
+    pub purchase_date: String,
 }
 
 /// A property's address, as Sure's `address` form shows it.
@@ -203,6 +212,50 @@ pub fn account_form(
                     .prompt(&t("accounts.form.property_subtype_prompt"));
             }
             body.push_str(&select(&subtype_field, "subtype", prefix, keys, &field).0);
+        }
+        if kind == AccountableType::Vehicle {
+            for (name, label, value) in [
+                ("make", "accounts.form.make_label", &values.make),
+                ("model", "accounts.form.model_label", &values.model),
+                ("year", "accounts.form.year_label", &values.year),
+                ("mileage_value", "accounts.form.mileage_label", &values.mileage_value),
+                ("mileage_unit", "accounts.form.mileage_unit_label", &values.mileage_unit),
+            ] {
+                body.push_str(
+                    &subtype_field
+                        .text_field(name, &Field::new().label(&t(label)).value(value))
+                        .0,
+                );
+            }
+            body.push_str(
+                &subtype_field
+                    .text_field(
+                        "initial_balance",
+                        &Field::new()
+                            .label(&t("accounts.form.purchase_price_label"))
+                            .value(&values.purchase_price),
+                    )
+                    .0,
+            );
+            body.push_str(
+                &subtype_field
+                    .date_field(
+                        "purchase_date",
+                        &Field::new()
+                            .label(&t("accounts.form.purchase_date_label"))
+                            .value(&values.purchase_date),
+                    )
+                    .0,
+            );
+            body.push_str(
+                &subtype_field
+                    .input_field(
+                        "hidden",
+                        "initial_balance_shown",
+                        &Field::new().value(&values.purchase_price_shown),
+                    )
+                    .0,
+            );
         }
         if kind == AccountableType::Property {
             body.push_str(

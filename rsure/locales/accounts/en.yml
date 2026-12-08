@@ -121,6 +121,13 @@ en:
         balance_missing: Enter a balance.
         statement_day: Enter a day between 1 and 31.
       balances_title: "Update %{type} balance"
+      make_label: Make
+      model_label: Model
+      year_label: Year
+      mileage_label: Mileage
+      mileage_unit_label: Mileage unit
+      purchase_price_label: Purchase price
+      purchase_date_label: Purchase date
       address_title: "%{type} address"
       year_built_label: Year built
       area_value_label: Area

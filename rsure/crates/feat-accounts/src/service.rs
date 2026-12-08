@@ -8,6 +8,7 @@ use kernel::models::{AccountableType, Family};
 use kernel::sync;
 use rust_decimal::Decimal;
 
+use crate::balances;
 use crate::update::{
     CreditCardColumns, PropertyColumns, VehicleColumns, write_credit_card_columns,
     write_property_columns, write_vehicle_columns,
@@ -33,6 +34,8 @@ pub struct NewAccount {
     pub vehicle: Option<VehicleColumns>,
     /// A credit card's own columns. Only credit cards set it.
     pub credit_card: Option<CreditCardColumns>,
+    /// A vehicle's purchase price, which the opening anchor holds when given.
+    pub purchase_price: Option<rust_decimal::Decimal>,
 }
 
 /// Why an account could not be created from the submitted fields.
@@ -106,8 +109,18 @@ pub async fn create_account(
     .execute(&mut *tx)
     .await?;
 
+    let amount = input.purchase_price.unwrap_or(input.balance);
     let entry_id =
-        write_opening_anchor(&mut tx, account_id, kind, &input, anchor_date, now).await?;
+        write_opening_anchor(&mut tx, account_id, kind, &input, anchor_date, amount, now).await?;
+    if amount != input.balance {
+        // The balance differs from the purchase price, so it is today's reading, as Sure records it.
+        let account = balances::Account {
+            id: account_id,
+            currency: input.currency.clone(),
+            kind,
+        };
+        balances::set_manual_current_balance(&mut tx, &account, input.balance, today, now).await?;
+    }
 
     sync::request_in(&mut tx, account_id, None, now).await?;
     tx.commit().await?;
@@ -158,6 +171,7 @@ async fn write_opening_anchor(
     kind: AccountableType,
     input: &NewAccount,
     date: NaiveDate,
+    amount: rust_decimal::Decimal,
     now: chrono::NaiveDateTime,
 ) -> anyhow::Result<Uuid> {
     let valuation_id = Uuid::new_v4();
@@ -178,7 +192,7 @@ async fn write_opening_anchor(
     )
     .bind(entry_id)
     .bind(account_id)
-    .bind(input.balance)
+    .bind(amount)
     .bind(&input.currency)
     .bind(date)
     .bind(opening_anchor_name(kind))

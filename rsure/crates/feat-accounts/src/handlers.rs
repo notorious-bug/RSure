@@ -70,6 +70,14 @@ fn values_from(fields: &Fields) -> FormValues {
         area_unit: accountable_field(fields, "area_unit")
             .unwrap_or_default()
             .to_string(),
+        make: accountable_field(fields, "make").unwrap_or_default().to_string(),
+        model: accountable_field(fields, "model").unwrap_or_default().to_string(),
+        year: accountable_field(fields, "year").unwrap_or_default().to_string(),
+        mileage_value: accountable_field(fields, "mileage_value").unwrap_or_default().to_string(),
+        mileage_unit: accountable_field(fields, "mileage_unit").unwrap_or_default().to_string(),
+        purchase_price: accountable_field(fields, "initial_balance").unwrap_or_default().to_string(),
+        purchase_price_shown: accountable_field(fields, "initial_balance_shown").unwrap_or_default().to_string(),
+        purchase_date: accountable_field(fields, "purchase_date").unwrap_or_default().to_string(),
     }
 }
 
@@ -171,6 +179,8 @@ fn new_account(
         property: (kind == AccountableType::Property).then(|| property_columns(fields)),
         vehicle: (kind == AccountableType::Vehicle).then(|| vehicle_columns(fields)),
         credit_card: (kind == AccountableType::CreditCard).then(|| credit_card_columns(fields)),
+        purchase_price: decimal_field(fields, "initial_balance")
+            .filter(|_| kind == AccountableType::Vehicle),
     })
 }
 
@@ -306,6 +316,15 @@ pub(crate) async fn edit_of(
         area_value: edit.area_value.map(|a| a.to_string()).unwrap_or_default(),
         // A property with no stored unit reads as Sure's default, square feet.
         area_unit: edit.area_unit.unwrap_or_else(|| "sqft".to_string()),
+        make: edit.make.unwrap_or_default(),
+        model: edit.model.unwrap_or_default(),
+        year: edit.year.map(|y| y.to_string()).unwrap_or_default(),
+        mileage_value: edit.mileage_value.map(|m| m.to_string()).unwrap_or_default(),
+        mileage_unit: edit.mileage_unit.unwrap_or_else(|| "mi".to_string()),
+        // The price field shows two decimals; the shown price keeps one, as Sure's form does.
+        purchase_price: edit.purchase_price.map(|p| format!("{p:.2}")).unwrap_or_default(),
+        purchase_price_shown: edit.purchase_price.map(|p| format!("{p:.1}")).unwrap_or_default(),
+        purchase_date: edit.purchase_date.map(|d| d.to_string()).unwrap_or_default(),
         ..FormValues::default()
     };
     Ok(render_form(&state, &current, kind, Some(id), &values, None).await)

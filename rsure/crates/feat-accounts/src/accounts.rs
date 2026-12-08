@@ -88,7 +88,18 @@ pub struct EditFields {
     pub year_built: Option<i32>,
     pub area_value: Option<i32>,
     pub area_unit: Option<String>,
+    /// A vehicle's own columns and purchase, empty for the other types.
+    pub make: Option<String>,
+    pub model: Option<String>,
+    pub year: Option<i32>,
+    pub mileage_value: Option<i32>,
+    pub mileage_unit: Option<String>,
+    pub purchase_price: Option<Decimal>,
+    pub purchase_date: Option<chrono::NaiveDate>,
 }
+
+/// A vehicle's own columns as the edit loader reads them: make, model, year, mileage and unit.
+type VehicleRow = (Option<String>, Option<String>, Option<i32>, Option<i32>, Option<String>);
 
 /// The edit form's values for the account `id` of `family_id`, whose accountable lives in `table`.
 pub async fn find_edit_fields(
@@ -140,6 +151,32 @@ pub async fn find_edit_fields(
         None
     };
     let (year_built, area_value, area_unit) = property.unwrap_or((None, None, None));
+    let vehicle: Option<VehicleRow> =
+        if table == "vehicles" {
+            sqlx::query_as(
+                "SELECT make, model, year, mileage_value, mileage_unit FROM vehicles \
+                  WHERE id = (SELECT accountable_id FROM accounts WHERE id = $1)",
+            )
+            .bind(id)
+            .fetch_optional(db)
+            .await?
+        } else {
+            None
+        };
+    let (make, model, year, mileage_value, mileage_unit) =
+        vehicle.unwrap_or((None, None, None, None, None));
+    let purchase: Option<(Decimal, chrono::NaiveDate)> = if table == "vehicles" {
+        sqlx::query_as(
+            "SELECT e.amount, e.date FROM valuations v \
+               JOIN entries e ON e.entryable_id = v.id AND e.entryable_type = 'Valuation' \
+              WHERE e.account_id = $1 AND v.kind = 'opening_anchor'",
+        )
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+    } else {
+        None
+    };
     Ok(Some(EditFields {
         id,
         name,
@@ -153,6 +190,13 @@ pub async fn find_edit_fields(
         year_built,
         area_value,
         area_unit,
+        make,
+        model,
+        year,
+        mileage_value,
+        mileage_unit,
+        purchase_price: purchase.map(|p| p.0),
+        purchase_date: purchase.map(|p| p.1),
     }))
 }
 
