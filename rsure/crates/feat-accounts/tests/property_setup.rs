@@ -106,6 +106,17 @@ async fn account_row(app: &SignedIn, account: Uuid) -> (String, String, Decimal)
         .unwrap()
 }
 
+/// The amount of the account's opening anchor (the purchase valuation of a draft).
+async fn opening_anchor_amount(app: &SignedIn, account: Uuid) -> Decimal {
+    sqlx::query_scalar(
+        "SELECT e.amount FROM entries e JOIN valuations v ON v.id = e.entryable_id           WHERE e.account_id = $1 AND v.kind = 'opening_anchor'",
+    )
+    .bind(account)
+    .fetch_one(&*app.db)
+    .await
+    .unwrap()
+}
+
 async fn has_opening_anchor(app: &SignedIn, account: Uuid) -> bool {
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM entries e JOIN valuations v ON v.id = e.entryable_id \
@@ -553,7 +564,9 @@ async fn value_step_rejects_an_unknown_currency_on_a_valid_submission() {
 }
 
 #[tokio::test]
-async fn value_step_names_a_missing_balance_as_blank() {
+async fn value_step_saves_a_blank_price_as_zero() {
+    // Sure reads the blank price with String#to_d, which is 0, and saves it: only the currency and
+    // the purchase date are checked on this step.
     let app = SignedIn::new().await;
     let id = create_draft(&app).await;
     add_reconciliation(&app, id, months_ago(12), 90_000, "EUR").await;
@@ -564,15 +577,38 @@ async fn value_step_names_a_missing_balance_as_blank() {
             &update_balances(id),
             &format!(
                 "account[balance]=&account[currency]=EUR&account[purchase_date]={}",
-                months_ago(6)
+                months_ago(24)
             ),
         )
         .await;
 
-    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    let html = body(response).await;
-    assert!(html.contains("Balance can&#39;t be blank"), "{html}");
-    assert!(!has_opening_anchor(&app, id).await);
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(location(&response), format!("/properties/{id}/address"));
+    assert_eq!(account_row(&app, id).await.2, Decimal::ZERO);
+    assert_eq!(opening_anchor_amount(&app, id).await, Decimal::ZERO);
+}
+
+#[tokio::test]
+async fn value_step_reads_a_price_with_trailing_text_by_its_leading_number() {
+    // Sure's String#to_d reads "12abc" as 12, where a strict parse would refuse it.
+    let app = SignedIn::new().await;
+    let id = create_draft(&app).await;
+    add_reconciliation(&app, id, months_ago(12), 90_000, "EUR").await;
+
+    let response = app
+        .send(
+            Method::PATCH,
+            &update_balances(id),
+            &format!(
+                "account[balance]=12abc&account[currency]=EUR&account[purchase_date]={}",
+                months_ago(24)
+            ),
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(account_row(&app, id).await.2, Decimal::from(12));
+    assert_eq!(opening_anchor_amount(&app, id).await, Decimal::from(12));
 }
 
 #[tokio::test]

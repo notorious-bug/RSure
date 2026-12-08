@@ -15,6 +15,7 @@ use ui::i18n::{t, t_with};
 use uuid::Uuid;
 
 use crate::accounts;
+use crate::decimal_input;
 use crate::forms::{self, FormValues};
 use crate::service::{self, Invalid, NewAccount};
 use crate::update::{
@@ -413,11 +414,12 @@ pub(crate) async fn update_of(
     id: Uuid,
     fields: Fields,
 ) -> Result<Response, kernel::AppError> {
-    let (name, balance) = match service::validate(
-        account_field(&fields, "name"),
-        account_field(&fields, "balance"),
-    ) {
-        Ok(values) => values,
+    // Sure's update assigns the balance only when it is present, so a blank one keeps the balance.
+    let balance = account_field(&fields, "balance")
+        .filter(|b| decimal_input::is_present(b))
+        .map(decimal_input::to_d);
+    let name = match service::validate_name(account_field(&fields, "name")) {
+        Ok(name) => name,
         Err(error) => {
             let values = values_from(&fields);
             return Ok(render_form(&state, &current, kind, Some(id), &values, Some(error)).await);
@@ -452,7 +454,7 @@ pub(crate) async fn update_of(
     }
     let edit = AccountEdit {
         name,
-        balance: Some(balance),
+        balance,
         subtype: subtype(&fields),
         notes: non_blank(account_field(&fields, "notes")),
         institution_name: non_blank(account_field(&fields, "institution_name")),

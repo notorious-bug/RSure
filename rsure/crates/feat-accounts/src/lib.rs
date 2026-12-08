@@ -5,6 +5,7 @@ mod account_order;
 mod accounts;
 mod balances;
 mod bulk_reconcile;
+mod decimal_input;
 mod forms;
 mod handlers;
 mod health;

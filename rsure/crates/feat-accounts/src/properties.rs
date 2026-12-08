@@ -23,6 +23,7 @@ use uuid::Uuid;
 
 use crate::accounts::{self, AccountDetail};
 use crate::balances::{self, Account as BalanceAccount};
+use crate::decimal_input;
 use crate::forms::{self, AddressValues, BalanceValues};
 use crate::handlers::{self, Fields, cookies};
 use crate::service;
@@ -289,11 +290,8 @@ pub async fn update_balances(
     } else {
         None
     };
-    let Ok(balance) = submitted_balance.parse::<Decimal>() else {
-        // Sure's Account validates the balance's presence and shows this full message.
-        let message = service::blank_message("Balance");
-        return Ok(rejected(&state, &current, id, draft, shown(), message).await);
-    };
+    // Sure reads the price with String#to_d, so a blank or non-numeric price is 0 and is saved.
+    let balance = decimal_input::to_d(&submitted_balance);
     let currency = (!submitted_currency.is_empty()).then(|| submitted_currency.clone());
 
     let Some(purchase_date) = purchase_date else {

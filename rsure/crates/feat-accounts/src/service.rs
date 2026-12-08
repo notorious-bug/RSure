@@ -10,6 +10,7 @@ use rust_decimal::Decimal;
 use ui::i18n::{t, t_with};
 
 use crate::balances;
+use crate::decimal_input;
 use crate::update::{
     CreditCardColumns, PropertyColumns, VehicleColumns, write_credit_card_columns,
     write_property_columns, write_vehicle_columns,
@@ -233,17 +234,23 @@ async fn write_opening_anchor(
     Ok(entry_id)
 }
 
-/// The form's name, balance and day, validated. Blank optional fields come back as `None`.
+/// The form's name and balance, validated as Sure's `Account` does: both must be present. A present
+/// balance reads as `String#to_d` reads it, so text that starts with no number is 0.
 pub fn validate(name: Option<&str>, balance: Option<&str>) -> Result<(String, Decimal), Invalid> {
-    let name = name
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-        .ok_or(Invalid::NameBlank)?;
+    let name = validate_name(name)?;
     let balance = balance
-        .map(str::trim)
-        .and_then(|b| b.parse::<Decimal>().ok())
+        .filter(|b| decimal_input::is_present(b))
+        .map(decimal_input::to_d)
         .ok_or(Invalid::BalanceMissing)?;
-    Ok((name.to_string(), balance))
+    Ok((name, balance))
+}
+
+/// The form's name, which must not be blank.
+pub fn validate_name(name: Option<&str>) -> Result<String, Invalid> {
+    name.map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
+        .ok_or(Invalid::NameBlank)
 }
 
 /// Flips `exclude_from_reports` on an account of the family. `false` when there is no such account.
