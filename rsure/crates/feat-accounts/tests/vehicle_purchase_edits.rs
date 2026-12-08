@@ -530,3 +530,27 @@ async fn rejects_a_purchase_date_that_is_not_before_the_oldest_entry() {
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(anchor(&app, id).await, Some((Decimal::from(21000), months_ago(24))));
 }
+
+#[tokio::test]
+async fn updating_the_purchase_price_without_touching_the_purchase_date() {
+    let app = SignedIn::new().await;
+    let id = account_id(&app, "Honda Accord").await;
+    clear_valuations(&app, id).await;
+    add_valuation(&app, id, "opening_anchor", months_ago(24), Decimal::ZERO).await;
+    let vehicle = accountable(&app, id).await;
+
+    let response = app
+        .send(
+            Method::PATCH,
+            &format!("/vehicles/{id}"),
+            &format!(
+                "account[name]=Honda+Accord&account[balance]=18000&account[currency]=USD\
+                 &account[accountable_attributes][id]={vehicle}\
+                 &account[accountable_attributes][initial_balance]=21000&account[accountable_attributes][purchase_date]="
+            ),
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(anchor(&app, id).await, Some((Decimal::from(21000), months_ago(24))));
+}
