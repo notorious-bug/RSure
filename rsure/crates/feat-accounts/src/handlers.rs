@@ -151,21 +151,24 @@ fn statement_days_valid(fields: &Fields) -> bool {
 }
 
 /// The account from the submitted fields; `Err` names what is missing.
-fn new_account(
+pub(crate) fn new_account(
     fields: &Fields,
     family_currency: Option<&str>,
     kind: AccountableType,
+    draft: bool,
 ) -> Result<NewAccount, Invalid> {
+    // A draft takes its balance from the value step, so the form may leave the balance out.
     let (name, balance) = service::validate(
         account_field(fields, "name"),
-        account_field(fields, "balance"),
+        account_field(fields, "balance").or(draft.then_some("0")),
     )?;
     if !statement_days_valid(fields) {
         return Err(Invalid::StatementDay);
     }
     Ok(NewAccount {
         name,
-        balance,
+        balance: if draft { rust_decimal::Decimal::ZERO } else { balance },
+        draft,
         currency: non_blank(account_field(fields, "currency"))
             .or_else(|| family_currency.map(str::to_string))
             .unwrap_or_else(|| "USD".to_string()),
@@ -276,7 +279,20 @@ pub(crate) async fn create_of(
     kind: AccountableType,
     fields: Fields,
 ) -> Result<Response, kernel::AppError> {
-    let input = match new_account(&fields, current.family.currency.as_deref(), kind) {
+    create_with(state, current, headers, kind, fields, false).await
+}
+
+/// Creates the account. A draft (a property in its setup wizard) goes on to its balances step;
+/// every other account goes to its page.
+pub(crate) async fn create_with(
+    state: AppState,
+    current: CurrentUser,
+    headers: HeaderMap,
+    kind: AccountableType,
+    fields: Fields,
+    draft: bool,
+) -> Result<Response, kernel::AppError> {
+    let input = match new_account(&fields, current.family.currency.as_deref(), kind, draft) {
         Ok(input) => input,
         Err(error) => {
             let values = values_from(&fields);
@@ -285,12 +301,13 @@ pub(crate) async fn create_of(
     };
     let account_id =
         service::create_account(&state, current.user.id, &current.family, kind, input).await?;
+    let location = if draft {
+        format!("/properties/{account_id}/balances")
+    } else {
+        format!("/accounts/{account_id}")
+    };
     let notice = Flash::notice(forms::type_message("accounts.create.success", kind));
-    Ok((
-        flash::set(cookies(&headers, &state), &notice),
-        redirect(&format!("/accounts/{account_id}")),
-    )
-        .into_response())
+    Ok((flash::set(cookies(&headers, &state), &notice), redirect(&location)).into_response())
 }
 
 pub(crate) async fn edit_of(

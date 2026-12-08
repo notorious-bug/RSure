@@ -50,12 +50,7 @@ async fn set_default_makes_a_depository_the_viewers_default() {
 #[tokio::test]
 async fn set_default_refuses_a_property_and_leaves_the_default_alone() {
     let app = SignedIn::new().await;
-    let created = app.send(Method::POST, "/properties", PROPERTY).await;
-    let property: Uuid = location(&created)
-        .strip_prefix("/accounts/")
-        .unwrap()
-        .parse()
-        .unwrap();
+    let property: Uuid = common::active_property(&app, PROPERTY).await;
 
     let response = app
         .send(

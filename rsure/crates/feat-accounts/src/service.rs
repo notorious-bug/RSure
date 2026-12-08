@@ -36,6 +36,9 @@ pub struct NewAccount {
     pub credit_card: Option<CreditCardColumns>,
     /// A vehicle's purchase price, which the opening anchor holds when given.
     pub purchase_price: Option<rust_decimal::Decimal>,
+    /// A draft is a property still in its setup wizard: it has no opening anchor and is not
+    /// synced until the address step activates it.
+    pub draft: bool,
 }
 
 /// Why an account could not be created from the submitted fields.
@@ -91,7 +94,7 @@ pub async fn create_account(
         "INSERT INTO accounts (id, family_id, owner_id, accountable_id, accountable_type, name, \
              currency, balance, cash_balance, notes, institution_name, institution_domain, \
              exclude_from_reports, status, created_at, updated_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10, $11, $12, 'active', $13, $13)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10, $11, $12, $13, $14, $14)",
     )
     .bind(account_id)
     .bind(family.id)
@@ -105,9 +108,15 @@ pub async fn create_account(
     .bind(input.institution_name.as_deref())
     .bind(input.institution_domain.as_deref())
     .bind(input.exclude_from_reports)
+    .bind(if input.draft { "draft" } else { "active" })
     .bind(now)
     .execute(&mut *tx)
     .await?;
+
+    if input.draft {
+        tx.commit().await?;
+        return Ok(account_id);
+    }
 
     let amount = input.purchase_price.unwrap_or(input.balance);
     let entry_id =

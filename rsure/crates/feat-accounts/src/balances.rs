@@ -5,7 +5,7 @@
 //! The linked-account side of the current-balance manager (the `current_anchor`, ledger explanation,
 //! stale-anchor rotation) belongs to the provider workstreams and is not here.
 
-use chrono::{Duration, NaiveDate, NaiveDateTime};
+use chrono::{Duration, Months, NaiveDate, NaiveDateTime};
 use kernel::models::AccountableType;
 use rust_decimal::Decimal;
 use sqlx::PgConnection;
@@ -105,6 +105,36 @@ pub async fn opening_date_error(
     let anchor = opening_anchor(conn, account_id).await?;
     let oldest = oldest_entry_date(conn, account_id, anchor.map(|a| a.entry_id)).await?;
     Ok(is_refused(date, oldest).then_some(OPENING_DATE_BEFORE_OLDEST))
+}
+
+/// The earliest purchase date the value step accepts: 30 years before `today` (Sure's
+/// `Entry.min_supported_date`), which the date itself must come after.
+pub(crate) fn min_supported_date(today: NaiveDate) -> NaiveDate {
+    today
+        .checked_sub_months(Months::new(360))
+        .expect("thirty years before today is a valid date")
+}
+
+/// Sure's `Property::PurchaseValue#valid_date?`: after the earliest supported day, and not in
+/// the future.
+pub(crate) fn purchase_date_in_range(date: NaiveDate, today: NaiveDate) -> bool {
+    date > min_supported_date(today) && date <= today
+}
+
+/// Sure's `Property::PurchaseValue#default_date`: the purchase date of the opening anchor when
+/// there is one, otherwise the day before the oldest entry (or today), kept within the accepted
+/// range.
+pub(crate) async fn purchase_default_date(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    today: NaiveDate,
+) -> anyhow::Result<NaiveDate> {
+    if let Some(anchor) = opening_anchor(conn, account_id).await? {
+        return Ok(anchor.date);
+    }
+    let oldest = oldest_entry_date(conn, account_id, None).await?;
+    let latest = oldest.map_or(today, |date| (date - Duration::days(1)).min(today));
+    Ok(latest.max(min_supported_date(today) + Duration::days(1)))
 }
 
 fn is_refused(date: Option<NaiveDate>, oldest: Option<NaiveDate>) -> bool {
