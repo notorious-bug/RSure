@@ -210,4 +210,9 @@ async fn the_list_offers_row_checkboxes_and_bulk_actions() {
         "{html}"
     );
     assert!(html.contains("name=\"category_id\""), "{html}");
+    assert!(html.contains("data-controller=\"bulk-select\""), "{html}");
+    assert!(
+        html.contains("data-bulk-select-target=\"selectionBar\""),
+        "{html}"
+    );
 }

@@ -39,8 +39,10 @@ en:
     selection_bar:
       duplicate: Duplicate
       edit: Edit
+      plural: transactions
       reconcile: Reconcile
       selected: selected
+      singular: transaction
     form:
       details: Details
       account: Account

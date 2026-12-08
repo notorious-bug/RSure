@@ -69,19 +69,20 @@
     </div>
 
     {% if count > 0 %}
+    <form id="transactions-bulk" method="post" action="/transactions/bulk_update" data-turbo-frame="_top" data-controller="bulk-select" data-bulk-select-singular-label-value="{{ selection_singular_label }}" data-bulk-select-plural-label-value="{{ selection_plural_label }}" data-bulk-select-selected-label-value="{{ selected_label }}">
+    <input type="hidden" name="authenticity_token" value="{{ csrf_token }}">
     <div class="grid-cols-12 bg-container-inset rounded-xl px-5 py-3 text-xs uppercase font-medium text-secondary items-center mb-4 grid">
       <div class="pl-0.5 col-span-5 flex items-center gap-4">
+        <input type="checkbox" class="checkbox" aria-label="{{ toggle_label }}" data-action="change->bulk-select#togglePageSelection">
         <p>{{ transaction_label }}</p>
       </div>
       <p class="col-span-2 col-start-11 md:col-start-auto justify-self-end md:block">{{ amount_label }}</p>
     </div>
-    <form id="transactions-bulk" method="post" action="/transactions/bulk_update" data-turbo-frame="_top">
-    <input type="hidden" name="authenticity_token" value="{{ csrf_token }}">
     <ul class="space-y-2">
       {% for row in rows %}
       <li id="entry_{{ row.id }}" class="grid grid-cols-12 items-center text-primary text-sm font-medium p-3 lg:p-4">
         <label class="col-span-1 flex items-center">
-          <input type="checkbox" name="entry_ids[]" value="{{ row.id }}" class="checkbox" aria-label="{{ row.name }}">
+          <input type="checkbox" name="entry_ids[]" value="{{ row.id }}" data-id="{{ row.id }}" data-bulk-select-target="row" data-action="change->bulk-select#toggleRowSelection" class="checkbox" aria-label="{{ row.name }}">
         </label>
         <div class="col-span-6 min-w-0 {% if row.excluded %}opacity-50 text-secondary{% endif %}">
           <p class="truncate">{{ row.name }}</p>
@@ -91,8 +92,9 @@
       </li>
       {% endfor %}
     </ul>
-    <div class="flex flex-wrap items-center gap-2 pt-4 text-sm">
-      <span class="text-secondary">{{ selected_label }}</span>
+    <div class="flex flex-wrap items-center gap-2 pt-4 text-sm" data-bulk-select-target="selectionBar">
+      <input type="checkbox" class="checkbox" aria-label="{{ toggle_label }}" data-action="change->bulk-select#togglePageSelection">
+      <span class="text-secondary" data-bulk-select-target="selectionBarText"></span>
       <select name="category_id" class="select">
         <option value="">{{ bulk_category_prompt }}</option>
         {% for category in categories %}
