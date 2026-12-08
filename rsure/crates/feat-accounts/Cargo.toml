@@ -9,6 +9,21 @@ publish.workspace = true
 kernel.workspace = true
 axum.workspace = true
 ui.workspace = true
+anyhow.workspace = true
+askama.workspace = true
+chrono.workspace = true
+rust_decimal.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+axum-extra.workspace = true
+http-body-util.workspace = true
+tokio.workspace = true
+tower.workspace = true
 
 [lints]
 workspace = true
