@@ -2,10 +2,14 @@
 //! for the scope and the Sure files it ports.
 
 mod accounts;
+mod forms;
 mod handlers;
+mod index;
+mod properties;
 mod service;
 mod show;
 mod sidebar;
+mod update;
 
 use axum::Router;
 use axum::routing::{get, patch, post};
@@ -17,6 +21,8 @@ pub use service::opening_anchor_name;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .route("/accounts", get(index::index))
+        .route("/accounts/new", get(index::new_account))
         .route("/accounts/{id}", get(show::show))
         .route(
             "/accounts/{id}/toggle_exclude_from_reports",
@@ -27,11 +33,44 @@ pub fn routes() -> Router<AppState> {
             patch(handlers::toggle_active),
         )
         .route("/accounts/{id}/sync", post(handlers::sync))
+        .route("/depositories/new", get(handlers::new_depository))
         .route("/depositories", post(handlers::create_depository))
+        .route("/depositories/{id}/edit", get(handlers::edit_depository))
+        .route("/depositories/{id}", patch(handlers::update_depository))
+        .route("/credit_cards/new", get(handlers::new_credit_card))
         .route("/credit_cards", post(handlers::create_credit_card))
+        .route("/credit_cards/{id}/edit", get(handlers::edit_credit_card))
+        .route("/credit_cards/{id}", patch(handlers::update_credit_card))
+        .route("/vehicles/new", get(handlers::new_vehicle))
         .route("/vehicles", post(handlers::create_vehicle))
+        .route("/vehicles/{id}/edit", get(handlers::edit_vehicle))
+        .route("/vehicles/{id}", patch(handlers::update_vehicle))
+        .route("/other_assets/new", get(handlers::new_other_asset))
         .route("/other_assets", post(handlers::create_other_asset))
+        .route("/other_assets/{id}/edit", get(handlers::edit_other_asset))
+        .route("/other_assets/{id}", patch(handlers::update_other_asset))
+        .route("/other_liabilities/new", get(handlers::new_other_liability))
         .route("/other_liabilities", post(handlers::create_other_liability))
+        .route(
+            "/other_liabilities/{id}/edit",
+            get(handlers::edit_other_liability),
+        )
+        .route(
+            "/other_liabilities/{id}",
+            patch(handlers::update_other_liability),
+        )
+        .route("/properties/new", get(properties::new_property))
+        .route("/properties", post(properties::create_property))
+        .route("/properties/{id}/edit", get(properties::edit_property))
+        .route("/properties/{id}", patch(properties::update_property))
+        .route(
+            "/properties/{id}/balances",
+            get(properties::balances).patch(properties::update_balances),
+        )
+        .route(
+            "/properties/{id}/address",
+            get(properties::address).patch(properties::update_address),
+        )
 }
 
 pub fn register_jobs(_registry: &mut kernel::jobs::Registry) {}

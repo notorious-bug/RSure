@@ -88,6 +88,34 @@ en:
       opening_balance_date_label: Opening balance date
       name_label: Account name
       name_placeholder: Example account name
+      submit_create: Create account
+      submit_update: Update account
+      new_title: "New %{type}"
+      edit_title: "Edit %{type}"
+      subtype_label: Subtype
+      subtypes:
+        cash: Cash
+        checking: Checking
+        savings: Savings
+        hsa: HSA
+        cd: CD
+        money_market: Money market
+      errors:
+        name_blank: Enter an account name.
+        balance_missing: Enter a balance.
+      balances_title: "Update %{type} balance"
+      address_title: "%{type} address"
+      year_built_label: Year built
+      area_value_label: Area
+      area_unit_label: Area unit
+      address:
+        line1_label: Address line 1
+        line2_label: Address line 2
+        locality_label: City
+        region_label: State or region
+        country_label: Country
+        postal_code_label: Postal code
+        county_label: County
       additional_details: Additional details
       institution_name_label: Institution name
       institution_name_placeholder: e.g., Chase Bank

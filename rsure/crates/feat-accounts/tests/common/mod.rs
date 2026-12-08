@@ -1,9 +1,10 @@
 //! Setup shared by the route tests: a fixture database, a signed-in session of the fixture
 //! family's admin, and requests sent the way a browser sends them (cookie and authenticity token).
+//! The flash cookie travels between requests as a browser's cookie jar would carry it.
 
 #![allow(dead_code)]
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::body::Body;
@@ -24,12 +25,17 @@ pub fn family_id() -> Uuid {
     identify("dylan_family")
 }
 
+/// The flash cookie's name, as `kernel::auth::flash` writes it.
+const FLASH_COOKIE: &str = "_rsure_flash=";
+
 pub struct SignedIn {
     pub db: TestDb,
     pub state: AppState,
     router: Router,
     cookie: String,
     token: String,
+    /// The `name=value` flash cookie the last response left, sent with the next request.
+    flash: Mutex<Option<String>>,
 }
 
 impl SignedIn {
@@ -41,21 +47,41 @@ impl SignedIn {
     pub async fn with_hooks(register: impl FnOnce(&mut Hooks)) -> Self {
         let db = test_support::test_db().await;
         test_support::fixtures(&db).await.unwrap();
+        Self::for_user(db, identify("family_admin"), register).await
+    }
+
+    /// A signed-in app for a family with no accounts: a new family whose only member is signed in.
+    pub async fn with_empty_family() -> Self {
+        let db = test_support::test_db().await;
+        test_support::fixtures(&db).await.unwrap();
+        let (family, user) = (Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query("INSERT INTO families (id, created_at, updated_at) VALUES ($1, now(), now())")
+            .bind(family)
+            .execute(&*db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO users (id, family_id, created_at, updated_at) VALUES ($1, $2, now(), now())",
+        )
+        .bind(user)
+        .bind(family)
+        .execute(&*db)
+        .await
+        .unwrap();
+        Self::for_user(db, user, |_| {}).await
+    }
+
+    /// The app with `user` signed in, its hooks filled by `register`.
+    async fn for_user(db: TestDb, user: Uuid, register: impl FnOnce(&mut Hooks)) -> Self {
         let mut hooks = Hooks::default();
         register(&mut hooks);
         let state = AppState {
             hooks: Arc::new(hooks),
             ..test_support::app_state(&db)
         };
-        let session = Session::create(
-            &db,
-            identify("family_admin"),
-            None,
-            None,
-            Utc::now().naive_utc(),
-        )
-        .await
-        .unwrap();
+        let session = Session::create(&db, user, None, None, Utc::now().naive_utc())
+            .await
+            .unwrap();
         let jar = SignedCookieJar::new(cookie_key(&state.config.secret_key_base))
             .add(session_cookie(session.id));
         let set_cookie = jar.into_response();
@@ -72,20 +98,45 @@ impl SignedIn {
             state,
             cookie,
             token,
+            flash: Mutex::new(None),
+        }
+    }
+
+    /// The Cookie header: the session cookie, plus the flash cookie the last response left.
+    fn cookie_header(&self) -> String {
+        match self.flash.lock().unwrap().as_deref() {
+            Some(flash) => format!("{}; {flash}", self.cookie),
+            None => self.cookie.clone(),
+        }
+    }
+
+    /// Keeps the flash cookie a response sets, or drops it when the response clears it.
+    fn remember_flash(&self, response: &Response) {
+        for value in response.headers().get_all(header::SET_COOKIE) {
+            let Ok(value) = value.to_str() else { continue };
+            if !value.starts_with(FLASH_COOKIE) {
+                continue;
+            }
+            let pair = value.split(';').next().unwrap_or_default();
+            let cleared = pair == FLASH_COOKIE;
+            *self.flash.lock().unwrap() = (!cleared).then(|| pair.to_string());
         }
     }
 
     pub async fn get(&self, path: &str) -> Response {
-        self.router
+        let response = self
+            .router
             .clone()
             .oneshot(
                 Request::get(path)
-                    .header(header::COOKIE, &self.cookie)
+                    .header(header::COOKIE, self.cookie_header())
                     .body(Body::empty())
                     .unwrap(),
             )
             .await
-            .unwrap()
+            .unwrap();
+        self.remember_flash(&response);
+        response
     }
 
     /// Sends `method` to `path` with the authenticity token and `extra` form fields (already
@@ -96,19 +147,22 @@ impl SignedIn {
         } else {
             format!("authenticity_token={}&{extra}", self.token)
         };
-        self.router
+        let response = self
+            .router
             .clone()
             .oneshot(
                 Request::builder()
                     .method(method)
                     .uri(path)
-                    .header(header::COOKIE, &self.cookie)
+                    .header(header::COOKIE, self.cookie_header())
                     .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                     .body(Body::from(body))
                     .unwrap(),
             )
             .await
-            .unwrap()
+            .unwrap();
+        self.remember_flash(&response);
+        response
     }
 
     /// The sidebar's account list, as the layout renders it for the fixture family.

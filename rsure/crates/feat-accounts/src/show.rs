@@ -4,10 +4,11 @@
 
 use askama::Template;
 use axum::extract::{Path, Query, RawQuery, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html as HtmlResponse, IntoResponse, Response};
 use kernel::AppState;
 use kernel::auth::CurrentUser;
+use kernel::auth::flash;
 use kernel::hooks::{AccountContext, AccountTab};
 use kernel::models::AccountableType;
 use kernel::money::Money;
@@ -19,11 +20,13 @@ use ui::layouts::{Layout, Page};
 use uuid::Uuid;
 
 use crate::accounts::{self, AccountDetail};
+use crate::handlers::cookies;
 use crate::sidebar::snake_case;
 
 pub async fn show(
     State(state): State<AppState>,
     current: CurrentUser,
+    headers: HeaderMap,
     Path(id): Path<Uuid>,
     RawQuery(raw_query): RawQuery,
     Query(params): Query<Vec<(String, String)>>,
@@ -89,7 +92,11 @@ pub async fn show(
         Some(query) if !query.is_empty() => format!("{base}?{query}"),
         _ => base.clone(),
     };
-    let layout = Layout::for_request(&state, &current).await.path(&path);
+    let (jar, notice) = flash::take(cookies(&headers, &state));
+    let layout = Layout::for_request(&state, &current)
+        .await
+        .path(&path)
+        .flash(&notice);
     let page = Page::new(Html::raw(body))
         .title(&account.name)
         .breadcrumbs(&[
@@ -97,7 +104,7 @@ pub async fn show(
             ("Accounts", Some("/accounts")),
             (account.name.as_str(), None),
         ]);
-    Ok(HtmlResponse(layout.application(&page).0).into_response())
+    Ok((jar, HtmlResponse(layout.application(&page).0)).into_response())
 }
 
 struct TabLink {

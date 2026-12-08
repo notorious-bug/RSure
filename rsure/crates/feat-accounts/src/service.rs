@@ -7,6 +7,8 @@ use kernel::hooks::{EntryChange, EntryChanged};
 use kernel::models::{AccountableType, Family};
 use kernel::sync;
 use rust_decimal::Decimal;
+
+use crate::update::{PropertyColumns, write_property_columns};
 use uuid::Uuid;
 
 /// What a new account of a simple type needs from the form.
@@ -22,6 +24,8 @@ pub struct NewAccount {
     pub institution_name: Option<String>,
     pub institution_domain: Option<String>,
     pub exclude_from_reports: bool,
+    /// A property's own columns. Only properties set it.
+    pub property: Option<PropertyColumns>,
 }
 
 /// Why an account could not be created from the submitted fields.
@@ -58,6 +62,9 @@ pub async fn create_account(
     .bind(input.subtype.as_deref())
     .execute(&mut *tx)
     .await?;
+    if let Some(columns) = &input.property {
+        write_property_columns(&mut tx, accountable_id, columns, now).await?;
+    }
 
     let account_id = Uuid::new_v4();
     sqlx::query(

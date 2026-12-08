@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 kernel.workspace = true
 axum.workspace = true
+axum-extra.workspace = true
 ui.workspace = true
 anyhow.workspace = true
 askama.workspace = true
@@ -20,7 +21,6 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-axum-extra.workspace = true
 http-body-util.workspace = true
 tokio.workspace = true
 tower.workspace = true

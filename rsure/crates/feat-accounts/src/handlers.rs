@@ -2,15 +2,21 @@
 //! copied templates and any browser bookmarks keep working.
 
 use axum::extract::{Form, Path, State};
-use axum::http::{StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{Html as HtmlResponse, IntoResponse, Response};
+use axum_extra::extract::cookie::SignedCookieJar;
+use chrono::Utc;
 use kernel::AppState;
-use kernel::auth::CurrentUser;
+use kernel::auth::flash::{self, Flash};
+use kernel::auth::{CurrentUser, cookie_key};
 use kernel::models::AccountableType;
+use ui::i18n::t;
 use uuid::Uuid;
 
 use crate::accounts;
-use crate::service::{self, NewAccount};
+use crate::forms::{self, FormValues};
+use crate::service::{self, Invalid, NewAccount};
+use crate::update::{self, AccountEdit, PropertyColumns};
 
 /// The submitted form, as ordered pairs: nested keys such as `account[accountable_attributes][x]`
 /// stay as they were sent.
@@ -36,11 +42,54 @@ fn non_blank(value: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
+fn subtype(fields: &Fields) -> Option<String> {
+    non_blank(field(fields, "account[accountable_attributes][subtype]"))
+}
+
+/// The form's values as submitted, to show again after a refused submit.
+fn values_from(fields: &Fields) -> FormValues {
+    let text = |name: &str| account_field(fields, name).unwrap_or_default().to_string();
+    FormValues {
+        name: text("name"),
+        balance: text("balance"),
+        opening_balance_date: text("opening_balance_date"),
+        subtype: subtype(fields).unwrap_or_default(),
+        institution_name: text("institution_name"),
+        institution_domain: text("institution_domain"),
+        notes: text("notes"),
+        exclude_from_reports: account_field(fields, "exclude_from_reports") == Some("1"),
+        year_built: property_field(fields, "year_built")
+            .unwrap_or_default()
+            .to_string(),
+        area_value: property_field(fields, "area_value")
+            .unwrap_or_default()
+            .to_string(),
+        area_unit: property_field(fields, "area_unit")
+            .unwrap_or_default()
+            .to_string(),
+    }
+}
+
+/// `account[accountable_attributes][<name>]`, the properties' own fields.
+fn property_field<'a>(fields: &'a Fields, name: &str) -> Option<&'a str> {
+    field(fields, &format!("account[accountable_attributes][{name}]"))
+}
+
+/// A property's own columns from the submitted fields.
+fn property_columns(fields: &Fields) -> PropertyColumns {
+    PropertyColumns {
+        year_built: non_blank(property_field(fields, "year_built")).and_then(|v| v.parse().ok()),
+        area_value: non_blank(property_field(fields, "area_value")).and_then(|v| v.parse().ok()),
+        area_unit: non_blank(property_field(fields, "area_unit")),
+    }
+}
+
 /// The account from the submitted fields; `Err` names what is missing.
 fn new_account(
     fields: &Fields,
     family_currency: Option<&str>,
-) -> Result<NewAccount, service::Invalid> {
+    kind: AccountableType,
+) -> Result<NewAccount, Invalid> {
     let (name, balance) = service::validate(
         account_field(fields, "name"),
         account_field(fields, "balance"),
@@ -53,71 +102,396 @@ fn new_account(
             .unwrap_or_else(|| "USD".to_string()),
         opening_balance_date: non_blank(account_field(fields, "opening_balance_date"))
             .and_then(|d| chrono::NaiveDate::parse_from_str(&d, "%Y-%m-%d").ok()),
-        subtype: non_blank(field(fields, "account[accountable_attributes][subtype]")),
+        subtype: subtype(fields),
         notes: non_blank(account_field(fields, "notes")),
         institution_name: non_blank(account_field(fields, "institution_name")),
         institution_domain: non_blank(account_field(fields, "institution_domain")),
         exclude_from_reports: account_field(fields, "exclude_from_reports") == Some("1"),
+        property: (kind == AccountableType::Property).then(|| property_columns(fields)),
     })
+}
+
+fn invalid_message(error: &Invalid) -> String {
+    match error {
+        Invalid::NameBlank => t("accounts.form.errors.name_blank"),
+        Invalid::BalanceMissing => t("accounts.form.errors.balance_missing"),
+    }
+}
+
+/// The signed cookie jar of the request, for the flash.
+pub(crate) fn cookies(headers: &HeaderMap, state: &AppState) -> SignedCookieJar {
+    SignedCookieJar::from_headers(headers, cookie_key(&state.config.secret_key_base))
 }
 
 fn redirect(path: &str) -> Response {
     (StatusCode::FOUND, [(header::LOCATION, path.to_string())]).into_response()
 }
 
-async fn create_of(
+/// The collection path of a simple type, as its routes and forms use it.
+fn collection_path(kind: AccountableType) -> &'static str {
+    match kind {
+        AccountableType::Depository => "/depositories",
+        AccountableType::CreditCard => "/credit_cards",
+        AccountableType::Vehicle => "/vehicles",
+        AccountableType::OtherAsset => "/other_assets",
+        AccountableType::OtherLiability => "/other_liabilities",
+        AccountableType::Property => "/properties",
+        _ => "/accounts",
+    }
+}
+
+/// The form page for a new account (`id` is `None`) or a stored one. A refused submit passes its
+/// error and is answered with 422, as Sure's `accountable_resource` re-renders the form.
+async fn render_form(
+    state: &AppState,
+    current: &CurrentUser,
+    kind: AccountableType,
+    id: Option<Uuid>,
+    values: &FormValues,
+    error: Option<Invalid>,
+) -> Response {
+    let base = collection_path(kind);
+    let action = match id {
+        Some(id) => format!("{base}/{id}"),
+        None => base.to_string(),
+    };
+    let creating = id.is_none();
+    let method = if creating { "post" } else { "patch" };
+    let title_key = if creating {
+        "accounts.form.new_title"
+    } else {
+        "accounts.form.edit_title"
+    };
+    let message = error.as_ref().map(invalid_message);
+    let body = forms::account_form(kind, &action, method, values, message.as_deref(), creating);
+    let page = forms::form_page(state, current, kind, title_key, &action, body).await;
+    let status = if error.is_some() {
+        StatusCode::UNPROCESSABLE_ENTITY
+    } else {
+        StatusCode::OK
+    };
+    (status, HtmlResponse(page.0)).into_response()
+}
+
+pub(crate) async fn new_of(
     state: AppState,
     current: CurrentUser,
     kind: AccountableType,
+) -> Result<Response, kernel::AppError> {
+    let today = current.family.local_date(Utc::now());
+    let values = FormValues {
+        opening_balance_date: service::default_opening_date(today).to_string(),
+        ..FormValues::default()
+    };
+    Ok(render_form(&state, &current, kind, None, &values, None).await)
+}
+
+pub(crate) async fn create_of(
+    state: AppState,
+    current: CurrentUser,
+    headers: HeaderMap,
+    kind: AccountableType,
     fields: Fields,
 ) -> Result<Response, kernel::AppError> {
-    let input = match new_account(&fields, current.family.currency.as_deref()) {
+    let input = match new_account(&fields, current.family.currency.as_deref(), kind) {
         Ok(input) => input,
-        Err(_) => return Ok(StatusCode::UNPROCESSABLE_ENTITY.into_response()),
+        Err(error) => {
+            let values = values_from(&fields);
+            return Ok(render_form(&state, &current, kind, None, &values, Some(error)).await);
+        }
     };
     let account_id =
         service::create_account(&state, current.user.id, &current.family, kind, input).await?;
-    Ok(redirect(&format!("/accounts/{account_id}")))
+    let notice = Flash::notice(forms::type_message("accounts.create.success", kind));
+    Ok((
+        flash::set(cookies(&headers, &state), &notice),
+        redirect(&format!("/accounts/{account_id}")),
+    )
+        .into_response())
+}
+
+pub(crate) async fn edit_of(
+    state: AppState,
+    current: CurrentUser,
+    kind: AccountableType,
+    id: Uuid,
+) -> Result<Response, kernel::AppError> {
+    let Some(edit) =
+        accounts::find_edit_fields(&state.db, current.family.id, id, kind.table()).await?
+    else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    let values = FormValues {
+        name: edit.name,
+        balance: edit.balance.to_string(),
+        subtype: edit.subtype.unwrap_or_default(),
+        institution_name: edit.institution_name.unwrap_or_default(),
+        institution_domain: edit.institution_domain.unwrap_or_default(),
+        notes: edit.notes.unwrap_or_default(),
+        exclude_from_reports: edit.exclude_from_reports,
+        year_built: edit.year_built.map(|y| y.to_string()).unwrap_or_default(),
+        area_value: edit.area_value.map(|a| a.to_string()).unwrap_or_default(),
+        area_unit: edit.area_unit.unwrap_or_default(),
+        ..FormValues::default()
+    };
+    Ok(render_form(&state, &current, kind, Some(id), &values, None).await)
+}
+
+pub(crate) async fn update_of(
+    state: AppState,
+    current: CurrentUser,
+    headers: HeaderMap,
+    kind: AccountableType,
+    id: Uuid,
+    fields: Fields,
+) -> Result<Response, kernel::AppError> {
+    let (name, balance) = match service::validate(
+        account_field(&fields, "name"),
+        account_field(&fields, "balance"),
+    ) {
+        Ok(values) => values,
+        Err(error) => {
+            let values = values_from(&fields);
+            return Ok(render_form(&state, &current, kind, Some(id), &values, Some(error)).await);
+        }
+    };
+    let edit = AccountEdit {
+        name,
+        balance: Some(balance),
+        subtype: subtype(&fields),
+        notes: non_blank(account_field(&fields, "notes")),
+        institution_name: non_blank(account_field(&fields, "institution_name")),
+        institution_domain: non_blank(account_field(&fields, "institution_domain")),
+        exclude_from_reports: account_field(&fields, "exclude_from_reports") == Some("1"),
+        property: (kind == AccountableType::Property).then(|| property_columns(&fields)),
+    };
+    let today = current.family.local_date(Utc::now());
+    if !update::update_account(&state.db, current.family.id, id, kind, today, edit).await? {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    }
+    let notice = Flash::notice(forms::type_message("accounts.update.success", kind));
+    Ok((
+        flash::set(cookies(&headers, &state), &notice),
+        redirect(&format!("/accounts/{id}")),
+    )
+        .into_response())
+}
+
+pub async fn new_depository(
+    State(state): State<AppState>,
+    current: CurrentUser,
+) -> Result<Response, kernel::AppError> {
+    new_of(state, current, AccountableType::Depository).await
 }
 
 pub async fn create_depository(
     State(state): State<AppState>,
     current: CurrentUser,
+    headers: HeaderMap,
     Form(fields): Form<Fields>,
 ) -> Result<Response, kernel::AppError> {
-    create_of(state, current, AccountableType::Depository, fields).await
+    create_of(state, current, headers, AccountableType::Depository, fields).await
+}
+
+pub async fn edit_depository(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> Result<Response, kernel::AppError> {
+    edit_of(state, current, AccountableType::Depository, id).await
+}
+
+pub async fn update_depository(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Form(fields): Form<Fields>,
+) -> Result<Response, kernel::AppError> {
+    update_of(
+        state,
+        current,
+        headers,
+        AccountableType::Depository,
+        id,
+        fields,
+    )
+    .await
+}
+
+pub async fn new_credit_card(
+    State(state): State<AppState>,
+    current: CurrentUser,
+) -> Result<Response, kernel::AppError> {
+    new_of(state, current, AccountableType::CreditCard).await
 }
 
 pub async fn create_credit_card(
     State(state): State<AppState>,
     current: CurrentUser,
+    headers: HeaderMap,
     Form(fields): Form<Fields>,
 ) -> Result<Response, kernel::AppError> {
-    create_of(state, current, AccountableType::CreditCard, fields).await
+    create_of(state, current, headers, AccountableType::CreditCard, fields).await
+}
+
+pub async fn edit_credit_card(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> Result<Response, kernel::AppError> {
+    edit_of(state, current, AccountableType::CreditCard, id).await
+}
+
+pub async fn update_credit_card(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Form(fields): Form<Fields>,
+) -> Result<Response, kernel::AppError> {
+    update_of(
+        state,
+        current,
+        headers,
+        AccountableType::CreditCard,
+        id,
+        fields,
+    )
+    .await
+}
+
+pub async fn new_vehicle(
+    State(state): State<AppState>,
+    current: CurrentUser,
+) -> Result<Response, kernel::AppError> {
+    new_of(state, current, AccountableType::Vehicle).await
 }
 
 pub async fn create_vehicle(
     State(state): State<AppState>,
     current: CurrentUser,
+    headers: HeaderMap,
     Form(fields): Form<Fields>,
 ) -> Result<Response, kernel::AppError> {
-    create_of(state, current, AccountableType::Vehicle, fields).await
+    create_of(state, current, headers, AccountableType::Vehicle, fields).await
+}
+
+pub async fn edit_vehicle(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> Result<Response, kernel::AppError> {
+    edit_of(state, current, AccountableType::Vehicle, id).await
+}
+
+pub async fn update_vehicle(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Form(fields): Form<Fields>,
+) -> Result<Response, kernel::AppError> {
+    update_of(
+        state,
+        current,
+        headers,
+        AccountableType::Vehicle,
+        id,
+        fields,
+    )
+    .await
+}
+
+pub async fn new_other_asset(
+    State(state): State<AppState>,
+    current: CurrentUser,
+) -> Result<Response, kernel::AppError> {
+    new_of(state, current, AccountableType::OtherAsset).await
 }
 
 pub async fn create_other_asset(
     State(state): State<AppState>,
     current: CurrentUser,
+    headers: HeaderMap,
     Form(fields): Form<Fields>,
 ) -> Result<Response, kernel::AppError> {
-    create_of(state, current, AccountableType::OtherAsset, fields).await
+    create_of(state, current, headers, AccountableType::OtherAsset, fields).await
+}
+
+pub async fn edit_other_asset(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> Result<Response, kernel::AppError> {
+    edit_of(state, current, AccountableType::OtherAsset, id).await
+}
+
+pub async fn update_other_asset(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Form(fields): Form<Fields>,
+) -> Result<Response, kernel::AppError> {
+    update_of(
+        state,
+        current,
+        headers,
+        AccountableType::OtherAsset,
+        id,
+        fields,
+    )
+    .await
+}
+
+pub async fn new_other_liability(
+    State(state): State<AppState>,
+    current: CurrentUser,
+) -> Result<Response, kernel::AppError> {
+    new_of(state, current, AccountableType::OtherLiability).await
 }
 
 pub async fn create_other_liability(
     State(state): State<AppState>,
     current: CurrentUser,
+    headers: HeaderMap,
     Form(fields): Form<Fields>,
 ) -> Result<Response, kernel::AppError> {
-    create_of(state, current, AccountableType::OtherLiability, fields).await
+    create_of(
+        state,
+        current,
+        headers,
+        AccountableType::OtherLiability,
+        fields,
+    )
+    .await
+}
+
+pub async fn edit_other_liability(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> Result<Response, kernel::AppError> {
+    edit_of(state, current, AccountableType::OtherLiability, id).await
+}
+
+pub async fn update_other_liability(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Form(fields): Form<Fields>,
+) -> Result<Response, kernel::AppError> {
+    update_of(
+        state,
+        current,
+        headers,
+        AccountableType::OtherLiability,
+        id,
+        fields,
+    )
+    .await
 }
 
 /// `PATCH /accounts/:id/toggle_exclude_from_reports`, then back to the account list.

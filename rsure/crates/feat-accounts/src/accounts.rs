@@ -57,6 +57,90 @@ pub struct AccountDetail {
     pub exclude_from_reports: bool,
 }
 
+/// What an edit form shows: the account's own columns and its type's subtype.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EditFields {
+    pub id: Uuid,
+    pub name: String,
+    pub balance: Decimal,
+    pub currency: String,
+    pub subtype: Option<String>,
+    pub notes: Option<String>,
+    pub institution_name: Option<String>,
+    pub institution_domain: Option<String>,
+    pub exclude_from_reports: bool,
+    /// A property's own columns; `None` for the other types.
+    pub year_built: Option<i32>,
+    pub area_value: Option<i32>,
+    pub area_unit: Option<String>,
+}
+
+/// The edit form's values for the account `id` of `family_id`, whose accountable lives in `table`.
+pub async fn find_edit_fields(
+    db: &Db,
+    family_id: Uuid,
+    id: Uuid,
+    table: &'static str,
+) -> sqlx::Result<Option<EditFields>> {
+    type Row = (
+        Uuid,
+        String,
+        Decimal,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        bool,
+    );
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT a.id, COALESCE(a.name, ''), COALESCE(a.balance, 0), COALESCE(a.currency, ''), \
+                a.notes, a.institution_name, a.institution_domain, a.exclude_from_reports \
+           FROM accounts a WHERE a.family_id = $1 AND a.id = $2",
+    )
+    .bind(family_id)
+    .bind(id)
+    .fetch_optional(db)
+    .await?;
+    let Some((id, name, balance, currency, notes, institution_name, institution_domain, excluded)) =
+        row
+    else {
+        return Ok(None);
+    };
+    let subtype: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT subtype FROM {table} WHERE id = (SELECT accountable_id FROM accounts WHERE id = $1)"
+    )))
+    .bind(id)
+    .fetch_optional(db)
+    .await?
+    .flatten();
+    let property: Option<(Option<i32>, Option<i32>, Option<String>)> = if table == "properties" {
+        sqlx::query_as(
+            "SELECT year_built, area_value, area_unit FROM properties \
+              WHERE id = (SELECT accountable_id FROM accounts WHERE id = $1)",
+        )
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+    } else {
+        None
+    };
+    let (year_built, area_value, area_unit) = property.unwrap_or((None, None, None));
+    Ok(Some(EditFields {
+        id,
+        name,
+        balance,
+        currency,
+        subtype,
+        notes,
+        institution_name,
+        institution_domain,
+        exclude_from_reports: excluded,
+        year_built,
+        area_value,
+        area_unit,
+    }))
+}
+
 /// The account with `id` if it belongs to `family_id`. Other families' accounts read as absent.
 pub async fn find_for_family(
     db: &Db,
