@@ -58,7 +58,15 @@ pub struct HeldSecurity {
     pub exchange_operating_mic: Option<String>,
     pub asset_class: Option<String>,
     pub asset_sub_class: Option<String>,
+    pub sector: Option<String>,
+    pub region: Option<String>,
+    pub offline: bool,
+    pub failed_fetch_count: i32,
 }
+
+/// The columns [`HeldSecurity`] reads, in its field order.
+pub(crate) const HELD_SECURITY_COLUMNS: &str = "id, ticker, name, kind, exchange_operating_mic, asset_class, \
+     asset_sub_class, sector, region, offline, failed_fetch_count";
 
 impl HeldSecurity {
     /// `Security#cash?`.
@@ -182,6 +190,14 @@ impl HoldingAllocation {
 
     pub fn amount_money(&self) -> Money {
         self.amount
+    }
+
+    /// `HoldingAllocation#name`: the cash label for the cash row, else the security's name.
+    pub fn name(&self) -> String {
+        match &self.security {
+            Some(security) => security.display_name().to_string(),
+            None => kernel::i18n::t("models.investment_statement.cash"),
+        }
     }
 }
 
@@ -393,6 +409,9 @@ pub struct InvestmentStatement {
     rates: Memo<Rates>,
     previous: Memo<HashMap<Uuid, PriorSnapshot>>,
     all_time: Memo<TotalsSums>,
+    /// Whether the family has a securities price provider configured. Without one, a security has
+    /// no provider to be unhealthy, and its status is `NoProvider`.
+    securities_provider_configured: bool,
 }
 
 impl InvestmentStatement {
@@ -405,7 +424,14 @@ impl InvestmentStatement {
             rates: Memo::default(),
             previous: Memo::default(),
             all_time: Memo::default(),
+            securities_provider_configured: true,
         }
+    }
+
+    /// Sets whether a securities price provider is configured (default: yes).
+    pub fn with_securities_provider(mut self, configured: bool) -> Self {
+        self.securities_provider_configured = configured;
+        self
     }
 
     /// `report_accounts`: the family's visible accounts that are included in reports. Single user,
@@ -453,20 +479,18 @@ impl InvestmentStatement {
             .get_or_try_init(|| async {
                 let currency = self.family.currency.clone();
                 let accounts = self.investment_accounts().await?;
-                let account_ids: Vec<Uuid> = accounts.iter().map(|account| account.id).collect();
+                // Only the current holdings' currencies are ever converted, so the rates they need
+                // come from the holdings already read, with no query of their own.
                 let mut foreign: Vec<String> = accounts
                     .iter()
                     .map(|account| account.currency.clone())
                     .collect();
-                if !account_ids.is_empty() {
-                    let held: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                        "SELECT DISTINCT currency FROM holdings WHERE account_id IN ({})",
-                        uuid_list(&account_ids)
-                    )))
-                    .fetch_all(&self.db)
-                    .await?;
-                    foreign.extend(held);
-                }
+                foreign.extend(
+                    self.current_holdings()
+                        .await?
+                        .iter()
+                        .map(|position| position.holding.currency.clone()),
+                );
                 foreign.sort();
                 foreign.dedup();
                 foreign.retain(|code| !code.is_empty() && *code != currency);
@@ -521,17 +545,15 @@ impl InvestmentStatement {
                 if account_ids.is_empty() {
                     return Ok(Vec::new());
                 }
-                let holdings: Vec<kernel::models::Holding> =
-                    sqlx::query_as(sqlx::AssertSqlSafe(current_holdings_sql(&uuid_list(
-                        &account_ids,
-                    ))))
-                    .fetch_all(&self.db)
-                    .await?;
+                let holdings: Vec<kernel::models::Holding> = sqlx::query_as(sqlx::AssertSqlSafe(
+                    current_holdings_sql(&uuid_list(&account_ids)),
+                ))
+                .fetch_all(&self.db)
+                .await?;
                 let security_ids: Vec<Uuid> = holdings.iter().map(|h| h.security_id).collect();
-                let securities: Vec<HeldSecurity> = sqlx::query_as(
-                    "SELECT id, ticker, name, kind, exchange_operating_mic, asset_class, asset_sub_class \
-                     FROM securities WHERE id = ANY($1)",
-                )
+                let securities: Vec<HeldSecurity> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                    "SELECT {HELD_SECURITY_COLUMNS} FROM securities WHERE id = ANY($1)"
+                )))
                 .bind(security_ids)
                 .fetch_all(&self.db)
                 .await?;
@@ -620,6 +642,11 @@ impl InvestmentStatement {
             self.holdings_value().await?,
             &self.family.currency,
         ))
+    }
+
+    /// `account_cash_total`: each investment account's positive cash, summed in the family currency.
+    pub async fn account_cash_total(&self) -> sqlx::Result<Decimal> {
+        Ok(self.ctx().await?.account_cash_total())
     }
 
     /// `top_holdings(limit:)`: the largest securities by family-currency value across accounts.
@@ -804,7 +831,7 @@ impl InvestmentStatement {
 
     /// `holding_day_change`: a holding against its previous snapshot, in the holding's currency.
     /// None without a previous snapshot.
-    pub(crate) async fn holding_day_change(
+    pub async fn holding_day_change(
         &self,
         position: &Position,
     ) -> sqlx::Result<Option<Trend<Money>>> {
@@ -845,8 +872,6 @@ impl InvestmentStatement {
     /// security id. A quote is a real, non-zero price row (not carried forward or provisional), or
     /// the date of a holding a provider synced with its own price, whichever is later. A price dated
     /// after `as_of` cannot make a past check look fresh.
-    // Read by the data-quality part (ws15 task invalloc); unused in this branch until it merges.
-    #[allow(dead_code)]
     pub(crate) async fn latest_quote_dates(
         &self,
         as_of: NaiveDate,
@@ -977,7 +1002,6 @@ impl InvestmentStatement {
 }
 
 /// The distinct values of `ids`, in first-seen order.
-#[allow(dead_code)] // Used by `latest_quote_dates`, which the data-quality part reads.
 fn unique(ids: &[Uuid]) -> Vec<Uuid> {
     let mut seen = Vec::with_capacity(ids.len());
     for id in ids {
