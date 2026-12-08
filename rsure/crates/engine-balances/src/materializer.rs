@@ -216,7 +216,7 @@ async fn purge_stale_balances(
 /// Refreshes `accounts.balance` and `cash_balance` from the newest persisted balance not dated
 /// after today. Read back from the table to get the generated `end_*` values; a scheduled
 /// (future-dated) row that survived a race must never surface as the current balance.
-async fn update_account_info(
+pub async fn update_account_info(
     tx: &mut sqlx::PgConnection,
     account: &AccountFacts,
     today: NaiveDate,

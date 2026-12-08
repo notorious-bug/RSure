@@ -393,6 +393,47 @@ pub async fn materialize(
         .unwrap();
 }
 
+/// `create_balance`: a balance row that is entirely cash, with no flows.
+pub async fn balance_row(w: &World, account_id: Uuid, date: NaiveDate, balance: i64) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO balances (account_id, date, balance, cash_balance, currency, start_cash_balance, \
+           start_non_cash_balance, flows_factor, created_at, updated_at) \
+         SELECT a.id, $2, $3, $3, a.currency, $3, 0, CASE a.classification WHEN 'liability' THEN -1 ELSE 1 END, now(), now() \
+         FROM accounts a WHERE a.id = $1 RETURNING id",
+    )
+    .bind(account_id)
+    .bind(date)
+    .bind(d(balance))
+    .fetch_one(&*w.db)
+    .await
+    .unwrap()
+}
+
+pub async fn balance_exists(w: &World, id: Uuid) -> bool {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM balances WHERE id = $1)")
+        .bind(id)
+        .fetch_one(&*w.db)
+        .await
+        .unwrap()
+}
+
+pub async fn balance_count(w: &World, account_id: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM balances WHERE account_id = $1")
+        .bind(account_id)
+        .fetch_one(&*w.db)
+        .await
+        .unwrap()
+}
+
+/// `(balance, cash_balance)` of the account row.
+pub async fn cached_balance(w: &World, account_id: Uuid) -> (Decimal, Decimal) {
+    sqlx::query_as("SELECT balance, cash_balance FROM accounts WHERE id = $1")
+        .bind(account_id)
+        .fetch_one(&*w.db)
+        .await
+        .unwrap()
+}
+
 pub async fn balance_dates(w: &World, account_id: Uuid) -> Vec<NaiveDate> {
     sqlx::query_scalar("SELECT date FROM balances WHERE account_id = $1 ORDER BY date")
         .bind(account_id)
