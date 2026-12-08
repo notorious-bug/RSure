@@ -1,0 +1,1 @@
+//! InvestmentStatement holdings table rows.

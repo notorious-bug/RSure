@@ -1,0 +1,1 @@
+//! IncomeStatement::SpendingComparison.
