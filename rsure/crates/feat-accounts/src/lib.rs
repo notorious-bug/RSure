@@ -33,6 +33,13 @@ pub fn routes() -> Router<AppState> {
             patch(handlers::toggle_active),
         )
         .route("/accounts/{id}/sync", post(handlers::sync))
+        .route("/accounts/sync_all", post(handlers::sync_all))
+        .route("/accounts/reorder", patch(handlers::reorder))
+        .route("/accounts/{id}/set_default", patch(handlers::set_default))
+        .route(
+            "/accounts/{id}/remove_default",
+            patch(handlers::remove_default),
+        )
         .route("/depositories/new", get(handlers::new_depository))
         .route("/depositories", post(handlers::create_depository))
         .route("/depositories/{id}/edit", get(handlers::edit_depository))

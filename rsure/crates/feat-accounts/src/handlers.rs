@@ -9,7 +9,8 @@ use chrono::Utc;
 use kernel::AppState;
 use kernel::auth::flash::{self, Flash};
 use kernel::auth::{CurrentUser, cookie_key};
-use kernel::models::AccountableType;
+use kernel::models::{AccountableType, User};
+use serde_json::Value;
 use ui::i18n::t;
 use uuid::Uuid;
 
@@ -163,7 +164,13 @@ async fn render_form(
         "accounts.form.edit_title"
     };
     let message = error.as_ref().map(invalid_message);
-    let body = forms::account_form(kind, &action, method, values, message.as_deref(), creating);
+    let form = forms::account_form(kind, &action, method, values, message.as_deref(), creating);
+    let body = match id {
+        Some(id) if kind == AccountableType::Property => {
+            forms::with_property_tabs(id, "overview", form)
+        }
+        _ => form,
+    };
     let page = forms::form_page(state, current, kind, title_key, &action, body).await;
     let status = if error.is_some() {
         StatusCode::UNPROCESSABLE_ENTITY
@@ -181,6 +188,8 @@ pub(crate) async fn new_of(
     let today = current.family.local_date(Utc::now());
     let values = FormValues {
         opening_balance_date: service::default_opening_date(today).to_string(),
+        // Sure's Property defaults its area unit to square feet.
+        area_unit: "sqft".to_string(),
         ..FormValues::default()
     };
     Ok(render_form(&state, &current, kind, None, &values, None).await)
@@ -231,7 +240,8 @@ pub(crate) async fn edit_of(
         exclude_from_reports: edit.exclude_from_reports,
         year_built: edit.year_built.map(|y| y.to_string()).unwrap_or_default(),
         area_value: edit.area_value.map(|a| a.to_string()).unwrap_or_default(),
-        area_unit: edit.area_unit.unwrap_or_default(),
+        // A property with no stored unit reads as Sure's default, square feet.
+        area_unit: edit.area_unit.unwrap_or_else(|| "sqft".to_string()),
         ..FormValues::default()
     };
     Ok(render_form(&state, &current, kind, Some(id), &values, None).await)
@@ -266,7 +276,7 @@ pub(crate) async fn update_of(
         property: (kind == AccountableType::Property).then(|| property_columns(&fields)),
     };
     let today = current.family.local_date(Utc::now());
-    if !update::update_account(&state.db, current.family.id, id, kind, today, edit).await? {
+    if !update::update_account(&state, current.family.id, id, kind, today, edit).await? {
         return Ok(StatusCode::NOT_FOUND.into_response());
     }
     let notice = Flash::notice(forms::type_message("accounts.update.success", kind));
@@ -534,4 +544,173 @@ pub async fn sync(
     }
     kernel::sync::request(&state.db, id, None).await?;
     Ok(redirect(&format!("/accounts/{id}")))
+}
+
+/// Redirects to `to`, carrying `flash` to the page it lands on when there is one.
+fn redirect_with_flash(
+    state: &AppState,
+    headers: &HeaderMap,
+    flash: Option<Flash>,
+    to: &str,
+) -> Response {
+    match flash {
+        Some(flash) => (flash::set(cookies(headers, state), &flash), redirect(to)).into_response(),
+        None => redirect(to),
+    }
+}
+
+/// Whether the family's account `id` may be the transaction default: a cash or credit card account
+/// that is active and not linked to a provider, as Sure's `eligible_for_transaction_default?`.
+/// `None` when the family has no such account.
+async fn default_eligible(
+    db: &kernel::db::Db,
+    family_id: Uuid,
+    id: Uuid,
+) -> sqlx::Result<Option<bool>> {
+    let row: Option<(String, Option<String>, bool)> = sqlx::query_as(
+        "SELECT a.accountable_type, a.status, \
+            (a.plaid_account_id IS NOT NULL OR a.simplefin_account_id IS NOT NULL \
+             OR EXISTS (SELECT 1 FROM account_providers p WHERE p.account_id = a.id)) \
+           FROM accounts a WHERE a.family_id = $1 AND a.id = $2",
+    )
+    .bind(family_id)
+    .bind(id)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(|(kind, status, linked)| {
+        matches!(kind.as_str(), "Depository" | "CreditCard")
+            && status.as_deref() == Some("active")
+            && !linked
+    }))
+}
+
+/// `PATCH /accounts/:id/set_default`: makes a cash or credit card account the viewer's default for
+/// transactions. Any other account is refused with an alert, as Sure's `set_default` does.
+pub async fn set_default(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Response, kernel::AppError> {
+    let Some(eligible) = default_eligible(&state.db, current.family.id, id).await? else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    let flash = if eligible {
+        sqlx::query(
+            "UPDATE users SET default_account_id = $2, updated_at = (now() AT TIME ZONE 'utc') \
+              WHERE id = $1",
+        )
+        .bind(current.user.id)
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+        None
+    } else {
+        Some(Flash::alert(t("accounts.set_default.depository_only")))
+    };
+    Ok(redirect_with_flash(&state, &headers, flash, "/accounts"))
+}
+
+/// `PATCH /accounts/:id/remove_default`: clears the viewer's default account, as Sure does.
+pub async fn remove_default(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Response, kernel::AppError> {
+    if accounts::find_for_family(&state.db, current.family.id, id)
+        .await?
+        .is_none()
+    {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    }
+    sqlx::query(
+        "UPDATE users SET default_account_id = NULL, updated_at = (now() AT TIME ZONE 'utc') \
+          WHERE id = $1",
+    )
+    .bind(current.user.id)
+    .execute(&state.db)
+    .await?;
+    Ok(redirect_with_flash(&state, &headers, None, "/accounts"))
+}
+
+/// `POST /accounts/sync_all`: requests a sync for every account of the family, then back to the
+/// list.
+pub async fn sync_all(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    headers: HeaderMap,
+) -> Result<Response, kernel::AppError> {
+    let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM accounts WHERE family_id = $1")
+        .bind(current.family.id)
+        .fetch_all(&state.db)
+        .await?;
+    for id in ids {
+        kernel::sync::request(&state.db, id, None).await?;
+    }
+    let notice = Flash::notice(t("accounts.sync_all.syncing"));
+    Ok(redirect_with_flash(
+        &state,
+        &headers,
+        Some(notice),
+        "/accounts",
+    ))
+}
+
+/// `snake_case` group key to its Rails class name, as `credit_card` to `CreditCard`.
+fn camel_case(snake: &str) -> String {
+    snake
+        .split('_')
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().chain(chars).collect(),
+                None => String::new(),
+            }
+        })
+        .collect()
+}
+
+/// `PATCH /accounts/reorder`: stores the drag-and-drop order of one account group for the viewer,
+/// as Sure's `reorder` does. Only the family's accounts of that group are kept, up to 500.
+pub async fn reorder(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Form(fields): Form<Fields>,
+) -> Result<Response, kernel::AppError> {
+    let group = field(&fields, "group").unwrap_or_default().to_string();
+    let Some(kind) = AccountableType::parse(&camel_case(&group)) else {
+        return Ok(StatusCode::UNPROCESSABLE_ENTITY.into_response());
+    };
+    let requested: Vec<Uuid> = fields
+        .iter()
+        .filter(|(key, _)| key == "account_ids[]" || key == "account_ids")
+        .filter_map(|(_, value)| value.parse().ok())
+        .take(500)
+        .collect();
+    let owned: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM accounts WHERE family_id = $1 AND accountable_type = $2 AND id = ANY($3)",
+    )
+    .bind(current.family.id)
+    .bind(kind.as_str())
+    .bind(&requested)
+    .fetch_all(&state.db)
+    .await?;
+    let ordered: Vec<String> = requested
+        .iter()
+        .filter(|id| owned.contains(id))
+        .map(Uuid::to_string)
+        .collect();
+
+    User::with_locked_preferences(&state.db, current.user.id, move |prefs| {
+        let mut order = prefs
+            .get("manual_account_order")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        order.insert(group, Value::from(ordered));
+        prefs.insert("manual_account_order".to_string(), Value::Object(order));
+    })
+    .await?;
+    Ok(StatusCode::OK.into_response())
 }

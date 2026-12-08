@@ -3,10 +3,14 @@
 //! transaction, and the account is queued for a sync.
 
 use chrono::{NaiveDate, Utc};
+use kernel::AppState;
+use kernel::hooks::{EntryChange, EntryChanged};
 use kernel::models::AccountableType;
 use rust_decimal::Decimal;
 use sqlx::AssertSqlSafe;
 use uuid::Uuid;
+
+use crate::service::fire_entry_changed;
 
 /// The values an edit form submits. `balance` is `None` when the form leaves it out.
 #[derive(Debug, Clone, PartialEq)]
@@ -56,8 +60,9 @@ pub const CURRENT_ANCHOR_NAME: &str = "Current balance";
 
 /// Applies `edit` to the account `account_id` of `family_id`. `today` is the family's local date,
 /// the day a changed balance is written on. Returns `false` when the family has no such account.
+/// A changed balance fires an entry-changed event for its new anchor, once the edit has committed.
 pub async fn update_account(
-    db: &kernel::db::Db,
+    state: &AppState,
     family_id: Uuid,
     account_id: Uuid,
     kind: AccountableType,
@@ -65,7 +70,7 @@ pub async fn update_account(
     edit: AccountEdit,
 ) -> anyhow::Result<bool> {
     let now = Utc::now().naive_utc();
-    let mut tx = db.begin().await?;
+    let mut tx = state.db.begin().await?;
 
     let row: Option<(Uuid, String, Decimal)> = sqlx::query_as(
         "SELECT accountable_id, COALESCE(currency, ''), COALESCE(balance, 0) \
@@ -110,8 +115,11 @@ pub async fn update_account(
         write_property_columns(&mut tx, accountable_id, columns, now).await?;
     }
 
+    let mut new_anchor = None;
     if let Some(new_balance) = edit.balance.filter(|new| *new != balance) {
-        write_current_anchor(&mut tx, account_id, &currency, new_balance, today, now).await?;
+        new_anchor = Some(
+            write_current_anchor(&mut tx, account_id, &currency, new_balance, today, now).await?,
+        );
         sqlx::query(
             "UPDATE accounts SET balance = $2, cash_balance = $2, updated_at = $3 WHERE id = $1",
         )
@@ -124,9 +132,24 @@ pub async fn update_account(
 
     kernel::sync::request_in(&mut tx, account_id, None, now).await?;
     tx.commit().await?;
+
+    if let Some(entry_id) = new_anchor {
+        fire_entry_changed(
+            state,
+            EntryChanged {
+                family_id,
+                account_id,
+                entry_id,
+                change: EntryChange::Created,
+                date: today,
+            },
+        )
+        .await;
+    }
     Ok(true)
 }
 
+/// Writes the current-balance anchor and its entry, returning the entry's id.
 async fn write_current_anchor(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     account_id: Uuid,
@@ -134,8 +157,9 @@ async fn write_current_anchor(
     balance: Decimal,
     date: NaiveDate,
     now: chrono::NaiveDateTime,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Uuid> {
     let valuation_id = Uuid::new_v4();
+    let entry_id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO valuations (id, kind, created_at, updated_at) \
          VALUES ($1, 'current_anchor', $2, $2)",
@@ -149,7 +173,7 @@ async fn write_current_anchor(
              entryable_id, created_at, updated_at) \
          VALUES ($1, $2, $3, $4, $5, $6, 'Valuation', $7, $8, $8)",
     )
-    .bind(Uuid::new_v4())
+    .bind(entry_id)
     .bind(account_id)
     .bind(balance)
     .bind(currency)
@@ -159,5 +183,5 @@ async fn write_current_anchor(
     .bind(now)
     .execute(&mut **tx)
     .await?;
-    Ok(())
+    Ok(entry_id)
 }

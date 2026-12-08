@@ -108,6 +108,27 @@ en:
       year_built_label: Year built
       area_value_label: Area
       area_unit_label: Area unit
+      property_type_label: Property type
+      property_subtype_prompt: Select type
+      property_subtypes:
+        single_family_home: Single Family Home
+        multi_family_home: Multi-Family Home
+        condominium: Condominium
+        townhouse: Townhouse
+        investment_property: Investment Property
+        second_home: Second Home
+        apartment: Apartment
+        plot: Plot / Land
+        commercial: Commercial Property
+        agri_land: Agricultural Land
+      area_units:
+        sqft: Square Feet
+        sqm: Square Meters
+      tabs:
+        aria_label: Property details
+        overview: Overview
+        address: Address
+        value: Value
       address:
         line1_label: Address line 1
         line2_label: Address line 2
