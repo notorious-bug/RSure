@@ -107,7 +107,7 @@ async fn updating_a_property_changes_its_year_built() {
 }
 
 #[tokio::test]
-async fn updating_the_balance_writes_a_current_anchor() {
+async fn updating_the_balance_records_a_reconciliation_for_today() {
     let app = SignedIn::new().await;
     let id = create_property(&app).await;
 
@@ -123,7 +123,7 @@ async fn updating_the_balance_writes_a_current_anchor() {
     assert_eq!(location(&response), format!("/accounts/{id}"));
     let anchors: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM entries e JOIN valuations v ON v.id = e.entryable_id \
-          WHERE e.account_id = $1 AND v.kind = 'current_anchor'",
+          WHERE e.account_id = $1 AND v.kind = 'reconciliation'",
     )
     .bind(id)
     .fetch_one(&*app.db)

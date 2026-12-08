@@ -2,6 +2,7 @@
 //! for the scope and the Sure files it ports.
 
 mod accounts;
+mod balances;
 mod forms;
 mod handlers;
 mod index;
