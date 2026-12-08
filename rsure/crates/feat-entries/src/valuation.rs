@@ -164,6 +164,22 @@ pub async fn update(
     Ok((jar, redirect(&format!("/accounts/{account_id}"))).into_response())
 }
 
+/// `DELETE /valuations/:id`: removes a valuation, then returns to its account. Another family's
+/// valuation, or an id that is not a valuation, is a 404.
+pub async fn destroy(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    jar: SignedCookieJar,
+    Path(id): Path<Uuid>,
+) -> Result<Response, kernel::AppError> {
+    let Some(account_id) = service::delete_valuation(&state, current.family.id, id).await? else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+
+    let jar = flash::set(jar, &Flash::notice(t("entries.destroy.success")));
+    Ok((jar, redirect(&format!("/accounts/{account_id}"))).into_response())
+}
+
 fn redirect(path: &str) -> Response {
     (StatusCode::FOUND, [(header::LOCATION, path.to_string())]).into_response()
 }

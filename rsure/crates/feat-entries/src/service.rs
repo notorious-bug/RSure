@@ -624,6 +624,48 @@ pub async fn update_valuation_notes(
     Ok(Some(account_id))
 }
 
+/// Deletes a valuation of `family_id` and requests a sync of its account from its date. Returns
+/// the account, or `None` when `entry_id` is not one of the family's valuations.
+pub async fn delete_valuation(
+    state: &AppState,
+    family_id: Uuid,
+    entry_id: Uuid,
+) -> anyhow::Result<Option<Uuid>> {
+    let now = Utc::now().naive_utc();
+    let mut tx = state.db.begin().await?;
+    let row: Option<(Uuid, NaiveDate)> = sqlx::query_as(
+        "SELECT e.account_id, e.date FROM entries e \
+         JOIN accounts a ON a.id = e.account_id \
+         WHERE e.id = $1 AND a.family_id = $2 AND e.entryable_type = 'Valuation' \
+         FOR UPDATE OF e",
+    )
+    .bind(entry_id)
+    .bind(family_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((account_id, date)) = row else {
+        return Ok(None);
+    };
+
+    sqlx::query("DELETE FROM entries WHERE id = $1")
+        .bind(entry_id)
+        .execute(&mut *tx)
+        .await?;
+    sync::request_in(&mut tx, account_id, Some(date), now).await?;
+    tx.commit().await?;
+
+    publish(
+        state,
+        family_id,
+        account_id,
+        entry_id,
+        EntryChange::Deleted,
+        date,
+    )
+    .await;
+    Ok(Some(account_id))
+}
+
 /// Fires `EntryChanged` after a commit. Hook failures are logged, not returned: the write has
 /// already happened.
 async fn publish(

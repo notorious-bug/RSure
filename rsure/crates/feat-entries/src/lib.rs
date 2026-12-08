@@ -14,7 +14,10 @@ pub fn routes() -> axum::Router<AppState> {
     axum::Router::new()
         .route("/valuations/new", get(valuation::new))
         .route("/valuations", post(valuation::create))
-        .route("/valuations/{id}", patch(valuation::update))
+        .route(
+            "/valuations/{id}",
+            patch(valuation::update).delete(valuation::destroy),
+        )
         .route("/transactions", get(index::index).post(form::create))
         .route("/transactions/new", get(form::new))
         .route("/transactions/bulk_update", post(bulk::update))

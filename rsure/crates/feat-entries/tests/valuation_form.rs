@@ -207,3 +207,62 @@ async fn an_unknown_valuation_is_not_found() {
 
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn deleting_a_valuation_removes_it_and_returns_to_the_account() {
+    let app = SignedIn::new().await;
+    let account = identify("depository");
+    let entry = create_valuation(
+        &app.state,
+        family_id(),
+        NewValuation {
+            account_id: account,
+            date: NaiveDate::from_ymd_opt(2026, 4, 6).unwrap(),
+            amount: Decimal::from_str("410").unwrap(),
+            currency: "USD".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let response = app
+        .send(Method::DELETE, &format!("/valuations/{entry}"), "")
+        .await;
+
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(
+        response.headers()["location"].to_str().unwrap(),
+        format!("/accounts/{account}")
+    );
+    assert_eq!(valuation_count(&app, "2026-04-06").await, 0);
+}
+
+#[tokio::test]
+async fn another_familys_valuation_is_not_deleted() {
+    let app = SignedIn::new().await;
+    let account = account_in_other_family(&app).await;
+    let entry = create_valuation(
+        &app.state,
+        other_family_id(),
+        NewValuation {
+            account_id: account,
+            date: NaiveDate::from_ymd_opt(2026, 4, 7).unwrap(),
+            amount: Decimal::from_str("220").unwrap(),
+            currency: "USD".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let response = app
+        .send(Method::DELETE, &format!("/valuations/{entry}"), "")
+        .await;
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM entries WHERE id = $1")
+        .bind(entry)
+        .fetch_one(&*app.db)
+        .await
+        .unwrap();
+    assert_eq!(remaining, 1);
+}
