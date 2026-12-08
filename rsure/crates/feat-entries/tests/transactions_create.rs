@@ -128,3 +128,41 @@ async fn a_created_transaction_appears_on_the_list() {
 
     assert!(html.contains("Lunch"), "{html}");
 }
+
+#[tokio::test]
+async fn a_successful_create_sets_the_created_flash() {
+    let app = SignedIn::new().await;
+
+    let response = app
+        .send(Method::POST, "/transactions", &lunch(&checking()))
+        .await;
+
+    let flash: Vec<String> = response
+        .headers()
+        .get_all(axum::http::header::SET_COOKIE)
+        .iter()
+        .map(|value| value.to_str().unwrap().to_string())
+        .collect();
+    assert!(
+        flash
+            .iter()
+            .any(|cookie| cookie.starts_with("_rsure_flash=")),
+        "{flash:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_create_sets_no_flash() {
+    let app = SignedIn::new().await;
+    let fields = lunch(&checking()).replace("entry%5Bname%5D=Lunch", "entry%5Bname%5D=");
+
+    let response = app.send(Method::POST, "/transactions", &fields).await;
+
+    assert!(
+        response
+            .headers()
+            .get_all(axum::http::header::SET_COOKIE)
+            .iter()
+            .all(|value| !value.to_str().unwrap().starts_with("_rsure_flash=")),
+    );
+}

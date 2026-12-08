@@ -6,9 +6,11 @@
 use askama::Template;
 use axum::extract::{Query, State};
 use axum::response::{Html as HtmlResponse, IntoResponse, Response};
+use axum_extra::extract::cookie::SignedCookieJar;
 use chrono::NaiveDate;
 use kernel::AppState;
 use kernel::auth::CurrentUser;
+use kernel::auth::flash;
 use kernel::money::Money;
 use rust_decimal::Decimal;
 use sqlx::{Postgres, QueryBuilder};
@@ -263,8 +265,10 @@ async fn account_names(state: &AppState, family_id: Uuid) -> anyhow::Result<Vec<
 pub async fn index(
     State(state): State<AppState>,
     current: CurrentUser,
+    jar: SignedCookieJar,
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Result<Response, kernel::AppError> {
+    let (jar, flash) = flash::take(jar);
     let filters = Filters::from_pairs(&pairs);
     let (page, per_page) = paging(&pairs);
     let family_id = current.family.id;
@@ -324,11 +328,12 @@ pub async fn index(
     let title = ui::i18n::t("transactions.index.title");
     let layout = Layout::for_request(&state, &current)
         .await
-        .path("/transactions");
+        .path("/transactions")
+        .flash(&flash);
     let page_view = Page::new(Html::raw(body))
         .title(&title)
         .breadcrumbs(&[("Home", Some("/")), (title.as_str(), None)]);
-    Ok(HtmlResponse(layout.application(&page_view).0).into_response())
+    Ok((jar, HtmlResponse(layout.application(&page_view).0)).into_response())
 }
 
 struct AccountOption {

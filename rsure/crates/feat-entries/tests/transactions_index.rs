@@ -140,9 +140,7 @@ async fn an_unsupported_per_page_falls_back_to_the_default() {
 async fn the_list_needs_a_signed_in_user() {
     let app = SignedIn::new().await;
 
-    let response = app
-        .send_anonymously(axum::http::Method::GET, "/transactions", "")
-        .await;
+    let response = app.get_anonymously("/transactions").await;
 
     assert_ne!(response.status(), StatusCode::OK);
 }

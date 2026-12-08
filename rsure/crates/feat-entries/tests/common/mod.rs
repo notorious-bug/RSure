@@ -1,6 +1,7 @@
 //! Setup shared by the route tests: a fixture database, a signed-in session of the fixture
 //! family's admin, and requests sent the way a browser sends them (cookie and authenticity token).
-//! Copied from WS-10's `feat-accounts/tests/common`; the kernel will get a shared helper later.
+//! The router is wrapped the way `app::app()` wraps feature routes: sign-in and CSRF through
+//! `kernel::auth::protect`, and the request locale and time zone through `ui::context::layer`.
 
 #![allow(dead_code)]
 
@@ -23,6 +24,11 @@ use uuid::Uuid;
 /// The fixture family that owns the accounts the tests read.
 pub fn family_id() -> Uuid {
     identify("dylan_family")
+}
+
+/// A second family, with no accounts in the fixtures.
+pub fn other_family_id() -> Uuid {
+    identify("empty")
 }
 
 pub struct SignedIn {
@@ -64,7 +70,11 @@ impl SignedIn {
         let cookie = set_cookie.split(';').next().unwrap().to_string();
         let token = csrf::token(&state.config.secret_key_base, session.id);
         SignedIn {
-            router: feat_entries::routes().with_state(state.clone()),
+            router: kernel::auth::protect(
+                ui::context::layer(feat_entries::routes(), &state),
+                &state,
+            )
+            .with_state(state.clone()),
             db,
             state,
             cookie,
@@ -85,23 +95,17 @@ impl SignedIn {
             .unwrap()
     }
 
-    /// Sends a GET with no session cookie, as a signed-out browser would.
-    pub async fn send_anonymously(&self, method: Method, path: &str, _extra: &str) -> Response {
+    /// A GET with no session cookie, as a signed-out browser sends it.
+    pub async fn get_anonymously(&self, path: &str) -> Response {
         self.router
             .clone()
-            .oneshot(
-                Request::builder()
-                    .method(method)
-                    .uri(path)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+            .oneshot(Request::get(path).body(Body::empty()).unwrap())
             .await
             .unwrap()
     }
 
     /// Sends `method` to `path` with the authenticity token and `extra` form fields (already
-    /// URL-encoded, such as `entry[name]=Coffee`).
+    /// URL-encoded, such as `entry%5Bname%5D=Coffee`).
     pub async fn send(&self, method: Method, path: &str, extra: &str) -> Response {
         let body = if extra.is_empty() {
             format!("authenticity_token={}", self.token)

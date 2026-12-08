@@ -6,9 +6,11 @@ use askama::Template;
 use axum::extract::{Form, Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::{Html as HtmlResponse, IntoResponse, Response};
+use axum_extra::extract::cookie::SignedCookieJar;
 use chrono::NaiveDate;
 use kernel::AppState;
-use kernel::auth::{CurrentUser, csrf};
+use kernel::auth::CurrentUser;
+use kernel::auth::flash::{self, Flash};
 use kernel::models::TransactionKind;
 use kernel::money::Money;
 use kernel::period::today_in;
@@ -208,25 +210,30 @@ fn redirect(path: &str) -> Response {
 pub async fn new(
     State(state): State<AppState>,
     current: CurrentUser,
+    jar: SignedCookieJar,
 ) -> Result<Response, kernel::AppError> {
+    let (jar, flash) = flash::take(jar);
     let draft = Draft::new_for(
         current.family.timezone.as_deref(),
         current.family.currency.as_deref(),
     );
-    render(
+    let response = render(
         &state,
         &current,
         &draft,
         Target::New,
         Vec::new(),
         StatusCode::OK,
+        &flash,
     )
-    .await
+    .await?;
+    Ok((jar, response).into_response())
 }
 
 pub async fn create(
     State(state): State<AppState>,
     current: CurrentUser,
+    jar: SignedCookieJar,
     Form(fields): Form<Fields>,
 ) -> Result<Response, kernel::AppError> {
     let draft = Draft::from_fields(&fields);
@@ -234,7 +241,8 @@ pub async fn create(
         Ok(input) => {
             let account_id = input.account_id;
             service::create_transaction(&state, current.family.id, input).await?;
-            Ok(redirect(&format!("/accounts/{account_id}")))
+            let jar = flash::set(jar, &Flash::notice(t("transactions.create.created")));
+            Ok((jar, redirect(&format!("/accounts/{account_id}"))).into_response())
         }
         Err(errors) => {
             render(
@@ -244,6 +252,7 @@ pub async fn create(
                 Target::New,
                 errors,
                 StatusCode::UNPROCESSABLE_ENTITY,
+                &Flash::default(),
             )
             .await
         }
@@ -309,20 +318,24 @@ struct StoredRow {
 pub async fn edit(
     State(state): State<AppState>,
     current: CurrentUser,
+    jar: SignedCookieJar,
     Path(id): Path<Uuid>,
 ) -> Result<Response, kernel::AppError> {
+    let (jar, flash) = flash::take(jar);
     let Some((_, draft)) = load_draft(&state, current.family.id, id).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
-    render(
+    let response = render(
         &state,
         &current,
         &draft,
         Target::Edit(id),
         Vec::new(),
         StatusCode::OK,
+        &flash,
     )
-    .await
+    .await?;
+    Ok((jar, response).into_response())
 }
 
 /// `PATCH /transactions/:id`. The account cannot change: the service keeps the entry in its
@@ -330,6 +343,7 @@ pub async fn edit(
 pub async fn update(
     State(state): State<AppState>,
     current: CurrentUser,
+    jar: SignedCookieJar,
     Path(id): Path<Uuid>,
     Form(fields): Form<Fields>,
 ) -> Result<Response, kernel::AppError> {
@@ -341,7 +355,8 @@ pub async fn update(
     let errors = match outcome {
         Ok(input) if input.account_id == stored_account => {
             service::update_transaction(&state, current.family.id, id, input).await?;
-            return Ok(redirect(&format!("/accounts/{stored_account}")));
+            let jar = flash::set(jar, &Flash::notice(t("transactions.update.updated")));
+            return Ok((jar, redirect(&format!("/accounts/{stored_account}"))).into_response());
         }
         Ok(_) => vec![format!(
             "{} {}",
@@ -357,6 +372,7 @@ pub async fn update(
         Target::Edit(id),
         errors,
         StatusCode::UNPROCESSABLE_ENTITY,
+        &Flash::default(),
     )
     .await
 }
@@ -365,13 +381,15 @@ pub async fn update(
 pub async fn destroy(
     State(state): State<AppState>,
     current: CurrentUser,
+    jar: SignedCookieJar,
     Path(id): Path<Uuid>,
 ) -> Result<Response, kernel::AppError> {
     let Some((account_id, _)) = load_draft(&state, current.family.id, id).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
     service::delete_transaction(&state, current.family.id, id).await?;
-    Ok(redirect(&format!("/accounts/{account_id}")))
+    let jar = flash::set(jar, &Flash::notice(t("entries.destroy.success")));
+    Ok((jar, redirect(&format!("/accounts/{account_id}"))).into_response())
 }
 
 /// Which form the page shows: a new transaction or an edit of one.
@@ -415,6 +433,7 @@ async fn render(
     target: Target,
     errors: Vec<String>,
     status: StatusCode,
+    flash: &Flash,
 ) -> Result<Response, kernel::AppError> {
     let family_id = current.family.id;
     let (title, action, editing) = match target {
@@ -449,7 +468,7 @@ async fn render(
         title,
         action,
         editing,
-        csrf_token: csrf::token(&state.config.secret_key_base, current.session.id),
+        csrf_token: ui::context::csrf_token().unwrap_or_default(),
         errors,
         name: draft.name.clone(),
         date: draft.date.clone(),
@@ -480,7 +499,8 @@ async fn render(
 
     let layout = Layout::for_request(state, current)
         .await
-        .path("/transactions/new");
+        .path("/transactions/new")
+        .flash(flash);
     let page = Page::new(Html::raw(body))
         .title(&t("transactions.new.new_transaction"))
         .breadcrumbs(&[("Home", Some("/")), ("Transactions", Some("/transactions"))]);
