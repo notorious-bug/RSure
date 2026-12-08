@@ -208,6 +208,32 @@ Deferred: family-currency trends (FX workstream):
 Deferred: icon picker (logo workstream):
 - "edit form leaves out the icon picker, which property updates do not save".
 
+## Accounts controller tests (classification)
+
+Source: `test/controllers/accounts_controller_test.rb` (184 tests, 2670 lines). Classified by area, in file order. Nothing in this section is ported yet; the manual-account areas are pending, not deferred.
+
+Deferred, provider-linked or other workstream (by the test areas and Sure line numbers):
+- Provider connection cards on the index, including Plaid, SimpleFIN, Trading 212, Kraken, IBKR, on-chain wallets, Trade Republic, SnapTrade (lines 22–253, 569–627): provider workstreams.
+- Partial-member sharing on the index cards and connection banners (lines 253–531, 2449–2524): sharing workstream.
+- Provider-linked unlink, select_provider, SnapTrade and legacy unlink (lines 2153–2425): provider workstreams.
+- Plaid sync-all and orchestration (lines 1250–1263): provider workstream.
+- Linked-account balance updates and their filter (lines 1014–1097): linked accounts, provider workstream.
+- Statements tab (lines 1365–1484): statements workstream.
+- Logo options (lines 2267–2327): logo workstream.
+
+Pending, WS-10 scope, not yet ported (manual-account behaviour whose routes or views are not built in Rust yet):
+- Index: empty states, excluded-from-reports indicator, whole-row clicks, Plaid add-accounts wording (lines 14–215, 553–568, 2225–2260 toggles).
+- Show: reconciliation indicator, status for positions below zero, scheduled balance tooltips, custom date range chart, activity filters and badges, clear_filter, search carry-over, per_page memory (lines 105–131, 644–720, 733–1243, 1849–1907).
+- Reconciliation: reconcile_all and its guards, bulk reconciliation visibility, reconciliation filter on manual accounts (lines 777–1000).
+- Split and trade rows, N+1 query guards on show (lines 1272–1343).
+- Credit card overview tab, statement cycle, APR, minimum, cycle and payment messages (lines 1493–1797): credit card workstream UI, pending.
+- Investment gains chart and loan payoff projection (lines 1827–1838); activity privacy marking and excluded entries (1807–1826).
+- Destroy (lines 2082–2116): account deletion is deferred by the coordinator's constraint.
+- Set default and remove default, reorder and the sidebar drag handles (lines 2339–2366, 2537–2561).
+- Sparklines controller and cache-version tests (lines 1933–2073): sparkline routes exist; the controller cases are pending.
+- Sidebar fragment and the setup-CTA visibility tests (lines 2426–2448, 2630–2670): sidebar workstream, pending.
+- Account sync and should-get tests (lines 639, 1933): pending, the sync route exists.
+
 ## Sure source map
 
 <!-- SOURCE-MAP:START -->
