@@ -66,7 +66,19 @@ pub struct Filters {
     pub categories: Vec<String>,
     /// Merchant names, plus `Merchant::NO_MERCHANT_FILTER_VALUE` for the No merchant bucket.
     pub merchants: Vec<String>,
+    /// Reconciliation statuses to keep. Only manual accounts have them, so synced accounts never
+    /// match (Sure's `apply_reconcile_status_filter`).
+    pub reconcile_statuses: Vec<String>,
+    /// Sure's `active_accounts_only`: on by default, and `false` also lists disabled accounts.
+    /// `from_pairs` sets the default; `Default` alone leaves it off.
+    pub active_accounts_only: bool,
+    /// Sure's `search_merchant_names`: the free-text search also matches the merchant's name. The
+    /// web list never sets it, so only callers that build `Filters` directly turn it on.
+    pub search_merchant_names: bool,
 }
+
+/// The reconciliation statuses of `Entry.reconciled_statuses` in Sure, in their order.
+const RECONCILE_STATUSES: [&str; 3] = ["unreconciled", "cleared", "reconciled"];
 
 /// Sure's `amount_operator`: the absolute amount equals (within a cent), is less than, or is
 /// greater than the filter amount.
@@ -107,13 +119,26 @@ const UNCATEGORIZED_EXCLUDED_KINDS_SQL: &str = "('funds_movement', 'cc_payment')
 impl Filters {
     /// Reads `q[...]` keys from the raw query pairs. Repeated keys (`q[types][]`) accumulate.
     pub fn from_pairs(pairs: &[(String, String)]) -> Self {
-        let mut filters = Self::default();
+        let mut filters = Self {
+            active_accounts_only: true,
+            ..Self::default()
+        };
         let mut amount_text_value = None;
         let mut amount_operator_value = None;
         for (key, value) in pairs {
             let value = value.trim();
             match key.as_str() {
                 "q[search]" => filters.search = value.to_string(),
+                "q[reconcile_status][]"
+                    if RECONCILE_STATUSES.contains(&value)
+                        && !filters.reconcile_statuses.iter().any(|s| s == value) =>
+                {
+                    filters.reconcile_statuses.push(value.to_string())
+                }
+                // A blank value keeps the default, as Sure's boolean attribute does.
+                "q[active_accounts_only]" if !value.is_empty() => {
+                    filters.active_accounts_only = !matches!(value, "false" | "0")
+                }
                 "q[start_date]" => filters.start_date = parse_date(value),
                 "q[end_date]" => filters.end_date = parse_date(value),
                 "q[accounts][]" if !value.is_empty() => filters.accounts.push(value.to_string()),
@@ -169,6 +194,12 @@ impl Filters {
         }
         for merchant in &self.merchants {
             pairs.push(("q[merchants][]".into(), merchant.clone()));
+        }
+        for status in &self.reconcile_statuses {
+            pairs.push(("q[reconcile_status][]".into(), status.clone()));
+        }
+        if !self.active_accounts_only {
+            pairs.push(("q[active_accounts_only]".into(), "false".into()));
         }
         pairs
     }
@@ -230,9 +261,30 @@ fn push_scope(qb: &mut QueryBuilder<Postgres>, family_id: Uuid, filters: &Filter
     .push(" AND e.entryable_type = 'Transaction'");
 
     if !filters.search.is_empty() {
-        qb.push(" AND strpos(lower(e.name), lower(")
+        // Sure's EntrySearch.apply_search_filter: a case-insensitive match on the name, or on the
+        // merchant's name when `search_merchant_names` is on.
+        qb.push(" AND (strpos(lower(e.name), lower(")
             .push_bind(filters.search.clone())
             .push(")) > 0");
+        if filters.search_merchant_names {
+            qb.push(" OR strpos(lower(m.name), lower(")
+                .push_bind(filters.search.clone())
+                .push(")) > 0");
+        }
+        qb.push(")");
+    }
+    if filters.active_accounts_only {
+        qb.push(" AND a.status IN ('draft', 'active')");
+    }
+    if !filters.reconcile_statuses.is_empty() {
+        // Sure's Transaction::Search.apply_reconcile_status_filter: manual accounts only, so a
+        // linked account (which defaults to unreconciled) never matches.
+        qb.push(" AND e.reconciled_status = ANY(")
+            .push_bind(filters.reconcile_statuses.clone())
+            .push(") AND a.plaid_account_id IS NULL AND a.simplefin_account_id IS NULL")
+            .push(
+                " AND NOT EXISTS (SELECT 1 FROM account_providers ap WHERE ap.account_id = a.id)",
+            );
     }
     if let Some(start) = filters.start_date {
         qb.push(" AND e.date >= ").push_bind(start);
@@ -514,6 +566,14 @@ fn badges(filters: &Filters) -> Vec<Badge> {
             href: href_for(&without),
         });
     }
+    for status in &filters.reconcile_statuses {
+        let mut without = filters.clone();
+        without.reconcile_statuses.retain(|s| s != status);
+        badges.push(Badge {
+            label: t(&format!("transactions.reconcile.statuses.{status}")),
+            href: href_for(&without),
+        });
+    }
     if let Some(start) = filters.start_date {
         let mut without = filters.clone();
         without.start_date = None;
@@ -746,8 +806,20 @@ pub async fn index(
     })
     .collect();
 
+    let reconcile_options = RECONCILE_STATUSES
+        .iter()
+        .map(|status| FilterOption {
+            value: status.to_string(),
+            label: t(&format!("transactions.reconcile.statuses.{status}")),
+            selected: filters.reconcile_statuses.iter().any(|s| s == status),
+        })
+        .collect();
+
     let view = IndexView {
         title: t("transactions.index.title"),
+        reconcile_label: t("transactions.searches.filters.reconcile_status"),
+        reconcile_options,
+        active_accounts_only: filters.active_accounts_only,
         amount_filter_label: t("transactions.searches.menu.amount_filter"),
         amount_value: filters
             .amount
@@ -847,6 +919,9 @@ struct TypeOption {
 #[template(path = "transactions/index.html")]
 struct IndexView {
     title: String,
+    reconcile_label: String,
+    reconcile_options: Vec<FilterOption>,
+    active_accounts_only: bool,
     income_label: String,
     expenses_label: String,
     income_total: String,

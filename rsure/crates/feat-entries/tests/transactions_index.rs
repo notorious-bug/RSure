@@ -10,6 +10,7 @@ use kernel::models::TransactionKind;
 use kernel::test_support::identify;
 use rust_decimal::Decimal;
 use std::str::FromStr;
+use uuid::Uuid;
 
 fn date(text: &str) -> NaiveDate {
     NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
@@ -93,6 +94,75 @@ async fn the_date_range_keeps_rows_inside_it() {
 
     assert!(html.contains("Coffee shop"), "{html}");
     assert!(!html.contains("Paycheck"), "{html}");
+}
+
+#[tokio::test]
+async fn disabled_accounts_are_hidden_unless_the_filter_is_turned_off() {
+    let app = SignedIn::new().await;
+    seed(&app).await;
+    sqlx::query("UPDATE accounts SET status = 'disabled' WHERE id = $1")
+        .bind(identify("depository"))
+        .execute(&*app.db)
+        .await
+        .unwrap();
+
+    let hidden = body(app.get("/transactions").await).await;
+    let shown = body(
+        app.get("/transactions?q%5Bactive_accounts_only%5D=false")
+            .await,
+    )
+    .await;
+
+    assert!(!hidden.contains("Coffee shop"), "{hidden}");
+    assert!(shown.contains("Coffee shop"), "{shown}");
+}
+
+#[tokio::test]
+async fn the_reconcile_filter_keeps_the_chosen_statuses() {
+    let app = SignedIn::new().await;
+    seed(&app).await;
+    sqlx::query("UPDATE entries SET reconciled_status = 'reconciled' WHERE name = 'Coffee shop'")
+        .execute(&*app.db)
+        .await
+        .unwrap();
+
+    let html = body(
+        app.get("/transactions?q%5Breconcile_status%5D%5B%5D=reconciled")
+            .await,
+    )
+    .await;
+
+    assert!(html.contains("Coffee shop"), "{html}");
+    assert!(!html.contains("Paycheck"), "{html}");
+}
+
+#[tokio::test]
+async fn the_reconcile_filter_skips_synced_accounts() {
+    let app = SignedIn::new().await;
+    seed(&app).await;
+    sqlx::query("UPDATE entries SET reconciled_status = 'reconciled' WHERE name = 'Coffee shop'")
+        .execute(&*app.db)
+        .await
+        .unwrap();
+    // A bank link makes the account synced, whatever the entries' own status says.
+    sqlx::query(
+        "INSERT INTO account_providers (id, account_id, created_at, provider_id, provider_type, updated_at) \
+         VALUES ($1, $2, now(), $3, 'SimplefinAccount', now())",
+    )
+    .bind(Uuid::new_v4())
+    .bind(identify("depository"))
+    .bind(Uuid::new_v4())
+    .execute(&*app.db)
+    .await
+    .unwrap();
+
+    let html = body(
+        app.get("/transactions?q%5Breconcile_status%5D%5B%5D=reconciled")
+            .await,
+    )
+    .await;
+
+    assert!(!html.contains("Coffee shop"), "{html}");
 }
 
 #[tokio::test]
