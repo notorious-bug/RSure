@@ -47,10 +47,21 @@ pub const DEPOSITORY_SUBTYPES: &[&str] =
     &["cash", "checking", "savings", "hsa", "cd", "money_market"];
 
 /// Sure's `Property::SUBTYPES`, in its order.
-pub const PROPERTY_SUBTYPES: &[&str] = &["apartment", "plot", "commercial", "rented", "agri_land"];
+pub const PROPERTY_SUBTYPES: &[&str] = &[
+    "single_family_home",
+    "multi_family_home",
+    "condominium",
+    "townhouse",
+    "investment_property",
+    "second_home",
+    "apartment",
+    "plot",
+    "commercial",
+    "agri_land",
+];
 
-/// The area units a property's area is measured in. The stored values are this crate's; they are
-/// not yet checked against Sure's.
+/// The area units a property's area is measured in, as Sure's overview form submits them. Sure's
+/// model defaults to `sqft`.
 pub const AREA_UNITS: &[&str] = &["sqft", "sqm"];
 
 /// The subtype select a type's form shows: its subtypes, the select's label key and the prefix of
@@ -181,18 +192,17 @@ pub fn account_form(
             );
         }
         if let Some((keys, label, prefix)) = subtype_options(kind) {
-            body.push_str(
-                &select(
-                    &subtype_field,
-                    "subtype",
-                    prefix,
-                    keys,
-                    &Field::new()
-                        .label(&t(label))
-                        .selected(&values.subtype),
-                )
-                .0,
-            );
+            // Sure's overview asks a property's type with a prompt and as required.
+            let mut field = Field::new().label(&t(label));
+            if !values.subtype.is_empty() {
+                field = field.selected(&values.subtype);
+            }
+            if kind == AccountableType::Property {
+                field = field
+                    .required()
+                    .prompt(&t("accounts.form.property_subtype_prompt"));
+            }
+            body.push_str(&select(&subtype_field, "subtype", prefix, keys, &field).0);
         }
         if kind == AccountableType::Property {
             body.push_str(

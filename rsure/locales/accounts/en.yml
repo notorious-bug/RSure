@@ -109,11 +109,17 @@ en:
       area_value_label: Area
       area_unit_label: Area unit
       property_type_label: Property type
+      property_subtype_prompt: Select type
       property_subtypes:
+        single_family_home: Single Family Home
+        multi_family_home: Multi-Family Home
+        condominium: Condominium
+        townhouse: Townhouse
+        investment_property: Investment Property
+        second_home: Second Home
         apartment: Apartment
         plot: Plot / Land
         commercial: Commercial Property
-        rented: Rented Property
         agri_land: Agricultural Land
       area_units:
         sqft: Square Feet

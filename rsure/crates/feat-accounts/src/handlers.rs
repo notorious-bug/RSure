@@ -187,6 +187,8 @@ pub(crate) async fn new_of(
     let today = current.family.local_date(Utc::now());
     let values = FormValues {
         opening_balance_date: service::default_opening_date(today).to_string(),
+        // Sure's Property defaults its area unit to square feet.
+        area_unit: "sqft".to_string(),
         ..FormValues::default()
     };
     Ok(render_form(&state, &current, kind, None, &values, None).await)
@@ -237,7 +239,8 @@ pub(crate) async fn edit_of(
         exclude_from_reports: edit.exclude_from_reports,
         year_built: edit.year_built.map(|y| y.to_string()).unwrap_or_default(),
         area_value: edit.area_value.map(|a| a.to_string()).unwrap_or_default(),
-        area_unit: edit.area_unit.unwrap_or_default(),
+        // A property with no stored unit reads as Sure's default, square feet.
+        area_unit: edit.area_unit.unwrap_or_else(|| "sqft".to_string()),
         ..FormValues::default()
     };
     Ok(render_form(&state, &current, kind, Some(id), &values, None).await)
