@@ -44,17 +44,26 @@ pub async fn reconcile_all(
     let location = format!("/accounts/{id}");
     if !STATUSES.contains(&status) {
         let flash = Flash::alert(t("accounts.reconcile_all.invalid_status"));
-        return Ok(redirect_with_flash(&state, &headers, Some(flash), &location));
+        return Ok(redirect_with_flash(
+            &state,
+            &headers,
+            Some(flash),
+            &location,
+        ));
     }
-    let linked: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM account_providers WHERE account_id = $1)",
-    )
-    .bind(id)
-    .fetch_one(&state.db)
-    .await?;
+    let linked: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM account_providers WHERE account_id = $1)")
+            .bind(id)
+            .fetch_one(&state.db)
+            .await?;
     if linked {
         let flash = Flash::alert(t("accounts.reconcile_all.not_manual_account"));
-        return Ok(redirect_with_flash(&state, &headers, Some(flash), &location));
+        return Ok(redirect_with_flash(
+            &state,
+            &headers,
+            Some(flash),
+            &location,
+        ));
     }
 
     let updated = sqlx::query(
@@ -74,10 +83,7 @@ pub async fn reconcile_all(
         "accounts.reconcile_all.success.other"
     };
     let status_label = t(&format!("transactions.reconcile.statuses.{status}"));
-    let message = ui::i18n::t_with(
-        key,
-        &[("count", &updated), ("status", &status_label)],
-    );
+    let message = ui::i18n::t_with(key, &[("count", &updated), ("status", &status_label)]);
     Ok(redirect_with_flash(
         &state,
         &headers,

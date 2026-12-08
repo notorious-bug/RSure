@@ -81,16 +81,18 @@ pub async fn show(
         .collect();
 
     let issues = health::issues(&state.db, id, Utc::now().naive_utc()).await?;
-    let linked: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM account_providers WHERE account_id = $1)",
-    )
-    .bind(id)
-    .fetch_one(&state.db)
-    .await?;
+    let linked: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM account_providers WHERE account_id = $1)")
+            .bind(id)
+            .fetch_one(&state.db)
+            .await?;
     let reconciliation = if linked {
         None
     } else {
-        reconciliation::statuses(&state.db, &[id]).await?.get(&id).copied()
+        reconciliation::statuses(&state.db, &[id])
+            .await?
+            .get(&id)
+            .copied()
     };
     let color =
         AccountableType::parse(&account.accountable_type).map_or("#737373", accounts::color_of);
@@ -176,7 +178,10 @@ fn reconciliation_html(status: Option<Status>) -> String {
         Some(Status::NeedsAttention) => "accounts.reconciliation_indicator.needs_attention",
         None => return String::new(),
     };
-    format!("<p class=\"text-sm text-secondary\">{}</p>", escape(&t(key)))
+    format!(
+        "<p class=\"text-sm text-secondary\">{}</p>",
+        escape(&t(key))
+    )
 }
 
 fn balance_text(account: &AccountDetail) -> String {

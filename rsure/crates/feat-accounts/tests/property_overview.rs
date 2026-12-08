@@ -49,16 +49,27 @@ async fn updating_the_property_overview_stores_its_name_subtype_institution_and_
     .await
     .unwrap();
     assert_eq!(account.get::<String, _>("name"), "Updated Property");
-    assert_eq!(account.get::<Option<String>, _>("institution_name").as_deref(), Some("Updated Lender"));
     assert_eq!(
-        account.get::<Option<String>, _>("institution_domain").as_deref(),
+        account
+            .get::<Option<String>, _>("institution_name")
+            .as_deref(),
+        Some("Updated Lender")
+    );
+    assert_eq!(
+        account
+            .get::<Option<String>, _>("institution_domain")
+            .as_deref(),
         Some("updatedlender.example")
     );
-    assert_eq!(account.get::<Option<String>, _>("notes").as_deref(), Some("Updated property notes"));
-    let subtype: Option<String> = sqlx::query_scalar("SELECT subtype FROM properties WHERE id = $1")
-        .bind(property)
-        .fetch_one(&*app.db)
-        .await
-        .unwrap();
+    assert_eq!(
+        account.get::<Option<String>, _>("notes").as_deref(),
+        Some("Updated property notes")
+    );
+    let subtype: Option<String> =
+        sqlx::query_scalar("SELECT subtype FROM properties WHERE id = $1")
+            .bind(property)
+            .fetch_one(&*app.db)
+            .await
+            .unwrap();
     assert_eq!(subtype.as_deref(), Some("condominium"));
 }

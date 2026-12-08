@@ -368,7 +368,12 @@ pub struct BalanceValues {
 
 /// The balances screen (Sure's `properties/balances`). A draft asks for the purchase price and
 /// date; an active property asks for its estimated market value.
-pub fn balances_form(action: &str, draft: bool, values: &BalanceValues, error: Option<&str>) -> Html {
+pub fn balances_form(
+    action: &str,
+    draft: bool,
+    values: &BalanceValues,
+    error: Option<&str>,
+) -> Html {
     let fields = FormBuilder::new("account");
     let attrs = Attrs::new().set("class", "flex flex-col gap-4 grow text-primary");
     fields.form_with(action, "patch", &attrs, |f| {

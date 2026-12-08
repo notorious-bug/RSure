@@ -394,9 +394,7 @@ mod tests {
     use rust_decimal::Decimal;
     use uuid::Uuid;
 
-    use super::{
-        Account, opening_date_error, set_manual_current_balance, set_opening_balance,
-    };
+    use super::{Account, opening_date_error, set_manual_current_balance, set_opening_balance};
 
     /// A fixed "today", so every default date below is exact.
     fn today() -> NaiveDate {
@@ -853,7 +851,9 @@ mod tests {
     }
 
     fn months_ago(months: u32) -> NaiveDate {
-        today().checked_sub_months(chrono::Months::new(months)).unwrap()
+        today()
+            .checked_sub_months(chrono::Months::new(months))
+            .unwrap()
     }
 
     #[tokio::test]
@@ -878,7 +878,13 @@ mod tests {
         let acct = account(&db, AccountableType::Depository, Decimal::ZERO).await;
         let oldest = today() - Duration::days(60);
         transaction(&db, &acct, Decimal::from(100), oldest).await;
-        let first = opening(&db, &acct, Decimal::from(1000), Some(oldest - Duration::days(1))).await;
+        let first = opening(
+            &db,
+            &acct,
+            Decimal::from(1000),
+            Some(oldest - Duration::days(1)),
+        )
+        .await;
         assert!(first.changes_made);
 
         let newly_oldest = oldest - Duration::days(2);
@@ -904,7 +910,9 @@ mod tests {
         let day_before = opening_date_error(&mut tx, acct.id, Some(oldest - Duration::days(1)))
             .await
             .unwrap();
-        let same_day = opening_date_error(&mut tx, acct.id, Some(oldest)).await.unwrap();
+        let same_day = opening_date_error(&mut tx, acct.id, Some(oldest))
+            .await
+            .unwrap();
         tx.rollback().await.unwrap();
 
         assert_eq!(no_date, None);
