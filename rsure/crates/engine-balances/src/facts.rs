@@ -88,7 +88,8 @@ impl AccountFacts {
     }
 
     pub fn current_anchor_balance(&self) -> Decimal {
-        self.current_anchor.map_or(self.cached_balance, |a| a.amount)
+        self.current_anchor
+            .map_or(self.cached_balance, |a| a.amount)
     }
 
     pub fn current_anchor_date(&self, today: NaiveDate) -> NaiveDate {
@@ -142,7 +143,8 @@ impl AccountFacts {
         let balance_type = BalanceType::for_accountable(&accountable_type)
             .ok_or_else(|| FactsError::UnknownAccountType(accountable_type.clone()))?;
 
-        let opening_anchor: Option<Anchor> = anchor(db, account_id, "opening_anchor", false).await?;
+        let opening_anchor: Option<Anchor> =
+            anchor(db, account_id, "opening_anchor", false).await?;
         let current_anchor: Option<Anchor> = anchor(db, account_id, "current_anchor", true).await?;
 
         let (oldest_valuation, oldest_other): (Option<NaiveDate>, Option<NaiveDate>) =
@@ -156,11 +158,14 @@ impl AccountFacts {
             .await?;
         let opening_anchor_date = match opening_anchor {
             Some(anchor) => anchor.date,
-            None => [oldest_valuation, oldest_other.map(|d| d - chrono::Duration::days(1))]
-                .into_iter()
-                .flatten()
-                .min()
-                .unwrap_or(today),
+            None => [
+                oldest_valuation,
+                oldest_other.map(|d| d - chrono::Duration::days(1)),
+            ]
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap_or(today),
         };
 
         let (oldest_settled, newest_settled): (Option<NaiveDate>, Option<NaiveDate>) =

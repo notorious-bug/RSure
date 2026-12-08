@@ -1,3 +1,4 @@
+#![allow(clippy::too_many_arguments)]
 //! Port of Sure's `test/models/balance/reverse_calculator_test.rb`.
 //!
 //! The reverse calculator serves linked accounts: it starts from the provider's current balance
@@ -26,14 +27,38 @@ async fn account(
     holdings: Vec<HoldingSpec>,
 ) -> Uuid {
     let id = w
-        .account(accountable, "USD", Ledger { entries, holdings, ..Default::default() })
+        .account(
+            accountable,
+            "USD",
+            Ledger {
+                entries,
+                holdings,
+                ..Default::default()
+            },
+        )
         .await;
     w.set_cached_balance(id, balance, cash).await;
     id
 }
 
-fn flat(date: NaiveDate, balance: i64, cash: i64, start: i64, start_cash: i64, start_non_cash: i64, end_cash: i64, end_non_cash: i64) -> Expect {
-    day(date, balance, cash).comps(start, start_cash, start_non_cash, end_cash, end_non_cash, balance)
+fn flat(
+    date: NaiveDate,
+    balance: i64,
+    cash: i64,
+    start: i64,
+    start_cash: i64,
+    start_non_cash: i64,
+    end_cash: i64,
+    end_non_cash: i64,
+) -> Expect {
+    day(date, balance, cash).comps(
+        start,
+        start_cash,
+        start_non_cash,
+        end_cash,
+        end_non_cash,
+        balance,
+    )
 }
 
 #[tokio::test]
@@ -113,7 +138,9 @@ async fn opening_boundary_adjustment_uses_liability_flow_direction() {
         &calculated.balances,
         &[
             flat(opening, 1000, 1000, 1000, 1000, 0, 1000, 0),
-            flat(boundary, 500, 500, 1000, 1000, 0, 500, 0).cash_flows(0, 100).adj(-600, 0),
+            flat(boundary, 500, 500, 1000, 1000, 0, 500, 0)
+                .cash_flows(0, 100)
+                .adj(-600, 0),
             flat(anchor_date, 500, 500, 500, 500, 0, 500, 0),
         ],
         &w.classification(id).await,
@@ -271,14 +298,18 @@ async fn reconciliation_waypoint_with_a_same_day_transaction_is_not_double_count
 }
 
 #[tokio::test]
-async fn anchors_on_investment_accounts_calculate_cash_balance_dynamically_based_on_holdings_value() {
+async fn anchors_on_investment_accounts_calculate_cash_balance_dynamically_based_on_holdings_value()
+{
     let w = world().await;
     let id = account(
         &w,
         "Investment",
         20000,
         10000,
-        vec![current_anchor(today(), 20000), opening_anchor(days_ago(1), 15000)],
+        vec![
+            current_anchor(today(), 20000),
+            opening_anchor(days_ago(1), 15000),
+        ],
         vec![
             holding(today(), "AAPL", 100, 100, 10000),
             holding(days_ago(1), "AAPL", 100, 100, 10000),
@@ -396,7 +427,8 @@ async fn loan_payment_transactions_affect_non_cash_balance() {
 }
 
 #[tokio::test]
-async fn non_cash_accounts_can_only_use_valuations_and_transactions_will_be_recorded_but_ignored_for_balance_calculation() {
+async fn non_cash_accounts_can_only_use_valuations_and_transactions_will_be_recorded_but_ignored_for_balance_calculation()
+ {
     for accountable in ["Property", "Vehicle", "OtherAsset", "OtherLiability"] {
         let w = world().await;
         let id = account(
@@ -432,7 +464,10 @@ async fn holdings_and_trades_sync() {
         "Investment",
         20000,
         19000,
-        vec![current_anchor(today(), 20000), trade(days_ago(1), "AAPL", 10, 100)],
+        vec![
+            current_anchor(today(), 20000),
+            trade(days_ago(1), "AAPL", 10, 100),
+        ],
         vec![
             holding(today(), "AAPL", 10, 100, 1000),
             holding(days_ago(1), "AAPL", 10, 100, 1000),
@@ -465,7 +500,10 @@ async fn properly_calculates_balances_when_a_holding_has_no_trade_history() {
         "Investment",
         20000,
         19000,
-        vec![current_anchor(today(), 20000), trade(days_ago(1), "AAPL", 5, 100)],
+        vec![
+            current_anchor(today(), 20000),
+            trade(days_ago(1), "AAPL", 5, 100),
+        ],
         vec![
             holding(today(), "AAPL", 5, 100, 500),
             holding(days_ago(1), "AAPL", 5, 100, 500),
@@ -499,7 +537,10 @@ async fn uses_provider_reported_holdings_and_cash_value_on_current_day() {
         "Investment",
         20000,
         19000,
-        vec![current_anchor(today(), 20000), opening_anchor(days_ago(2), 15000)],
+        vec![
+            current_anchor(today(), 20000),
+            opening_anchor(days_ago(2), 15000),
+        ],
         vec![
             holding(today(), "AAPL", 10, 100, 1000),
             holding(days_ago(1), "AAPL", 10, 100, 1000),
@@ -544,7 +585,10 @@ async fn materializes_reconciliation_waypoints_dated_before_the_opening_anchor()
 
     let calculated = reverse(&w, id).await;
 
-    assert_eq!(calculated.balances.iter().map(|b| b.date).min().unwrap(), days_ago(4));
+    assert_eq!(
+        calculated.balances.iter().map(|b| b.date).min().unwrap(),
+        days_ago(4)
+    );
     assert_calculated_ledger_balances(
         &calculated.balances,
         &[

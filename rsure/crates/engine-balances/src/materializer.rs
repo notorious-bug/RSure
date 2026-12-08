@@ -155,12 +155,13 @@ async fn delete_outside(
     keep_from: NaiveDate,
     keep_through: NaiveDate,
 ) -> sqlx::Result<u64> {
-    let result = sqlx::query("DELETE FROM balances WHERE account_id = $1 AND (date < $2 OR date > $3)")
-        .bind(account_id)
-        .bind(keep_from)
-        .bind(keep_through)
-        .execute(&mut *tx)
-        .await?;
+    let result =
+        sqlx::query("DELETE FROM balances WHERE account_id = $1 AND (date < $2 OR date > $3)")
+            .bind(account_id)
+            .bind(keep_from)
+            .bind(keep_through)
+            .execute(&mut *tx)
+            .await?;
     Ok(result.rows_affected())
 }
 
@@ -172,10 +173,13 @@ async fn purge_stale_balances(
     calculation: &Calculation,
 ) -> sqlx::Result<()> {
     let incremental = strategy == Strategy::Forward && calculation.incremental;
-    let deleted;
-    match calculation.balances.iter().map(|b| b.date).min().zip(
-        calculation.balances.iter().map(|b| b.date).max(),
-    ) {
+    let deleted = match calculation
+        .balances
+        .iter()
+        .map(|b| b.date)
+        .min()
+        .zip(calculation.balances.iter().map(|b| b.date).max())
+    {
         None => {
             // An incremental window with nothing to calculate (it starts past the last entry)
             // still purges the tail that now lies beyond the prior balance's day.
@@ -187,13 +191,13 @@ async fn purge_stale_balances(
             {
                 return Ok(());
             }
-            deleted = delete_outside(
+            delete_outside(
                 tx,
                 account.id,
                 calculation.calculation_start_date,
                 window_start - Duration::days(1),
             )
-            .await?;
+            .await?
         }
         Some((oldest, newest)) => {
             // An incremental forward sync recalculates only from the window start, so earlier
@@ -204,9 +208,9 @@ async fn purge_stale_balances(
             } else {
                 oldest
             };
-            deleted = delete_outside(tx, account.id, oldest_valid, newest).await?;
+            delete_outside(tx, account.id, oldest_valid, newest).await?
         }
-    }
+    };
     if deleted > 0 {
         tracing::info!("Purged {deleted} stale balances");
     }

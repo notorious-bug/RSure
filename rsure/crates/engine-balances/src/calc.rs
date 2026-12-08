@@ -99,7 +99,12 @@ impl Base<'_> {
         }
     }
 
-    fn cash_adjustments_for_date(&self, start: Decimal, end: Decimal, net_flows: Decimal) -> Decimal {
+    fn cash_adjustments_for_date(
+        &self,
+        start: Decimal,
+        end: Decimal,
+        net_flows: Decimal,
+    ) -> Decimal {
         if self.account.balance_type == BalanceType::NonCash {
             ZERO
         } else {
@@ -135,19 +140,19 @@ impl Base<'_> {
         let entries = self.cache.flow_entries(date);
 
         let sum = |matching: &dyn Fn(&&crate::cache::CachedEntry) -> bool| -> Decimal {
-            entries.iter().filter(|e| matching(e)).map(|e| e.amount).sum()
+            entries
+                .iter()
+                .filter(|e| matching(e))
+                .map(|e| e.amount)
+                .sum()
         };
         let txn_inflow_sum = sum(&|e| e.amount < ZERO && e.is_transaction());
         let txn_outflow_sum = sum(&|e| e.amount >= ZERO && e.is_transaction());
 
         // Income-only trades (interest, dividends: qty 0) are cash-only events and must not
         // produce spurious non-cash outflows.
-        let regular = |e: &&crate::cache::CachedEntry| {
-            matches!(e.kind, EntryKind::Trade { qty } if qty != ZERO)
-        };
-        let income = |e: &&crate::cache::CachedEntry| {
-            matches!(e.kind, EntryKind::Trade { qty } if qty == ZERO)
-        };
+        let regular = |e: &&crate::cache::CachedEntry| matches!(e.kind, EntryKind::Trade { qty } if qty != ZERO);
+        let income = |e: &&crate::cache::CachedEntry| matches!(e.kind, EntryKind::Trade { qty } if qty == ZERO);
         let trade_cash_inflow_sum = sum(&|e| regular(e) && e.amount < ZERO);
         let trade_cash_outflow_sum = sum(&|e| regular(e) && e.amount >= ZERO);
         let income_inflow_sum = sum(&|e| income(e) && e.amount < ZERO);
@@ -173,7 +178,12 @@ impl Base<'_> {
         self.cache.flow_entries(date).iter().map(|e| e.amount).sum()
     }
 
-    fn derive_cash_balance(&self, cash_balance: Decimal, date: NaiveDate, signed: Decimal) -> Decimal {
+    fn derive_cash_balance(
+        &self,
+        cash_balance: Decimal,
+        date: NaiveDate,
+        signed: Decimal,
+    ) -> Decimal {
         let _ = date;
         if self.account.balance_type == BalanceType::NonCash {
             ZERO
@@ -193,7 +203,11 @@ impl Base<'_> {
             non_cash_balance + signed
         } else if self.account.balance_type == BalanceType::Investment {
             // A reverse calculation needs the previous day's holdings.
-            let target = if forward { date } else { date - Duration::days(1) };
+            let target = if forward {
+                date
+            } else {
+                date - Duration::days(1)
+            };
             self.holdings_value(target)
         } else {
             non_cash_balance
@@ -275,7 +289,11 @@ pub fn forward(
         } else {
             // Entries applied forward: a negative amount raises an asset and lowers a liability.
             let entry_flows = base.entry_sum(date);
-            let signed = if account.asset { -entry_flows } else { entry_flows };
+            let signed = if account.asset {
+                -entry_flows
+            } else {
+                entry_flows
+            };
             end_cash = base.derive_cash_balance(start_cash, date, signed);
             end_non_cash = base.derive_non_cash_balance(start_non_cash, date, signed, true);
         }
@@ -363,7 +381,11 @@ pub fn reverse(account: &AccountFacts, cache: &SyncCache, today: NaiveDate) -> V
     let opening_anchor_date = account.opening_anchor.map(|a| a.date);
     let signed_flows = |date: NaiveDate| {
         let entry_flows = base.entry_sum(date);
-        if account.asset { entry_flows } else { -entry_flows }
+        if account.asset {
+            entry_flows
+        } else {
+            -entry_flows
+        }
     };
 
     let lower = base.calculation_start_date();
@@ -377,10 +399,8 @@ pub fn reverse(account: &AccountFacts, cache: &SyncCache, today: NaiveDate) -> V
         let (mut start_cash, mut start_non_cash, market_value_change);
 
         if Some(date) == opening_anchor_date {
-            end_cash = base.derive_cash_balance_on_date_from_total(
-                account.opening_anchor_balance(),
-                date,
-            );
+            end_cash =
+                base.derive_cash_balance_on_date_from_total(account.opening_anchor_balance(), date);
             end_non_cash = account.opening_anchor_balance() - end_cash;
             start_cash = end_cash;
             start_non_cash = end_non_cash;
@@ -409,23 +429,18 @@ pub fn reverse(account: &AccountFacts, cache: &SyncCache, today: NaiveDate) -> V
         // The one-day bridge from the opening anchor to the first derived day.
         if opening_anchor_date.is_some_and(|d| date == d + Duration::days(1)) {
             let opening_total = account.opening_anchor_balance();
-            let opening_cash = base.derive_cash_balance_on_date_from_total(
-                opening_total,
-                account.opening_anchor_date,
-            );
+            let opening_cash = base
+                .derive_cash_balance_on_date_from_total(opening_total, account.opening_anchor_date);
             let opening_non_cash = opening_total - opening_cash;
             let cash_flows_total = (flows.cash_inflows - flows.cash_outflows) * factor;
-            let non_cash_flows_total =
-                (flows.non_cash_inflows - flows.non_cash_outflows) * factor;
+            let non_cash_flows_total = (flows.non_cash_inflows - flows.non_cash_outflows) * factor;
 
             start_cash = opening_cash;
             start_non_cash = opening_non_cash;
             cash_adjustments =
                 base.cash_adjustments_for_date(opening_cash, end_cash, cash_flows_total);
-            non_cash_adjustments = end_non_cash
-                - opening_non_cash
-                - non_cash_flows_total
-                - market_value_change;
+            non_cash_adjustments =
+                end_non_cash - opening_non_cash - non_cash_flows_total - market_value_change;
         }
         out.push(base.build(
             date,

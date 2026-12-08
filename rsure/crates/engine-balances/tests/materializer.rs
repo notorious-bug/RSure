@@ -1,3 +1,4 @@
+#![allow(clippy::too_many_arguments)]
 //! Port of Sure's `test/models/balance/materializer_test.rb`.
 //!
 //! Sure stubs the calculators; here the ledger is built so that the real calculators produce the
@@ -16,7 +17,14 @@ use uuid::Uuid;
 
 async fn investment(w: &World, entries: Vec<Ent>) -> Uuid {
     let id = w
-        .account("Investment", "USD", Ledger { entries, ..Default::default() })
+        .account(
+            "Investment",
+            "USD",
+            Ledger {
+                entries,
+                ..Default::default()
+            },
+        )
         .await;
     w.set_cached_balance(id, 20000, 20000).await;
     id
@@ -45,7 +53,10 @@ async fn materializing_takes_the_account_row_lock_before_writing() {
     });
 
     tokio::time::sleep(Duration::from_millis(400)).await;
-    assert!(!materializing.is_finished(), "materialization must wait for the account lock");
+    assert!(
+        !materializing.is_finished(),
+        "materialization must wait for the account lock"
+    );
     assert_eq!(balance_count(&w, account).await, 0);
 
     holder.commit().await.unwrap();
@@ -58,7 +69,11 @@ async fn syncs_balances() {
     let w = world().await;
     let account = investment(
         &w,
-        vec![opening_anchor(days_ago(2), 500), txn(days_ago(1), -500), txn(today(), 0)],
+        vec![
+            opening_anchor(days_ago(2), 500),
+            txn(days_ago(1), -500),
+            txn(today(), 0),
+        ],
     )
     .await;
 
@@ -85,9 +100,14 @@ async fn syncs_balances() {
 }
 
 #[tokio::test]
-async fn incremental_sync_preserves_balances_before_window_start_date_and_purges_only_beyond_calc_end_date() {
+async fn incremental_sync_preserves_balances_before_window_start_date_and_purges_only_beyond_calc_end_date()
+ {
     let w = world().await;
-    let account = investment(&w, vec![opening_anchor(days_ago(10), 5000), txn(days_ago(2), -3000)]).await;
+    let account = investment(
+        &w,
+        vec![opening_anchor(days_ago(10), 5000), txn(days_ago(2), -3000)],
+    )
+    .await;
     let preserved_old = balance_row(&w, account, days_ago(5), 10000).await;
     // The seed: the persisted balance of the day before the window.
     let preserved_mid = balance_row(&w, account, days_ago(3), 12000).await;
@@ -95,15 +115,25 @@ async fn incremental_sync_preserves_balances_before_window_start_date_and_purges
 
     materialize(&w, account, Strategy::Forward, Some(days_ago(2))).await;
 
-    assert!(balance_exists(&w, preserved_old).await, "balance before window_start_date is preserved");
-    assert!(balance_exists(&w, preserved_mid).await, "balance before window_start_date is preserved");
-    assert!(!balance_exists(&w, stale_future).await, "balance after calc_end_date is purged");
-    let recalculated: Decimal = sqlx::query_scalar("SELECT balance FROM balances WHERE account_id = $1 AND date = $2")
-        .bind(account)
-        .bind(days_ago(2))
-        .fetch_one(&*w.db)
-        .await
-        .unwrap();
+    assert!(
+        balance_exists(&w, preserved_old).await,
+        "balance before window_start_date is preserved"
+    );
+    assert!(
+        balance_exists(&w, preserved_mid).await,
+        "balance before window_start_date is preserved"
+    );
+    assert!(
+        !balance_exists(&w, stale_future).await,
+        "balance after calc_end_date is purged"
+    );
+    let recalculated: Decimal =
+        sqlx::query_scalar("SELECT balance FROM balances WHERE account_id = $1 AND date = $2")
+            .bind(account)
+            .bind(days_ago(2))
+            .fetch_one(&*w.db)
+            .await
+            .unwrap();
     assert_eq!(recalculated, d(15000));
 }
 
@@ -118,7 +148,9 @@ async fn update_account_info_ignores_future_dated_balance_rows_even_if_one_exist
 
     let facts = AccountFacts::load(&w.db, account, today()).await.unwrap();
     let mut conn = w.db.acquire().await.unwrap();
-    update_account_info(&mut conn, &facts, today()).await.unwrap();
+    update_account_info(&mut conn, &facts, today())
+        .await
+        .unwrap();
 
     assert_eq!(cached_balance(&w, account).await.0, d(20000));
 }
@@ -130,7 +162,10 @@ async fn incremental_sync_preserves_balances_dated_before_the_opening_anchor() {
     let w = world().await;
     let account = investment(
         &w,
-        vec![opening_anchor(days_ago(5), 5000), reconciliation(days_ago(8), 3000)],
+        vec![
+            opening_anchor(days_ago(5), 5000),
+            reconciliation(days_ago(8), 3000),
+        ],
     )
     .await;
     let pre_anchor = balance_row(&w, account, days_ago(8), 3000).await;
@@ -140,14 +175,25 @@ async fn incremental_sync_preserves_balances_dated_before_the_opening_anchor() {
 
     materialize(&w, account, Strategy::Forward, Some(days_ago(2))).await;
 
-    assert!(balance_exists(&w, pre_anchor).await, "balance before the opening anchor is preserved");
-    assert!(balance_exists(&w, preserved_mid).await, "balance between anchor and window is preserved");
+    assert!(
+        balance_exists(&w, pre_anchor).await,
+        "balance before the opening anchor is preserved"
+    );
+    assert!(
+        balance_exists(&w, preserved_mid).await,
+        "balance between anchor and window is preserved"
+    );
 }
 
 #[tokio::test]
-async fn falls_back_to_full_recalculation_when_window_start_date_is_given_but_no_prior_balance_exists() {
+async fn falls_back_to_full_recalculation_when_window_start_date_is_given_but_no_prior_balance_exists()
+ {
     let w = world().await;
-    let account = investment(&w, vec![opening_anchor(days_ago(5), 20000), txn(days_ago(3), -1000)]).await;
+    let account = investment(
+        &w,
+        vec![opening_anchor(days_ago(5), 20000), txn(days_ago(3), -1000)],
+    )
+    .await;
     let wrong_pre_window = balance_row(&w, account, days_ago(4), 99999).await;
     let stale_before_anchor = balance_row(&w, account, days_ago(8), 99999).await;
 
@@ -158,8 +204,15 @@ async fn falls_back_to_full_recalculation_when_window_start_date_is_given_but_no
         .fetch_one(&*w.db)
         .await
         .unwrap();
-    assert_eq!(recalculated, d(20000), "reflects the full recalculation, not the stale value");
-    assert!(!balance_exists(&w, stale_before_anchor).await, "balance before the opening anchor is purged");
+    assert_eq!(
+        recalculated,
+        d(20000),
+        "reflects the full recalculation, not the stale value"
+    );
+    assert!(
+        !balance_exists(&w, stale_before_anchor).await,
+        "balance before the opening anchor is purged"
+    );
 }
 
 #[tokio::test]
@@ -167,7 +220,11 @@ async fn purges_stale_balances_outside_calculated_range() {
     let w = world().await;
     let account = investment(
         &w,
-        vec![opening_anchor(days_ago(2), 10000), txn(days_ago(1), 9000), txn(today(), 0)],
+        vec![
+            opening_anchor(days_ago(2), 10000),
+            txn(days_ago(1), 9000),
+            txn(today(), 0),
+        ],
     )
     .await;
     let stale_old = balance_row(&w, account, days_ago(5), 5000).await;
@@ -179,7 +236,10 @@ async fn purges_stale_balances_outside_calculated_range() {
     assert_eq!(balance_count(&w, account).await, 3);
     assert!(!balance_exists(&w, stale_old).await);
     assert!(!balance_exists(&w, stale_future).await);
-    assert_eq!(balance_dates(&w, account).await, vec![days_ago(2), days_ago(1), today()]);
+    assert_eq!(
+        balance_dates(&w, account).await,
+        vec![days_ago(2), days_ago(1), today()]
+    );
 }
 
 #[tokio::test]

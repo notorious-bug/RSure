@@ -174,7 +174,10 @@ impl SyncCache {
         .await?;
 
         for row in rows {
-            let currency = row.currency.clone().unwrap_or_else(|| account.currency.clone());
+            let currency = row
+                .currency
+                .clone()
+                .unwrap_or_else(|| account.currency.clone());
             let amount = if currency == account.currency {
                 row.amount
             } else {

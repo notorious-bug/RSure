@@ -1,3 +1,4 @@
+#![allow(clippy::too_many_arguments)]
 //! Port of Sure's `test/models/balance/forward_calculator_test.rb`.
 //!
 //! The seam is `calculate_forward`: an account with a ledger of entries in a database goes in,
@@ -26,7 +27,10 @@ async fn forward_from(
 }
 
 fn ledger(entries: Vec<Ent>) -> Ledger {
-    Ledger { entries, ..Default::default() }
+    Ledger {
+        entries,
+        ..Default::default()
+    }
 }
 
 async fn entry_id_on(w: &World, account: Uuid, date: chrono::NaiveDate) -> Uuid {
@@ -74,7 +78,9 @@ async fn account_without_opening_anchor_starts_at_zero_balance() {
         &calculated.balances,
         &[
             day(days_ago(3), 0, 0).comps(0, 0, 0, 0, 0, 0),
-            day(days_ago(2), 1000, 1000).comps(0, 0, 0, 1000, 0, 1000).cash_flows(1000, 0),
+            day(days_ago(2), 1000, 1000)
+                .comps(0, 0, 0, 1000, 0, 1000)
+                .cash_flows(1000, 0),
         ],
         &w.classification(account).await,
     );
@@ -124,14 +130,24 @@ async fn scheduled_future_dated_transactions_do_not_affect_materialized_balances
 
     assert_eq!(calculated.balances.last().unwrap().balance, d(1200));
     assert_eq!(*dates(&calculated).last().unwrap(), days_ago(2));
-    assert!(calculated.balances.iter().all(|b| b.date != days_from_now(1)));
+    assert!(
+        calculated
+            .balances
+            .iter()
+            .all(|b| b.date != days_from_now(1))
+    );
 }
 
 #[tokio::test]
-async fn account_whose_only_entry_is_scheduled_more_than_a_day_out_still_gets_a_date_current_balance() {
+async fn account_whose_only_entry_is_scheduled_more_than_a_day_out_still_gets_a_date_current_balance()
+ {
     let w = world().await;
     let account = w
-        .account("Depository", "USD", ledger(vec![txn(days_from_now(3), -1000)]))
+        .account(
+            "Depository",
+            "USD",
+            ledger(vec![txn(days_from_now(3), -1000)]),
+        )
         .await;
 
     let calculated = forward(&w, account).await;
@@ -169,7 +185,10 @@ async fn reconciliation_valuation_sets_absolute_balance_before_applying_subseque
         .account(
             "Depository",
             "USD",
-            ledger(vec![reconciliation(days_ago(3), 18000), txn(days_ago(2), -1000)]),
+            ledger(vec![
+                reconciliation(days_ago(3), 18000),
+                txn(days_ago(2), -1000),
+            ]),
         )
         .await;
 
@@ -179,7 +198,9 @@ async fn reconciliation_valuation_sets_absolute_balance_before_applying_subseque
     assert_calculated_ledger_balances(
         &calculated.balances,
         &[
-            day(days_ago(3), 18000, 18000).comps(0, 0, 0, 18000, 0, 18000).adj(18000, 0),
+            day(days_ago(3), 18000, 18000)
+                .comps(0, 0, 0, 18000, 0, 18000)
+                .adj(18000, 0),
             day(days_ago(2), 19000, 19000)
                 .comps(18000, 18000, 0, 19000, 0, 19000)
                 .cash_flows(1000, 0),
@@ -196,7 +217,10 @@ async fn cash_only_accounts_use_valuations_where_cash_balance_equals_total_balan
             .account(
                 accountable,
                 "USD",
-                ledger(vec![opening_anchor(days_ago(3), 17000), reconciliation(days_ago(2), 18000)]),
+                ledger(vec![
+                    opening_anchor(days_ago(3), 17000),
+                    reconciliation(days_ago(2), 18000),
+                ]),
             )
             .await;
 
@@ -223,7 +247,10 @@ async fn non_cash_accounts_use_valuations_where_cash_balance_is_always_zero() {
             .account(
                 accountable,
                 "USD",
-                ledger(vec![opening_anchor(days_ago(3), 17000), reconciliation(days_ago(2), 18000)]),
+                ledger(vec![
+                    opening_anchor(days_ago(3), 17000),
+                    reconciliation(days_ago(2), 18000),
+                ]),
             )
             .await;
 
@@ -249,7 +276,10 @@ async fn mixed_accounts_investment_use_valuations_where_cash_balance_is_total_mi
         .account(
             "Investment",
             "USD",
-            ledger(vec![opening_anchor(days_ago(3), 17000), reconciliation(days_ago(2), 18000)]),
+            ledger(vec![
+                opening_anchor(days_ago(3), 17000),
+                reconciliation(days_ago(2), 18000),
+            ]),
         )
         .await;
 
@@ -259,7 +289,9 @@ async fn mixed_accounts_investment_use_valuations_where_cash_balance_is_total_mi
     assert_calculated_ledger_balances(
         &calculated.balances,
         &[
-            day(days_ago(3), 17000, 17000).comps(17000, 17000, 0, 17000, 0, 17000).market(0),
+            day(days_ago(3), 17000, 17000)
+                .comps(17000, 17000, 0, 17000, 0, 17000)
+                .market(0),
             day(days_ago(2), 18000, 18000)
                 .comps(17000, 17000, 0, 18000, 0, 18000)
                 .market(0)
@@ -325,9 +357,13 @@ async fn transactions_on_credit_card_accounts_affect_cash_balance_inversely() {
         &calculated.balances,
         &[
             day(days_ago(5), 1000, 1000).comps(1000, 1000, 0, 1000, 0, 1000),
-            day(days_ago(4), 500, 500).comps(1000, 1000, 0, 500, 0, 500).cash_flows(500, 0),
+            day(days_ago(4), 500, 500)
+                .comps(1000, 1000, 0, 500, 0, 500)
+                .cash_flows(500, 0),
             day(days_ago(3), 500, 500).comps(500, 500, 0, 500, 0, 500),
-            day(days_ago(2), 600, 600).comps(500, 500, 0, 600, 0, 600).cash_flows(0, 100),
+            day(days_ago(2), 600, 600)
+                .comps(500, 500, 0, 600, 0, 600)
+                .cash_flows(0, 100),
         ],
         &w.classification(account).await,
     );
@@ -370,7 +406,8 @@ async fn depository_account_with_transactions_and_balance_reconciliations() {
 }
 
 #[tokio::test]
-async fn accounts_with_transactions_in_multiple_currencies_convert_to_the_account_currency_and_flows_are_stored_in_account_currency() {
+async fn accounts_with_transactions_in_multiple_currencies_convert_to_the_account_currency_and_flows_are_stored_in_account_currency()
+ {
     let w = world().await;
     let account = w
         .account(
@@ -396,9 +433,15 @@ async fn accounts_with_transactions_in_multiple_currencies_convert_to_the_accoun
         &calculated.balances,
         &[
             day(days_ago(4), 100, 100).comps(100, 100, 0, 100, 0, 100),
-            day(days_ago(3), 200, 200).comps(100, 100, 0, 200, 0, 200).cash_flows(100, 0),
-            day(days_ago(2), 500, 500).comps(200, 200, 0, 500, 0, 500).cash_flows(300, 0),
-            day(days_ago(1), 1100, 1100).comps(500, 500, 0, 1100, 0, 1100).cash_flows(600, 0),
+            day(days_ago(3), 200, 200)
+                .comps(100, 100, 0, 200, 0, 200)
+                .cash_flows(100, 0),
+            day(days_ago(2), 500, 500)
+                .comps(200, 200, 0, 500, 0, 500)
+                .cash_flows(300, 0),
+            day(days_ago(1), 1100, 1100)
+                .comps(500, 500, 0, 1100, 0, 1100)
+                .cash_flows(600, 0),
         ],
         &w.classification(account).await,
     );
@@ -412,7 +455,10 @@ async fn loan_payment_transactions_affect_non_cash_balance() {
         .account(
             "Loan",
             "USD",
-            ledger(vec![opening_anchor(days_ago(2), 20000), txn(days_ago(1), -2000)]),
+            ledger(vec![
+                opening_anchor(days_ago(2), 20000),
+                txn(days_ago(1), -2000),
+            ]),
         )
         .await;
 
@@ -432,14 +478,18 @@ async fn loan_payment_transactions_affect_non_cash_balance() {
 }
 
 #[tokio::test]
-async fn non_cash_accounts_can_only_use_valuations_and_transactions_will_be_recorded_but_ignored_for_balance_calculation() {
+async fn non_cash_accounts_can_only_use_valuations_and_transactions_will_be_recorded_but_ignored_for_balance_calculation()
+ {
     for accountable in ["Property", "Vehicle", "OtherAsset", "OtherLiability"] {
         let w = world().await;
         let account = w
             .account(
                 accountable,
                 "USD",
-                ledger(vec![opening_anchor(days_ago(3), 500000), txn(days_ago(2), -50000)]),
+                ledger(vec![
+                    opening_anchor(days_ago(3), 500000),
+                    txn(days_ago(2), -50000),
+                ]),
             )
             .await;
 
@@ -459,7 +509,8 @@ async fn non_cash_accounts_can_only_use_valuations_and_transactions_will_be_reco
 // Hybrid accounts (Investment, Crypto): brokerage cash plus holdings, which count as non-cash.
 
 #[tokio::test]
-async fn investment_account_calculates_balance_from_transactions_and_trades_and_treats_holdings_as_non_cash_additive_to_balance() {
+async fn investment_account_calculates_balance_from_transactions_and_trades_and_treats_holdings_as_non_cash_additive_to_balance()
+ {
     let w = world().await;
     let account = w
         .account(
@@ -494,7 +545,9 @@ async fn investment_account_calculates_balance_from_transactions_and_trades_and_
                 .cash_flows(0, 1000)
                 .non_cash_flows(1000, 0)
                 .market(0),
-            day(today(), 5100, 4000).comps(5000, 4000, 1000, 4000, 1100, 5100).market(100),
+            day(today(), 5100, 4000)
+                .comps(5000, 4000, 1000, 4000, 1100, 5100)
+                .market(100),
         ],
         &w.classification(account).await,
     );
@@ -552,7 +605,10 @@ async fn investment_account_can_have_valuations_that_override_balance() {
             "Investment",
             "USD",
             Ledger {
-                entries: vec![opening_anchor(days_ago(2), 5000), reconciliation(days_ago(1), 10000)],
+                entries: vec![
+                    opening_anchor(days_ago(2), 5000),
+                    reconciliation(days_ago(1), 10000),
+                ],
                 holdings: vec![
                     holding(days_ago(3), "AAPL", 10, 100, 1000),
                     holding(days_ago(2), "AAPL", 10, 100, 1000),
@@ -574,7 +630,9 @@ async fn investment_account_can_have_valuations_that_override_balance() {
                 .comps(5000, 4000, 1000, 8900, 1100, 10000)
                 .market(100)
                 .adj(4900, 0),
-            day(today(), 10100, 8900).comps(10000, 8900, 1100, 8900, 1200, 10100).market(100),
+            day(today(), 10100, 8900)
+                .comps(10000, 8900, 1100, 8900, 1200, 10100)
+                .market(100),
         ],
         &w.classification(account).await,
     );
@@ -645,7 +703,10 @@ async fn falling_back_to_full_recalculation_reads_every_entry() {
         .account(
             "Depository",
             "USD",
-            ledger(vec![opening_anchor(days_ago(3), 20000), txn(days_ago(2), -500)]),
+            ledger(vec![
+                opening_anchor(days_ago(3), 20000),
+                txn(days_ago(2), -500),
+            ]),
         )
         .await;
 
@@ -662,7 +723,10 @@ async fn falls_back_to_full_recalculation_when_prior_balance_has_a_non_cash_comp
         .account(
             "Depository",
             "USD",
-            ledger(vec![opening_anchor(days_ago(3), 20000), txn(days_ago(2), -500)]),
+            ledger(vec![
+                opening_anchor(days_ago(3), 20000),
+                txn(days_ago(2), -500),
+            ]),
         )
         .await;
     // A persisted prior balance (window start - 1) with a non-zero non-cash part, as when an
@@ -693,7 +757,10 @@ async fn falls_back_to_full_recalculation_when_no_prior_balance_exists_in_db() {
         .account(
             "Depository",
             "USD",
-            ledger(vec![opening_anchor(days_ago(3), 20000), txn(days_ago(2), -500)]),
+            ledger(vec![
+                opening_anchor(days_ago(3), 20000),
+                txn(days_ago(2), -500),
+            ]),
         )
         .await;
 
@@ -713,7 +780,8 @@ async fn falls_back_to_full_recalculation_when_no_prior_balance_exists_in_db() {
 }
 
 #[tokio::test]
-async fn multi_currency_account_falls_back_to_full_recalc_so_late_exchange_rate_imports_are_picked_up() {
+async fn multi_currency_account_falls_back_to_full_recalc_so_late_exchange_rate_imports_are_picked_up()
+ {
     let w = world().await;
     let account = w
         .account(
@@ -733,12 +801,13 @@ async fn multi_currency_account_falls_back_to_full_recalc_so_late_exchange_rate_
         .await;
     // First full sync computes with the stale rate: 100 + 100 + 500 = 700.
     materialize(&w, account, Strategy::Forward, None).await;
-    let stale: Decimal = sqlx::query_scalar("SELECT balance FROM balances WHERE account_id = $1 AND date = $2")
-        .bind(account)
-        .bind(days_ago(2))
-        .fetch_one(&*w.db)
-        .await
-        .unwrap();
+    let stale: Decimal =
+        sqlx::query_scalar("SELECT balance FROM balances WHERE account_id = $1 AND date = $2")
+            .bind(account)
+            .bind(days_ago(2))
+            .fetch_one(&*w.db)
+            .await
+            .unwrap();
     assert_eq!(stale, d(700));
 
     // The corrected rate arrives later.
@@ -751,21 +820,32 @@ async fn multi_currency_account_falls_back_to_full_recalc_so_late_exchange_rate_
     // The next sync asks for an incremental window from yesterday, but must recalculate in full.
     let result = forward_from(&w, account, Some(days_ago(1))).await;
 
-    assert!(!result.incremental, "should not be incremental for multi-currency accounts");
+    assert!(
+        !result.incremental,
+        "should not be incremental for multi-currency accounts"
+    );
     assert!(dates(&result).contains(&days_ago(4)));
     // 100 + $100 + €500 * 1.2 = 800
-    let corrected = result.balances.iter().find(|b| b.date == days_ago(2)).unwrap();
+    let corrected = result
+        .balances
+        .iter()
+        .find(|b| b.date == days_ago(2))
+        .unwrap();
     assert_eq!(corrected.balance, d(800));
 }
 
 #[tokio::test]
-async fn falls_back_to_full_recalculation_for_foreign_accounts_account_currency_not_family_currency() {
+async fn falls_back_to_full_recalculation_for_foreign_accounts_account_currency_not_family_currency()
+ {
     let w = world().await; // the family's currency is USD
     let account = w
         .account(
             "Depository",
             "EUR",
-            ledger(vec![opening_anchor(days_ago(3), 1000), txn(days_ago(2), -100)]),
+            ledger(vec![
+                opening_anchor(days_ago(3), 1000),
+                txn(days_ago(2), -100),
+            ]),
         )
         .await;
     materialize(&w, account, Strategy::Forward, None).await;
@@ -773,7 +853,10 @@ async fn falls_back_to_full_recalculation_for_foreign_accounts_account_currency_
     let result = forward_from(&w, account, Some(days_ago(2))).await;
 
     assert!(dates(&result).contains(&days_ago(3)));
-    assert!(!result.incremental, "should not be incremental for foreign currency accounts");
+    assert!(
+        !result.incremental,
+        "should not be incremental for foreign currency accounts"
+    );
 }
 
 #[tokio::test]
@@ -796,7 +879,10 @@ async fn pending_foreign_currency_entries_do_not_force_a_full_recalculation() {
 
     let result = forward_from(&w, account, Some(days_ago(2))).await;
 
-    assert!(result.incremental, "pending foreign-currency entries are ignored by the guard");
+    assert!(
+        result.incremental,
+        "pending foreign-currency entries are ignored by the guard"
+    );
     assert_eq!(dates(&result), vec![days_ago(2)]);
 }
 
@@ -824,7 +910,9 @@ async fn materializes_entries_dated_before_the_opening_anchor() {
     assert_calculated_ledger_balances(
         &calculated.balances,
         &[
-            day(days_ago(5), 10000, 10000).comps(0, 0, 0, 10000, 0, 10000).adj(10000, 0),
+            day(days_ago(5), 10000, 10000)
+                .comps(0, 0, 0, 10000, 0, 10000)
+                .adj(10000, 0),
             day(days_ago(4), 10000, 10000).comps(10000, 10000, 0, 10000, 0, 10000),
             day(days_ago(3), 17000, 17000)
                 .comps(10000, 10000, 0, 17000, 0, 17000)
@@ -847,7 +935,10 @@ async fn a_loan_payment_is_all_principal_when_preview_is_off() {
             "USD",
             ledger(vec![
                 opening_anchor(chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(), 12_000),
-                txn_dec(chrono::NaiveDate::from_ymd_opt(2026, 2, 1).unwrap(), "-1066.19"),
+                txn_dec(
+                    chrono::NaiveDate::from_ymd_opt(2026, 2, 1).unwrap(),
+                    "-1066.19",
+                ),
             ]),
         )
         .await;

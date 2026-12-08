@@ -1,3 +1,4 @@
+#![allow(clippy::too_many_arguments)]
 //! Port of Sure's `LedgerTestingHelper` and `BalanceTestHelper`: builds accounts with ledgers
 //! of entries, rates, prices and holdings in a fresh database, and asserts calculated balances.
 #![allow(dead_code)]
@@ -32,44 +33,98 @@ pub fn dd(value: &str) -> Decimal {
 
 #[derive(Debug, Clone)]
 pub enum Ent {
-    CurrentAnchor { date: NaiveDate, balance: Decimal },
-    OpeningAnchor { date: NaiveDate, balance: Decimal },
-    Reconciliation { date: NaiveDate, balance: Decimal },
-    Transaction { date: NaiveDate, amount: Decimal, currency: Option<&'static str> },
-    Trade { date: NaiveDate, ticker: &'static str, qty: Decimal, price: Decimal },
-    IncomeTrade { date: NaiveDate, ticker: &'static str, amount: Decimal, label: &'static str },
+    CurrentAnchor {
+        date: NaiveDate,
+        balance: Decimal,
+    },
+    OpeningAnchor {
+        date: NaiveDate,
+        balance: Decimal,
+    },
+    Reconciliation {
+        date: NaiveDate,
+        balance: Decimal,
+    },
+    Transaction {
+        date: NaiveDate,
+        amount: Decimal,
+        currency: Option<&'static str>,
+    },
+    Trade {
+        date: NaiveDate,
+        ticker: &'static str,
+        qty: Decimal,
+        price: Decimal,
+    },
+    IncomeTrade {
+        date: NaiveDate,
+        ticker: &'static str,
+        amount: Decimal,
+        label: &'static str,
+    },
 }
 
 pub fn current_anchor(date: NaiveDate, balance: i64) -> Ent {
-    Ent::CurrentAnchor { date, balance: d(balance) }
+    Ent::CurrentAnchor {
+        date,
+        balance: d(balance),
+    }
 }
 
 pub fn opening_anchor(date: NaiveDate, balance: i64) -> Ent {
-    Ent::OpeningAnchor { date, balance: d(balance) }
+    Ent::OpeningAnchor {
+        date,
+        balance: d(balance),
+    }
 }
 
 pub fn reconciliation(date: NaiveDate, balance: i64) -> Ent {
-    Ent::Reconciliation { date, balance: d(balance) }
+    Ent::Reconciliation {
+        date,
+        balance: d(balance),
+    }
 }
 
 pub fn txn(date: NaiveDate, amount: i64) -> Ent {
-    Ent::Transaction { date, amount: d(amount), currency: None }
+    Ent::Transaction {
+        date,
+        amount: d(amount),
+        currency: None,
+    }
 }
 
 pub fn txn_in(date: NaiveDate, amount: i64, currency: &'static str) -> Ent {
-    Ent::Transaction { date, amount: d(amount), currency: Some(currency) }
+    Ent::Transaction {
+        date,
+        amount: d(amount),
+        currency: Some(currency),
+    }
 }
 
 pub fn txn_dec(date: NaiveDate, amount: &str) -> Ent {
-    Ent::Transaction { date, amount: dd(amount), currency: None }
+    Ent::Transaction {
+        date,
+        amount: dd(amount),
+        currency: None,
+    }
 }
 
 pub fn trade(date: NaiveDate, ticker: &'static str, qty: i64, price: i64) -> Ent {
-    Ent::Trade { date, ticker, qty: d(qty), price: d(price) }
+    Ent::Trade {
+        date,
+        ticker,
+        qty: d(qty),
+        price: d(price),
+    }
 }
 
 pub fn income_trade(date: NaiveDate, ticker: &'static str, amount: i64) -> Ent {
-    Ent::IncomeTrade { date, ticker, amount: d(amount), label: "Interest" }
+    Ent::IncomeTrade {
+        date,
+        ticker,
+        amount: d(amount),
+        label: "Interest",
+    }
 }
 
 pub struct HoldingSpec {
@@ -81,8 +136,21 @@ pub struct HoldingSpec {
     pub currency: Option<&'static str>,
 }
 
-pub fn holding(date: NaiveDate, ticker: &'static str, qty: i64, price: i64, amount: i64) -> HoldingSpec {
-    HoldingSpec { ticker, date, qty: d(qty), price: d(price), amount: d(amount), currency: None }
+pub fn holding(
+    date: NaiveDate,
+    ticker: &'static str,
+    qty: i64,
+    price: i64,
+    amount: i64,
+) -> HoldingSpec {
+    HoldingSpec {
+        ticker,
+        date,
+        qty: d(qty),
+        price: d(price),
+        amount: d(amount),
+        currency: None,
+    }
 }
 
 pub struct RateSpec {
@@ -93,7 +161,12 @@ pub struct RateSpec {
 }
 
 pub fn rate(date: NaiveDate, from: &'static str, to: &'static str, rate: &str) -> RateSpec {
-    RateSpec { date, from, to, rate: dd(rate) }
+    RateSpec {
+        date,
+        from,
+        to,
+        rate: dd(rate),
+    }
 }
 
 #[derive(Default)]
@@ -281,10 +354,22 @@ impl World {
                 .fetch_one(&*self.db)
                 .await
                 .unwrap();
-                self.insert_entry(account_id, "Valuation", *date, *balance, account_currency, "Valuation", id)
-                    .await
+                self.insert_entry(
+                    account_id,
+                    "Valuation",
+                    *date,
+                    *balance,
+                    account_currency,
+                    "Valuation",
+                    id,
+                )
+                .await
             }
-            Ent::Transaction { date, amount, currency } => {
+            Ent::Transaction {
+                date,
+                amount,
+                currency,
+            } => {
                 let id: Uuid = sqlx::query_scalar(
                     "INSERT INTO transactions (created_at, updated_at) VALUES (now(), now()) RETURNING id",
                 )
@@ -302,7 +387,12 @@ impl World {
                 )
                 .await
             }
-            Ent::Trade { date, ticker, qty, price } => {
+            Ent::Trade {
+                date,
+                ticker,
+                qty,
+                price,
+            } => {
                 let security_id = self.security(ticker).await;
                 let label = if *qty > Decimal::ZERO { "Buy" } else { "Sell" };
                 let id: Uuid = sqlx::query_scalar(
@@ -317,10 +407,23 @@ impl World {
                 .fetch_one(&*self.db)
                 .await
                 .unwrap();
-                self.insert_entry(account_id, "Trade", *date, *qty * *price, account_currency, "Trade", id)
-                    .await
+                self.insert_entry(
+                    account_id,
+                    "Trade",
+                    *date,
+                    *qty * *price,
+                    account_currency,
+                    "Trade",
+                    id,
+                )
+                .await
             }
-            Ent::IncomeTrade { date, ticker, amount, label } => {
+            Ent::IncomeTrade {
+                date,
+                ticker,
+                amount,
+                label,
+            } => {
                 let security_id = self.security(ticker).await;
                 let id: Uuid = sqlx::query_scalar(
                     "INSERT INTO trades (security_id, qty, price, fee, currency, investment_activity_label, created_at, updated_at) \
@@ -475,7 +578,15 @@ pub fn day(date: NaiveDate, balance: i64, cash: i64) -> Expect {
 }
 
 impl Expect {
-    pub fn comps(mut self, start: i64, start_cash: i64, start_non_cash: i64, end_cash: i64, end_non_cash: i64, end: i64) -> Self {
+    pub fn comps(
+        mut self,
+        start: i64,
+        start_cash: i64,
+        start_non_cash: i64,
+        end_cash: i64,
+        end_non_cash: i64,
+        end: i64,
+    ) -> Self {
         self.start = Some(start);
         self.start_cash = Some(start_cash);
         self.start_non_cash = Some(start_non_cash);
@@ -555,16 +666,32 @@ pub fn assert_calculated_ledger_balances(
             assert_eq!(b.cash_balance, d(cash), "Cash balance mismatch for {date}");
         }
         if let Some(v) = e.start_cash {
-            assert_eq!(b.start_cash_balance, d(v), "Start cash balance mismatch for {date}");
+            assert_eq!(
+                b.start_cash_balance,
+                d(v),
+                "Start cash balance mismatch for {date}"
+            );
         }
         if let Some(v) = e.start_non_cash {
-            assert_eq!(b.start_non_cash_balance, d(v), "Start non-cash balance mismatch for {date}");
+            assert_eq!(
+                b.start_non_cash_balance,
+                d(v),
+                "Start non-cash balance mismatch for {date}"
+            );
         }
         if let Some(v) = e.end_cash {
-            assert_eq!(b.end_cash_balance(), d(v), "End cash balance mismatch for {date}");
+            assert_eq!(
+                b.end_cash_balance(),
+                d(v),
+                "End cash balance mismatch for {date}"
+            );
         }
         if let Some(v) = e.end_non_cash {
-            assert_eq!(b.end_non_cash_balance(), d(v), "End non-cash balance mismatch for {date}");
+            assert_eq!(
+                b.end_non_cash_balance(),
+                d(v),
+                "End non-cash balance mismatch for {date}"
+            );
         }
         if let Some(v) = e.start {
             assert_eq!(b.start_balance(), d(v), "Start balance mismatch for {date}");
@@ -573,35 +700,91 @@ pub fn assert_calculated_ledger_balances(
             assert_eq!(b.end_balance(), d(v), "End balance mismatch for {date}");
         }
         if e.all_flows_zero {
-            assert_eq!(b.cash_inflows, Decimal::ZERO, "Cash inflows mismatch for {date}");
-            assert_eq!(b.cash_outflows, Decimal::ZERO, "Cash outflows mismatch for {date}");
-            assert_eq!(b.non_cash_inflows, Decimal::ZERO, "Non-cash inflows mismatch for {date}");
-            assert_eq!(b.non_cash_outflows, Decimal::ZERO, "Non-cash outflows mismatch for {date}");
-            assert_eq!(b.net_market_flows, Decimal::ZERO, "Net market flows mismatch for {date}");
+            assert_eq!(
+                b.cash_inflows,
+                Decimal::ZERO,
+                "Cash inflows mismatch for {date}"
+            );
+            assert_eq!(
+                b.cash_outflows,
+                Decimal::ZERO,
+                "Cash outflows mismatch for {date}"
+            );
+            assert_eq!(
+                b.non_cash_inflows,
+                Decimal::ZERO,
+                "Non-cash inflows mismatch for {date}"
+            );
+            assert_eq!(
+                b.non_cash_outflows,
+                Decimal::ZERO,
+                "Non-cash outflows mismatch for {date}"
+            );
+            assert_eq!(
+                b.net_market_flows,
+                Decimal::ZERO,
+                "Net market flows mismatch for {date}"
+            );
         }
         if let Some((i, o)) = e.cash_flows {
             assert_eq!(b.cash_inflows, d(i), "Cash inflows mismatch for {date}");
             assert_eq!(b.cash_outflows, d(o), "Cash outflows mismatch for {date}");
         }
         if let Some((i, o)) = e.non_cash_flows {
-            assert_eq!(b.non_cash_inflows, d(i), "Non-cash inflows mismatch for {date}");
-            assert_eq!(b.non_cash_outflows, d(o), "Non-cash outflows mismatch for {date}");
+            assert_eq!(
+                b.non_cash_inflows,
+                d(i),
+                "Non-cash inflows mismatch for {date}"
+            );
+            assert_eq!(
+                b.non_cash_outflows,
+                d(o),
+                "Non-cash outflows mismatch for {date}"
+            );
         }
         if let Some(v) = e.net_market_flows {
-            assert_eq!(b.net_market_flows, d(v), "Net market flows mismatch for {date}");
+            assert_eq!(
+                b.net_market_flows,
+                d(v),
+                "Net market flows mismatch for {date}"
+            );
         }
         if e.all_adjustments_zero {
-            assert_eq!(b.cash_adjustments, Decimal::ZERO, "Cash adjustments mismatch for {date}");
-            assert_eq!(b.non_cash_adjustments, Decimal::ZERO, "Non-cash adjustments mismatch for {date}");
+            assert_eq!(
+                b.cash_adjustments,
+                Decimal::ZERO,
+                "Cash adjustments mismatch for {date}"
+            );
+            assert_eq!(
+                b.non_cash_adjustments,
+                Decimal::ZERO,
+                "Non-cash adjustments mismatch for {date}"
+            );
         }
         if let Some(v) = e.cash_adjustments {
-            assert_eq!(b.cash_adjustments, d(v), "Cash adjustments mismatch for {date}");
+            assert_eq!(
+                b.cash_adjustments,
+                d(v),
+                "Cash adjustments mismatch for {date}"
+            );
         }
         if let Some(v) = e.non_cash_adjustments {
-            assert_eq!(b.non_cash_adjustments, d(v), "Non-cash adjustments mismatch for {date}");
+            assert_eq!(
+                b.non_cash_adjustments,
+                d(v),
+                "Non-cash adjustments mismatch for {date}"
+            );
         }
         // The legacy columns equal the generated end figures.
-        assert_eq!(b.cash_balance, b.end_cash_balance(), "end_cash_balance should equal cash_balance for {date}");
-        assert_eq!(b.balance, b.end_balance(), "end_balance should equal balance for {date}");
+        assert_eq!(
+            b.cash_balance,
+            b.end_cash_balance(),
+            "end_cash_balance should equal cash_balance for {date}"
+        );
+        assert_eq!(
+            b.balance,
+            b.end_balance(),
+            "end_balance should equal balance for {date}"
+        );
     }
 }
