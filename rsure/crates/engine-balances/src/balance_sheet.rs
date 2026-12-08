@@ -417,20 +417,39 @@ pub async fn historical_account_ids(
 }
 
 #[derive(Debug, FromRow)]
-struct Historical {
-    id: Uuid,
+pub(crate) struct Historical {
+    pub(crate) id: Uuid,
+    pub(crate) accountable_type: String,
+    pub(crate) classification: String,
     status: String,
     disabled_at: Option<NaiveDateTime>,
     updated_at: NaiveDateTime,
 }
 
-async fn historical_accounts(
+impl Historical {
+    /// A disabled account counts up to the day before it was disabled.
+    fn active_until(&self) -> Option<NaiveDate> {
+        (self.status == "disabled")
+            .then(|| self.disabled_at.unwrap_or(self.updated_at).date() - Duration::days(1))
+    }
+}
+
+/// The disabled accounts' last counting dates, as the chart builder takes them.
+pub(crate) fn active_until_dates(accounts: &[&Historical]) -> BTreeMap<Uuid, NaiveDate> {
+    accounts
+        .iter()
+        .filter_map(|a| a.active_until().map(|date| (a.id, date)))
+        .collect()
+}
+
+pub(crate) async fn historical_accounts(
     db: &Db,
     family_id: Uuid,
     user_id: Option<Uuid>,
 ) -> sqlx::Result<Vec<Historical>> {
     sqlx::query_as(
-        "SELECT a.id, a.status::text AS status, a.disabled_at, a.updated_at FROM accounts a \
+        "SELECT a.id, a.accountable_type, a.classification::text AS classification, \
+           a.status::text AS status, a.disabled_at, a.updated_at FROM accounts a \
          WHERE a.family_id = $1 AND a.status IN ('draft', 'active', 'disabled') \
            AND NOT a.exclude_from_reports \
            AND ($2::uuid IS NULL OR a.owner_id = $2 OR EXISTS (SELECT 1 FROM account_shares s \
@@ -467,13 +486,7 @@ pub async fn net_worth_series(
         .filter(|a| only.is_none_or(|only| only.contains(&a.id)))
         .collect();
 
-    let mut active_until: BTreeMap<Uuid, NaiveDate> = BTreeMap::new();
-    for account in &accounts {
-        if account.status == "disabled" {
-            let disabled_on = account.disabled_at.unwrap_or(account.updated_at).date();
-            active_until.insert(account.id, disabled_on - Duration::days(1));
-        }
-    }
+    let active_until = active_until_dates(&accounts.iter().collect::<Vec<_>>());
     ChartSeriesBuilder::new(accounts.iter().map(|a| a.id).collect(), &currency, period)
         .favorable_direction("up")
         .account_active_until_dates(active_until)
