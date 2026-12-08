@@ -79,9 +79,10 @@ fn subtype_options(
     kind: AccountableType,
 ) -> Option<(&'static [&'static str], &'static str, &'static str)> {
     match kind {
+        // Sure labels the depository select with the model's attribute name, "Account type".
         AccountableType::Depository => Some((
             DEPOSITORY_SUBTYPES,
-            "accounts.form.subtype_label",
+            "activerecord.attributes.depository.subtype",
             "accounts.form.subtypes",
         )),
         AccountableType::Property => Some((

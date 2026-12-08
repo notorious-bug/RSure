@@ -127,8 +127,18 @@ pub async fn new_account(
     current: CurrentUser,
 ) -> Result<Response, kernel::AppError> {
     let title = t("accounts.new.title");
+    // Sure's container: the hidden buttons carry the keyboard navigation's translated labels.
+    let keyboard = format!(
+        "<button hidden data-controller=\"hotkey\" data-hotkey=\"k,K,ArrowUp,ArrowLeft\" \
+         data-action=\"list-keyboard-navigation#focusPrevious\">{}</button>\
+         <button hidden data-controller=\"hotkey\" data-hotkey=\"j,J,ArrowDown,ArrowRight\" \
+         data-action=\"list-keyboard-navigation#focusNext\">{}</button>",
+        escape(&t("accounts.new.container.previous")),
+        escape(&t("accounts.new.container.next")),
+    );
     let mut body = format!(
-        "<h2 class=\"text-primary\">{}</h2><p class=\"text-secondary\">{}</p><ul>",
+        "<div data-controller=\"list-keyboard-navigation\">{keyboard}\
+         <h2 class=\"text-primary\">{}</h2><p class=\"text-secondary\">{}</p><ul>",
         escape(&t("accounts.new.method_selector.title")),
         escape(&t("accounts.new.method_selector.manual_entry")),
     );
@@ -138,7 +148,7 @@ pub async fn new_account(
             escape(&type_label(*kind))
         ));
     }
-    body.push_str("</ul>");
+    body.push_str("</ul></div>");
     Ok(page(&state, &current, "/accounts/new", &title, Html::raw(body)).await)
 }
 

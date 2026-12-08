@@ -73,6 +73,8 @@ impl SignedIn {
 
     /// The app with `user` signed in, its hooks filled by `register`.
     async fn for_user(db: TestDb, user: Uuid, register: impl FnOnce(&mut Hooks)) -> Self {
+        // The app loads the translations at start; the locale middleware needs them to choose.
+        kernel::i18n::ensure_loaded();
         let mut hooks = Hooks::default();
         register(&mut hooks);
         let state = AppState {
@@ -89,10 +91,15 @@ impl SignedIn {
         let cookie = set_cookie.split(';').next().unwrap().to_string();
         let token = csrf::token(&state.config.secret_key_base, session.id);
         SignedIn {
+            // As the app stacks them: the request runs in its locale around the protected pages.
             router: kernel::auth::protect(
                 ui::context::layer(feat_accounts::routes(), &state),
                 &state,
             )
+            .layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                kernel::localize::localize,
+            ))
             .with_state(state.clone()),
             db,
             state,

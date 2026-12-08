@@ -196,6 +196,26 @@ async fn updating_a_changed_balance_records_a_reconciliation() {
 }
 
 #[tokio::test]
+async fn the_account_type_select_is_labelled_from_the_locale() {
+    let app = SignedIn::new().await;
+
+    let response = app.get("/depositories/new").await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body(response).await;
+    // Sure's depository select is labelled with the model's attribute name. The label is tied to
+    // the select by id, which this form builder names after the nested attribute.
+    assert!(
+        html.contains(r#"for="account[accountable_attributes]_subtype">Account type</label>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"id="account[accountable_attributes]_subtype""#),
+        "{html}"
+    );
+}
+
+#[tokio::test]
 async fn an_update_with_a_blank_name_redraws_the_edit_form_with_422() {
     let app = SignedIn::new().await;
     let id = identify("depository");
