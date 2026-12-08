@@ -1,0 +1,94 @@
+<div class="space-y-4">
+  <h1 class="text-xl font-medium text-primary">{{ title }}</h1>
+
+  {% if !errors.is_empty() %}
+  <div class="rounded-lg bg-destructive/10 text-destructive p-3 text-sm space-y-1" role="alert">
+    {% for error in errors %}
+    <p>{{ error }}</p>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  <form action="/transactions" method="post" class="space-y-4">
+    <input type="hidden" name="authenticity_token" value="{{ csrf_token }}">
+
+    <div class="grid gap-3 md:grid-cols-2">
+      <label class="flex flex-col gap-1 text-sm text-secondary">
+        <span>{{ labels.description }}</span>
+        <input type="text" name="entry[name]" value="{{ name }}" class="input" required>
+      </label>
+
+      <label class="flex flex-col gap-1 text-sm text-secondary">
+        <span>{{ labels.date }}</span>
+        <input type="date" name="entry[date]" value="{{ date }}" class="input" required>
+      </label>
+
+      <div class="flex gap-2">
+        <label class="flex flex-col gap-1 text-sm text-secondary grow">
+          <span>{{ labels.amount }}</span>
+          <input type="number" step="any" name="entry[amount]" value="{{ amount }}" class="input" required>
+        </label>
+        <label class="flex flex-col gap-1 text-sm text-secondary w-28">
+          <span>&nbsp;</span>
+          <input type="text" name="entry[currency]" value="{{ currency }}" class="input" maxlength="3" required>
+        </label>
+      </div>
+
+      <fieldset class="flex flex-col gap-1 text-sm text-secondary">
+        <legend>&nbsp;</legend>
+        <label class="inline-flex items-center gap-2">
+          <input type="radio" name="entry[nature]" value="outflow"{% if expense_selected %} checked{% endif %}>
+          <span>{{ labels.expense }}</span>
+        </label>
+        <label class="inline-flex items-center gap-2">
+          <input type="radio" name="entry[nature]" value="inflow"{% if income_selected %} checked{% endif %}>
+          <span>{{ labels.income }}</span>
+        </label>
+      </fieldset>
+
+      <label class="flex flex-col gap-1 text-sm text-secondary">
+        <span>{{ labels.account }}</span>
+        <select name="entry[account_id]" class="select" required>
+          {% for account in accounts %}
+          <option value="{{ account.value }}"{% if account.selected %} selected{% endif %}>{{ account.label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+
+      <label class="flex flex-col gap-1 text-sm text-secondary">
+        <span>{{ labels.category }}</span>
+        <select name="entry[entryable_attributes][category_id]" class="select">
+          <option value="">{{ labels.none }}</option>
+          {% for category in categories %}
+          <option value="{{ category.value }}"{% if category.selected %} selected{% endif %}>{{ category.label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+
+      <label class="flex flex-col gap-1 text-sm text-secondary">
+        <span>{{ labels.merchant }}</span>
+        <select name="entry[entryable_attributes][merchant_id]" class="select">
+          <option value="">{{ labels.none }}</option>
+          {% for merchant in merchants %}
+          <option value="{{ merchant.value }}"{% if merchant.selected %} selected{% endif %}>{{ merchant.label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+
+      <label class="flex flex-col gap-1 text-sm text-secondary md:col-span-2">
+        <span>{{ labels.notes }}</span>
+        <textarea name="entry[notes]" class="input" rows="2">{{ notes }}</textarea>
+      </label>
+
+      <label class="inline-flex items-center gap-2 text-sm text-secondary">
+        <input type="hidden" name="entry[excluded]" value="0">
+        <input type="checkbox" name="entry[excluded]" value="1"{% if excluded %} checked{% endif %}>
+        <span>{{ labels.excluded }}</span>
+      </label>
+    </div>
+
+    <div class="flex justify-end">
+      <button type="submit" class="btn btn--primary">{{ labels.submit }}</button>
+    </div>
+  </form>
+</div>
