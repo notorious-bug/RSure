@@ -114,8 +114,13 @@ pub async fn create(
         currency,
     };
     if let Err(error) = service::create_valuation(&state, family_id, input).await {
-        tracing::warn!(%error, %account_id, "valuation was not created");
-        errors.push(t("errors.messages.invalid"));
+        if error.downcast_ref::<service::DateTaken>().is_some() {
+            // Sure's uniqueness message on the entry date, shown as the form error.
+            errors.push(error.to_string());
+        } else {
+            tracing::warn!(%error, %account_id, "valuation was not created");
+            errors.push(t("errors.messages.invalid"));
+        }
         return render(
             &state,
             &current,

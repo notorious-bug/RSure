@@ -3,17 +3,10 @@ en:
   transactions:
     bulk_deletions:
       create:
-        deleted:
-          one: "%{count} transaction deleted"
-          other: "%{count} transactions deleted"
         part_transferred:
           one: "1 split transaction was not deleted: a part of it is linked as a transfer. Remove that transfer first."
           other: "%{count} split transactions were not deleted: a part of each is linked as a transfer. Remove those transfers first."
     bulk_updates:
-      create:
-        updated:
-          one: "%{count} transaction updated"
-          other: "%{count} transactions updated"
       new:
         cancel: Cancel
         category_label: Category
@@ -39,10 +32,8 @@ en:
     selection_bar:
       duplicate: Duplicate
       edit: Edit
-      plural: transactions
       reconcile: Reconcile
       selected: selected
-      singular: transaction
     form:
       details: Details
       account: Account

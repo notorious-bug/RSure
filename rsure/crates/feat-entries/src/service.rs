@@ -426,9 +426,22 @@ pub fn reconciliation_name(accountable_type: Option<&str>) -> &'static str {
     }
 }
 
+/// The account already has a valuation on the date. Sure's entry validation is a uniqueness check
+/// on the date, scoped to the account and the entry type, and its message reads the same.
+#[derive(Debug)]
+pub struct DateTaken;
+
+impl std::fmt::Display for DateTaken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Date has already been taken")
+    }
+}
+
+impl std::error::Error for DateTaken {}
+
 /// Creates a reconciliation valuation and returns the entry id. An account can hold one valuation
 /// per date (Sure's entry validation). The amount is the balance itself, not a flow, so it is
-/// stored as given.
+/// stored as given. A second valuation on the same date fails with `DateTaken`.
 pub async fn create_valuation(
     state: &AppState,
     family_id: Uuid,
@@ -455,12 +468,9 @@ pub async fn create_valuation(
     .bind(input.date)
     .fetch_optional(&mut *tx)
     .await?;
-    anyhow::ensure!(
-        taken.is_none(),
-        "account {} already has a valuation on {}",
-        input.account_id,
-        input.date
-    );
+    if taken.is_some() {
+        return Err(DateTaken.into());
+    }
 
     let valuation_id = Uuid::new_v4();
     sqlx::query(

@@ -8,7 +8,6 @@ use axum_extra::extract::cookie::SignedCookieJar;
 use kernel::AppState;
 use kernel::auth::CurrentUser;
 use kernel::auth::flash::{self, Flash};
-use ui::i18n::t_with;
 use uuid::Uuid;
 
 use crate::service::{self, BulkChanges};
@@ -42,11 +41,8 @@ pub async fn update(
     let (ids, changes) = selection(&pairs);
     let count =
         service::bulk_update_transactions(&state, current.family.id, &ids, &changes).await?;
-    let message = t_with(
-        "transactions.bulk_updates.create.updated",
-        &[("count", &count as &dyn std::fmt::Display)],
-    );
-    let jar = flash::set(jar, &Flash::notice(message));
+    // Sure's notice, English and not pluralised.
+    let jar = flash::set(jar, &Flash::notice(format!("{count} transactions updated")));
     Ok((jar, redirect_back(&headers)).into_response())
 }
 
@@ -60,11 +56,12 @@ pub async fn destroy(
 ) -> Result<Response, kernel::AppError> {
     let (ids, _) = selection(&pairs);
     let count = service::bulk_delete_transactions(&state, current.family.id, &ids).await?;
-    let message = t_with(
-        "transactions.bulk_deletions.create.deleted",
-        &[("count", &count as &dyn std::fmt::Display)],
+    // Sure's notice: "1 transaction deleted", "2 transactions deleted".
+    let plural = if count == 1 { "" } else { "s" };
+    let jar = flash::set(
+        jar,
+        &Flash::notice(format!("{count} transaction{plural} deleted")),
     );
-    let jar = flash::set(jar, &Flash::notice(message));
     Ok((jar, redirect_back(&headers)).into_response())
 }
 

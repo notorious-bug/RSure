@@ -2,7 +2,7 @@ mod common;
 
 use axum::http::{Method, StatusCode};
 use chrono::NaiveDate;
-use common::{SignedIn, body, family_id};
+use common::{SignedIn, body, family_id, other_family_id};
 use feat_entries::service::{NewValuation, create_valuation};
 use kernel::test_support::identify;
 use rust_decimal::Decimal;
@@ -87,6 +87,8 @@ async fn a_second_valuation_on_the_same_day_is_refused() {
     let response = app.send(Method::POST, "/valuations", &form).await;
 
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body(response).await;
+    assert!(html.contains("Date has already been taken"), "{html}");
     assert_eq!(valuation_count(&app, "2026-04-03").await, 1);
 }
 
@@ -121,6 +123,74 @@ async fn updating_a_valuation_saves_its_notes() {
         .await
         .unwrap();
     assert_eq!(notes.as_deref(), Some("Statement checked"));
+}
+
+/// Copies the checking account into the other family, as the family tests do, and returns the copy.
+async fn account_in_other_family(app: &SignedIn) -> Uuid {
+    let columns: Vec<String> = sqlx::query_scalar(
+        "SELECT column_name::text FROM information_schema.columns \
+         WHERE table_schema = 'public' AND table_name = 'accounts' AND is_generated = 'NEVER' \
+         ORDER BY ordinal_position",
+    )
+    .fetch_all(&*app.db)
+    .await
+    .unwrap();
+    let select: Vec<String> = columns
+        .iter()
+        .map(|column| match column.as_str() {
+            "id" => "$1::uuid".to_string(),
+            "family_id" => "$2::uuid".to_string(),
+            other => other.to_string(),
+        })
+        .collect();
+    let account = Uuid::new_v4();
+    let sql = format!(
+        "INSERT INTO accounts ({}) SELECT {} FROM accounts WHERE id = $3",
+        columns.join(", "),
+        select.join(", ")
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(account)
+        .bind(other_family_id())
+        .bind(identify("depository"))
+        .execute(&*app.db)
+        .await
+        .unwrap();
+    account
+}
+
+#[tokio::test]
+async fn another_familys_valuation_notes_are_not_changed() {
+    let app = SignedIn::new().await;
+    let account = account_in_other_family(&app).await;
+    let entry = create_valuation(
+        &app.state,
+        other_family_id(),
+        NewValuation {
+            account_id: account,
+            date: NaiveDate::from_ymd_opt(2026, 4, 5).unwrap(),
+            amount: Decimal::from_str("300").unwrap(),
+            currency: "USD".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let response = app
+        .send(
+            Method::PATCH,
+            &format!("/valuations/{entry}"),
+            "entry%5Bnotes%5D=Mine",
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let notes: Option<String> = sqlx::query_scalar("SELECT notes FROM entries WHERE id = $1")
+        .bind(entry)
+        .fetch_one(&*app.db)
+        .await
+        .unwrap();
+    assert_eq!(notes, None);
 }
 
 #[tokio::test]
