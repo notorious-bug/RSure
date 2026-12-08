@@ -1,6 +1,7 @@
 //! WS-10: accounts and the simple account types. See `rsure/plan/workstreams/WS-10-accounts.md`
 //! for the scope and the Sure files it ports.
 
+mod account_order;
 mod accounts;
 mod balances;
 mod forms;

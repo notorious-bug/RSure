@@ -2,7 +2,9 @@
 //! `accounts/new`): the family's accounts grouped as assets and debts, and the choice of how to
 //! add an account.
 
-use axum::extract::State;
+use std::collections::HashMap;
+
+use axum::extract::{Query, State};
 use axum::response::{Html as HtmlResponse, IntoResponse, Response};
 use kernel::AppState;
 use kernel::auth::CurrentUser;
@@ -12,6 +14,7 @@ use ui::html::{Html, escape};
 use ui::i18n::t;
 use ui::layouts::{Layout, Page};
 
+use crate::account_order::{self, AccountOrder};
 use crate::accounts::{self, AccountSummary};
 use crate::forms::type_label;
 
@@ -24,17 +27,49 @@ const SIMPLE_TYPES: &[(AccountableType, &str)] = &[
     (AccountableType::OtherLiability, "/other_liabilities/new"),
 ];
 
+/// `GET /accounts`. The `order` parameter picks the sort; without a valid one, the user's saved
+/// default order applies.
 pub async fn index(
     State(state): State<AppState>,
     current: CurrentUser,
+    Query(params): Query<HashMap<String, String>>,
 ) -> Result<Response, kernel::AppError> {
-    let rows = accounts::visible_for_family(&state.db, current.family.id).await?;
+    let (saved, manual) = account_order::load(&state.db, current.user.id).await?;
+    let order = params
+        .get("order")
+        .and_then(|key| AccountOrder::parse(key))
+        .unwrap_or(saved);
+    let mut rows = accounts::visible_for_family(&state.db, current.family.id).await?;
+    account_order::sort(&mut rows, order, &manual);
     let title = t("accounts.index.accounts");
-    let body = index_body(&rows);
+    let body = index_body(&rows, order);
     Ok(page(&state, &current, "/accounts", &title, body).await)
 }
 
-fn index_body(rows: &[AccountSummary]) -> Html {
+/// Sure's sort bar, as links: each order names itself in the URL, and the chosen one is marked.
+fn order_bar(current: AccountOrder) -> String {
+    let links: String = AccountOrder::ALL
+        .into_iter()
+        .map(|order| {
+            let (class, aria) = if order == current {
+                ("bg-container text-primary", " aria-current=\"page\"")
+            } else {
+                ("text-secondary hover:text-primary", "")
+            };
+            format!(
+                "<a href=\"/accounts?order={key}\"{aria} class=\"rounded-lg px-3 py-1 text-xs {class}\">{label}</a>",
+                key = order.key(),
+                label = escape(&t(&order.label_key())),
+            )
+        })
+        .collect();
+    format!(
+        "<nav aria-label=\"{}\" class=\"flex flex-wrap gap-2\">{links}</nav>",
+        escape(&t("accounts.sidebar.sort_mode.start"))
+    )
+}
+
+fn index_body(rows: &[AccountSummary], order: AccountOrder) -> Html {
     let add = format!(
         "<a class=\"text-primary\" href=\"/accounts/new\">{}</a>",
         escape(&t("accounts.index.new_account"))
@@ -47,7 +82,10 @@ fn index_body(rows: &[AccountSummary]) -> Html {
             escape(&t("accounts.empty.empty_message")),
         ));
     }
-    let mut html = format!("<div class=\"flex justify-end\">{add}</div>");
+    let mut html = format!(
+        "<div class=\"flex justify-end\">{add}</div>{}",
+        order_bar(order)
+    );
     for (classification, heading) in [
         ("asset", "accounts.sidebar.tabs.assets"),
         ("liability", "accounts.sidebar.tabs.debts"),
