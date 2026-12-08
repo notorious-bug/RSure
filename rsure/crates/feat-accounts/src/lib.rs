@@ -4,6 +4,7 @@
 mod accounts;
 mod forms;
 mod handlers;
+mod index;
 mod service;
 mod show;
 mod sidebar;
@@ -19,6 +20,8 @@ pub use service::opening_anchor_name;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .route("/accounts", get(index::index))
+        .route("/accounts/new", get(index::new_account))
         .route("/accounts/{id}", get(show::show))
         .route(
             "/accounts/{id}/toggle_exclude_from_reports",
