@@ -3,7 +3,7 @@
 //! merchants come from plain selects until WS-13's pickers merge; tags are not on the form yet.
 
 use askama::Template;
-use axum::extract::{Form, State};
+use axum::extract::{Form, Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::{Html as HtmlResponse, IntoResponse, Response};
 use chrono::NaiveDate;
@@ -213,7 +213,15 @@ pub async fn new(
         current.family.timezone.as_deref(),
         current.family.currency.as_deref(),
     );
-    render(&state, &current, &draft, Vec::new(), StatusCode::OK).await
+    render(
+        &state,
+        &current,
+        &draft,
+        Target::New,
+        Vec::new(),
+        StatusCode::OK,
+    )
+    .await
 }
 
 pub async fn create(
@@ -233,12 +241,144 @@ pub async fn create(
                 &state,
                 &current,
                 &draft,
+                Target::New,
                 errors,
                 StatusCode::UNPROCESSABLE_ENTITY,
             )
             .await
         }
     }
+}
+
+/// A transaction of the family as the form shows it, with its account. `None` when the entry is
+/// not a transaction of the family (another family's entry is not found).
+async fn load_draft(
+    state: &AppState,
+    family_id: Uuid,
+    entry_id: Uuid,
+) -> anyhow::Result<Option<(Uuid, Draft)>> {
+    let row: Option<StoredRow> = sqlx::query_as(
+        "SELECT e.account_id, e.name, e.date, e.amount, e.currency, e.notes, e.excluded, \
+           t.category_id, t.merchant_id \
+         FROM entries e \
+         JOIN accounts a ON a.id = e.account_id \
+         JOIN transactions t ON t.id = e.entryable_id \
+         WHERE e.id = $1 AND a.family_id = $2 AND e.entryable_type = 'Transaction'",
+    )
+    .bind(entry_id)
+    .bind(family_id)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let draft = Draft {
+        name: row.name,
+        date: row.date.map(|d| d.to_string()).unwrap_or_default(),
+        // The column keeps four decimal places; the form shows the figure the user typed.
+        amount: row.amount.abs().normalize().to_string(),
+        nature: if row.amount < Decimal::ZERO {
+            Nature::Inflow
+        } else {
+            Nature::Outflow
+        },
+        currency: row.currency.unwrap_or_default(),
+        account_id: row.account_id.to_string(),
+        category_id: row.category_id.map(|id| id.to_string()).unwrap_or_default(),
+        merchant_id: row.merchant_id.map(|id| id.to_string()).unwrap_or_default(),
+        notes: row.notes.unwrap_or_default(),
+        excluded: row.excluded,
+    };
+    Ok(Some((row.account_id, draft)))
+}
+
+#[derive(sqlx::FromRow)]
+struct StoredRow {
+    account_id: Uuid,
+    name: String,
+    date: Option<NaiveDate>,
+    amount: Decimal,
+    currency: Option<String>,
+    notes: Option<String>,
+    excluded: bool,
+    category_id: Option<Uuid>,
+    merchant_id: Option<Uuid>,
+}
+
+/// `GET /transactions/:id`: the form filled with the stored transaction.
+pub async fn edit(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> Result<Response, kernel::AppError> {
+    let Some((_, draft)) = load_draft(&state, current.family.id, id).await? else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    render(
+        &state,
+        &current,
+        &draft,
+        Target::Edit(id),
+        Vec::new(),
+        StatusCode::OK,
+    )
+    .await
+}
+
+/// `PATCH /transactions/:id`. The account cannot change: the service keeps the entry in its
+/// account, so a different account is a validation error.
+pub async fn update(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path(id): Path<Uuid>,
+    Form(fields): Form<Fields>,
+) -> Result<Response, kernel::AppError> {
+    let Some((stored_account, _)) = load_draft(&state, current.family.id, id).await? else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    let draft = Draft::from_fields(&fields);
+    let outcome = validate(&state, current.family.id, &draft).await?;
+    let errors = match outcome {
+        Ok(input) if input.account_id == stored_account => {
+            service::update_transaction(&state, current.family.id, id, input).await?;
+            return Ok(redirect(&format!("/accounts/{stored_account}")));
+        }
+        Ok(_) => vec![format!(
+            "{} {}",
+            t("transactions.form.account"),
+            t("errors.messages.invalid")
+        )],
+        Err(errors) => errors,
+    };
+    render(
+        &state,
+        &current,
+        &draft,
+        Target::Edit(id),
+        errors,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await
+}
+
+/// `DELETE /transactions/:id`, then back to the account.
+pub async fn destroy(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> Result<Response, kernel::AppError> {
+    let Some((account_id, _)) = load_draft(&state, current.family.id, id).await? else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    service::delete_transaction(&state, current.family.id, id).await?;
+    Ok(redirect(&format!("/accounts/{account_id}")))
+}
+
+/// Which form the page shows: a new transaction or an edit of one.
+#[derive(Clone, Copy)]
+enum Target {
+    New,
+    Edit(Uuid),
 }
 
 struct SelectOption {
@@ -272,10 +412,23 @@ async fn render(
     state: &AppState,
     current: &CurrentUser,
     draft: &Draft,
+    target: Target,
     errors: Vec<String>,
     status: StatusCode,
 ) -> Result<Response, kernel::AppError> {
     let family_id = current.family.id;
+    let (title, action, editing) = match target {
+        Target::New => (
+            t("transactions.new.new_transaction"),
+            "/transactions".to_string(),
+            false,
+        ),
+        Target::Edit(id) => (
+            t("transactions.form.details"),
+            format!("/transactions/{id}"),
+            true,
+        ),
+    };
     let accounts: Vec<(Uuid, String)> = sqlx::query_as(
         "SELECT id, name FROM accounts WHERE family_id = $1 AND status IN ('active', 'draft') \
          ORDER BY name",
@@ -293,7 +446,9 @@ async fn render(
         .collect();
 
     let view = NewView {
-        title: t("transactions.new.new_transaction"),
+        title,
+        action,
+        editing,
         csrf_token: csrf::token(&state.config.secret_key_base, current.session.id),
         errors,
         name: draft.name.clone(),
@@ -347,6 +502,7 @@ struct Labels {
     none: String,
     submit: String,
     excluded: String,
+    delete: String,
 }
 
 impl Labels {
@@ -364,6 +520,7 @@ impl Labels {
             none: t("transactions.form.none"),
             submit: t("transactions.form.submit"),
             excluded: t("transactions.show.exclude"),
+            delete: t("transactions.show.delete_title"),
         }
     }
 }
@@ -372,6 +529,8 @@ impl Labels {
 #[template(path = "transactions/new.html")]
 struct NewView {
     title: String,
+    action: String,
+    editing: bool,
     csrf_token: String,
     errors: Vec<String>,
     name: String,

@@ -9,8 +9,9 @@
   </div>
   {% endif %}
 
-  <form action="/transactions" method="post" class="space-y-4">
+  <form action="{{ action }}" method="post" class="space-y-4">
     <input type="hidden" name="authenticity_token" value="{{ csrf_token }}">
+    {% if editing %}<input type="hidden" name="_method" value="patch">{% endif %}
 
     <div class="grid gap-3 md:grid-cols-2">
       <label class="flex flex-col gap-1 text-sm text-secondary">
@@ -91,4 +92,12 @@
       <button type="submit" class="btn btn--primary">{{ labels.submit }}</button>
     </div>
   </form>
+
+  {% if editing %}
+  <form action="{{ action }}" method="post">
+    <input type="hidden" name="authenticity_token" value="{{ csrf_token }}">
+    <input type="hidden" name="_method" value="delete">
+    <button type="submit" class="btn btn--destructive">{{ labels.delete }}</button>
+  </form>
+  {% endif %}
 </div>

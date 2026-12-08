@@ -11,6 +11,10 @@ pub fn routes() -> axum::Router<AppState> {
     axum::Router::new()
         .route("/transactions", get(index::index).post(form::create))
         .route("/transactions/new", get(form::new))
+        .route(
+            "/transactions/{id}",
+            get(form::edit).patch(form::update).delete(form::destroy),
+        )
 }
 
 pub fn register_jobs(_registry: &mut kernel::jobs::Registry) {}
