@@ -228,11 +228,13 @@ Pending, WS-10 scope, not yet ported (manual-account behaviour whose routes or v
 - Deferred: "reconcile_all requires write permission" (account shares, sharing workstream); "reconcile_all rejects a synced account" needs a provider-linked fixture (provider workstream).
 - Pending, WS-10 scope: bulk reconciliation visibility on the show page, the reconciliation filter on manual accounts, and the remaining reconcile_all cases (lines 777–1000).
 - Split and trade rows, N+1 query guards on show (lines 1272–1343).
-- Credit card overview tab, statement cycle, APR, minimum, cycle and payment messages (lines 1493–1797): credit card workstream UI, pending.
+- Deferred, activity filters (lines 733–1243: the filter menu, badges, clear_filter, chart period and view links, search carry-over): the account page has no activity list yet; the transaction list and its filters belong to the entries workstream (`crates/feat-entries`). Deferred by name to that workstream.
+- Deferred, credit card overview tab (lines 1493–1797: statement cycle, APR, minimum, cycle breakdown, next close, scheduled card payment, overdue and credit labels): needs the statement-cycle projection and balance materialization from the balances engine, which the account page does not consume yet. Deferred to the balances-projection work.
 - Investment gains chart and loan payoff projection (lines 1827–1838); activity privacy marking and excluded entries (1807–1826).
 - Destroy (lines 2082–2116): account deletion is deferred by the coordinator's constraint.
 - Set default and remove default, reorder and the sidebar drag handles (lines 2339–2366, 2537–2561).
-- Sparklines controller and cache-version tests (lines 1933–2073): sparkline routes exist; the controller cases are pending.
+- Ported, sparkline freshness (`crates/feat-accounts/tests/sparkline_freshness.rs`): "sparkline is re-rendered when the account's balances change" (ported as the account's own record changing, which the version digests), "an outdated version must be revalidated" (`must-revalidate`).
+- Pending, sparkline controller: "sparkline stays fresh when another account syncs", "re-rendered after the account's own sync", "re-rendered when the provider link changes", "investment sparkline is re-rendered after any family sync", "sidebar sparkline URL changes the next day" (needs a clock seam), and the sidebar version cases (lines 1943–2073).
 - Sidebar fragment and the setup-CTA visibility tests (lines 2426–2448, 2630–2670): sidebar workstream, pending.
 - Account sync and should-get tests (lines 639, 1933): pending, the sync route exists.
 
