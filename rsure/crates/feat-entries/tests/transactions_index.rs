@@ -137,6 +137,79 @@ async fn an_unsupported_per_page_falls_back_to_the_default() {
 }
 
 #[tokio::test]
+async fn the_totals_count_only_the_filtered_money_in_the_family_currency() {
+    let app = SignedIn::new().await;
+    seed(&app).await;
+
+    let html = body(app.get("/transactions?q%5Btypes%5D%5B%5D=expense").await).await;
+
+    assert!(html.contains("$4.50"), "{html}");
+    assert!(
+        html.contains("$0.00"),
+        "the income total is zero for expenses only: {html}"
+    );
+}
+
+#[tokio::test]
+async fn an_active_filter_shows_a_badge_and_a_clear_link() {
+    let app = SignedIn::new().await;
+    seed(&app).await;
+
+    let html = body(app.get("/transactions?q%5Bsearch%5D=coffee").await).await;
+
+    assert!(html.contains("rounded-full"), "{html}");
+    assert!(html.contains("Clear filters"), "{html}");
+    let unfiltered = body(app.get("/transactions").await).await;
+    assert!(!unfiltered.contains("Clear filters"), "{unfiltered}");
+}
+
+#[tokio::test]
+async fn rows_show_their_category_and_merchant() {
+    let app = SignedIn::new().await;
+    create_transaction(
+        &app.state,
+        family_id(),
+        NewTransaction {
+            account_id: identify("depository"),
+            name: "Groceries run".to_string(),
+            date: date("2026-03-10"),
+            amount: Decimal::from_str("30").unwrap(),
+            nature: Nature::Outflow,
+            currency: "USD".to_string(),
+            kind: TransactionKind::Standard,
+            category_id: Some(identify("food_and_drink")),
+            merchant_id: Some(identify("amazon")),
+            notes: None,
+            excluded: false,
+        },
+    )
+    .await
+    .unwrap();
+    let category: String = sqlx::query_scalar("SELECT name FROM categories WHERE id = $1")
+        .bind(identify("food_and_drink"))
+        .fetch_one(&*app.db)
+        .await
+        .unwrap();
+    let merchant: String = sqlx::query_scalar("SELECT name FROM merchants WHERE id = $1")
+        .bind(identify("amazon"))
+        .fetch_one(&*app.db)
+        .await
+        .unwrap();
+
+    let html = body(app.get("/transactions?q%5Bsearch%5D=groceries").await).await;
+
+    // Askama escapes "&" as "&#38;", so compare the rendered row text directly.
+    assert_eq!(category, "Food & Drink");
+    assert_eq!(merchant, "Amazon");
+    assert!(
+        html.contains(
+            "2026-03-10 &middot; Checking Account &middot; Food &#38; Drink &middot; Amazon"
+        ),
+        "{html}"
+    );
+}
+
+#[tokio::test]
 async fn the_list_needs_a_signed_in_user() {
     let app = SignedIn::new().await;
 

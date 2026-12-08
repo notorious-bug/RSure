@@ -144,6 +144,8 @@ fn push_scope(qb: &mut QueryBuilder<Postgres>, family_id: Uuid, filters: &Filter
         " FROM entries e \
          JOIN accounts a ON a.id = e.account_id \
          JOIN transactions t ON t.id = e.entryable_id \
+         LEFT JOIN categories c ON c.id = t.category_id \
+         LEFT JOIN merchants m ON m.id = t.merchant_id \
          WHERE a.family_id = ",
     )
     .push_bind(family_id)
@@ -195,6 +197,8 @@ struct ListRow {
     currency: Option<String>,
     excluded: bool,
     account_name: String,
+    category_name: Option<String>,
+    merchant_name: Option<String>,
 }
 
 /// One row of the list as the template shows it. `amount` is the sign the user reads: Sure
@@ -204,6 +208,8 @@ pub struct TransactionRow {
     pub name: String,
     pub date: String,
     pub account_name: String,
+    pub category: String,
+    pub merchant: String,
     pub amount: String,
     pub excluded: bool,
 }
@@ -220,7 +226,8 @@ async fn list(
     let total: i64 = count.build_query_scalar().fetch_one(&state.db).await?;
 
     let mut rows = QueryBuilder::<Postgres>::new(
-        "SELECT e.id, e.name, e.date, e.amount, e.currency, e.excluded, a.name AS account_name",
+        "SELECT e.id, e.name, e.date, e.amount, e.currency, e.excluded, a.name AS account_name, \
+         c.name AS category_name, m.name AS merchant_name",
     );
     push_scope(&mut rows, family_id, filters);
     rows.push(" ORDER BY e.date DESC NULLS LAST, e.created_at DESC, e.id DESC LIMIT ")
@@ -236,6 +243,8 @@ async fn list(
             name: row.name,
             date: row.date.map(|d| d.to_string()).unwrap_or_default(),
             account_name: row.account_name,
+            category: row.category_name.unwrap_or_default(),
+            merchant: row.merchant_name.unwrap_or_default(),
             amount: amount_text(-row.amount, row.currency.as_deref()),
             excluded: row.excluded,
         })
@@ -262,6 +271,148 @@ async fn account_names(state: &AppState, family_id: Uuid) -> anyhow::Result<Vec<
     )
 }
 
+/// Income and expense of the search, in the family currency.
+#[derive(Debug, Default, PartialEq)]
+pub struct Totals {
+    pub income: Decimal,
+    pub expense: Decimal,
+}
+
+/// Sure's `Transaction::Search#totals`: each matching entry converted to the family currency at
+/// its own date. Transfers are left out. Future-dated entries are left out unless the search looks
+/// ahead (an end date, or a start date after today). An entry whose currency has no rate is left
+/// out rather than counted at 1. Tax-advantaged accounts are not excluded yet.
+pub async fn totals(
+    state: &AppState,
+    family_id: Uuid,
+    filters: &Filters,
+    currency: &str,
+    today: NaiveDate,
+) -> anyhow::Result<Totals> {
+    let mut qb = QueryBuilder::<Postgres>::new("SELECT e.amount, e.currency, e.date");
+    push_scope(&mut qb, family_id, filters);
+    qb.push(format!(" AND t.kind NOT IN {TRANSFER_KINDS_SQL}"));
+    let look_ahead = filters.end_date.is_some() || filters.start_date.is_some_and(|s| s > today);
+    if !look_ahead {
+        qb.push(" AND e.date <= ").push_bind(today);
+    }
+    let rows: Vec<(Decimal, Option<String>, Option<NaiveDate>)> =
+        qb.build_query_as().fetch_all(&state.db).await?;
+
+    let mut totals = Totals::default();
+    for (amount, code, date) in rows {
+        let (Some(code), Some(date)) = (code, date) else {
+            continue;
+        };
+        let Ok(money) = Money::try_new(amount.abs(), &code) else {
+            continue;
+        };
+        let Ok(converted) = kernel::fx::convert(&state.db, money, currency, date).await else {
+            continue;
+        };
+        if amount < Decimal::ZERO {
+            totals.income += converted.amount();
+        } else {
+            totals.expense += converted.amount();
+        }
+    }
+    Ok(totals)
+}
+
+/// A removable filter shown above the list. `href` is the search without this filter.
+pub struct Badge {
+    pub label: String,
+    pub href: String,
+}
+
+/// The list URL for `filters`, with the filters as query parameters.
+fn href_for(filters: &Filters) -> String {
+    let pairs = filters.query_pairs();
+    if pairs.is_empty() {
+        return "/transactions".to_string();
+    }
+    let query: Vec<String> = pairs
+        .iter()
+        .map(|(key, value)| format!("{}={}", percent_encode(key), percent_encode(value)))
+        .collect();
+    format!("/transactions?{}", query.join("&"))
+}
+
+/// Percent-encodes everything but the RFC 3986 unreserved characters.
+fn percent_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// One badge per active filter, each linking to the search without that filter.
+fn badges(filters: &Filters) -> Vec<Badge> {
+    let mut badges = Vec::new();
+    if !filters.search.is_empty() {
+        let mut without = filters.clone();
+        without.search.clear();
+        badges.push(Badge {
+            label: format!("\"{}\"", filters.search),
+            href: href_for(&without),
+        });
+    }
+    if let Some(start) = filters.start_date {
+        let mut without = filters.clone();
+        without.start_date = None;
+        badges.push(Badge {
+            label: format!(
+                "{} {start}",
+                t("transactions.searches.filters.date_filter.start_date")
+            ),
+            href: href_for(&without),
+        });
+    }
+    if let Some(end) = filters.end_date {
+        let mut without = filters.clone();
+        without.end_date = None;
+        badges.push(Badge {
+            label: format!(
+                "{} {end}",
+                t("transactions.searches.filters.date_filter.end_date")
+            ),
+            href: href_for(&without),
+        });
+    }
+    for account in &filters.accounts {
+        let mut without = filters.clone();
+        without.accounts.retain(|name| name != account);
+        badges.push(Badge {
+            label: account.clone(),
+            href: href_for(&without),
+        });
+    }
+    for kind in &filters.types {
+        let mut without = filters.clone();
+        without.types.retain(|k| k != kind);
+        badges.push(Badge {
+            label: t(type_label_key(*kind)),
+            href: href_for(&without),
+        });
+    }
+    badges
+}
+
+/// Sure's labels for the type filter (the form's expense, income and transfer words).
+fn type_label_key(kind: TypeFilter) -> &'static str {
+    match kind {
+        TypeFilter::Expense => "transactions.form.expense",
+        TypeFilter::Income => "transactions.form.income",
+        TypeFilter::Transfer => "transactions.form.transfer",
+    }
+}
+
 pub async fn index(
     State(state): State<AppState>,
     current: CurrentUser,
@@ -276,6 +427,13 @@ pub async fn index(
     let (count, rows) = list(&state, family_id, &filters, page, per_page).await?;
     let accounts = account_names(&state, family_id).await?;
     let pagy = Pagy::new(count, page, per_page);
+    let family_currency = current
+        .family
+        .currency
+        .clone()
+        .unwrap_or_else(|| "USD".to_string());
+    let today = kernel::period::today_in(current.family.timezone.as_deref().unwrap_or(""));
+    let summary = totals(&state, family_id, &filters, &family_currency, today).await?;
 
     let mut pagination = Pagination::new(pagy).path("/transactions");
     for (key, value) in filters.query_pairs() {
@@ -285,12 +443,19 @@ pub async fn index(
 
     let view = IndexView {
         title: t("transactions.index.title"),
+        income_label: t("transactions.summary.income"),
+        expenses_label: t("transactions.summary.expenses"),
+        income_total: Money::new(summary.income, &family_currency).format(),
+        expense_total: Money::new(summary.expense, &family_currency).format(),
+        clear_label: t("transactions.searches.menu.clear_filters"),
+        badges: badges(&filters),
+        has_filters: !filters.query_pairs().is_empty(),
         search_placeholder: t("transactions.searches.form.search_placeholder"),
         start_date_label: t("transactions.searches.filters.date_filter.start_date"),
         end_date_label: t("transactions.searches.filters.date_filter.end_date"),
-        accounts_label: t("transactions.searches.form.account_filter"),
-        types_label: t("transactions.searches.form.type_filter"),
-        apply_label: t("transactions.searches.form.apply"),
+        accounts_label: t("transactions.searches.menu.account_filter"),
+        types_label: t("transactions.searches.menu.type_filter"),
+        apply_label: t("transactions.searches.menu.apply"),
         transaction_label: t("transactions.index.transaction"),
         amount_label: t("transactions.show.amount"),
         empty_label: t("entries.empty.title"),
@@ -310,14 +475,14 @@ pub async fn index(
             .unwrap_or_default(),
         end_date: filters.end_date.map(|d| d.to_string()).unwrap_or_default(),
         type_options: [
-            (TypeFilter::Expense, "transactions.index.types.expense"),
-            (TypeFilter::Income, "transactions.index.types.income"),
-            (TypeFilter::Transfer, "transactions.index.types.transfer"),
+            TypeFilter::Expense,
+            TypeFilter::Income,
+            TypeFilter::Transfer,
         ]
         .into_iter()
-        .map(|(kind, label_key)| TypeOption {
+        .map(|kind| TypeOption {
             value: kind.as_str(),
-            label: ui::i18n::t(label_key),
+            label: t(type_label_key(kind)),
             selected: filters.types.contains(&kind),
         })
         .collect(),
@@ -351,6 +516,13 @@ struct TypeOption {
 #[template(path = "transactions/index.html")]
 struct IndexView {
     title: String,
+    income_label: String,
+    expenses_label: String,
+    income_total: String,
+    expense_total: String,
+    clear_label: String,
+    badges: Vec<Badge>,
+    has_filters: bool,
     search_placeholder: String,
     start_date_label: String,
     end_date_label: String,
