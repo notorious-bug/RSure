@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Method, Request, header};
+use axum::http::{Method, Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum_extra::extract::cookie::SignedCookieJar;
 use chrono::Utc;
@@ -199,4 +199,26 @@ pub fn location(response: &Response) -> String {
         .to_str()
         .unwrap()
         .to_string()
+}
+
+/// Creates a property through the create route and completes its setup wizard's address step, so
+/// it is an active property. `fields` is the create form's body; returns the account id.
+pub async fn active_property(app: &SignedIn, fields: &str) -> Uuid {
+    let response = app.send(Method::POST, "/properties", fields).await;
+    assert_eq!(response.status(), StatusCode::FOUND);
+    let id: Uuid = location(&response)
+        .strip_prefix("/properties/")
+        .and_then(|rest| rest.strip_suffix("/balances"))
+        .expect("a new property is a draft that goes to its balances step")
+        .parse()
+        .unwrap();
+    let response = app
+        .send(
+            Method::PATCH,
+            &format!("/properties/{id}/address"),
+            "address[line1]=1 Main Street",
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::FOUND);
+    id
 }

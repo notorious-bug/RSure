@@ -10,15 +10,9 @@ const PROPERTY: &str = "account[name]=Cabin&account[balance]=250000.00&account[c
     &account[opening_balance_date]=2025-01-15&account[accountable_attributes][year_built]=1990\
     &account[accountable_attributes][area_value]=1500&account[accountable_attributes][area_unit]=sqft";
 
-/// Creates a property through the create route and returns its account id.
+/// Creates an active property through the create route and returns its account id.
 async fn create_property(app: &SignedIn) -> Uuid {
-    let response = app.send(Method::POST, "/properties", PROPERTY).await;
-    assert_eq!(response.status(), StatusCode::FOUND);
-    location(&response)
-        .strip_prefix("/accounts/")
-        .expect("the create redirects to the account page")
-        .parse()
-        .unwrap()
+    common::active_property(app, PROPERTY).await
 }
 
 /// The accountable id of an account (the `properties` row for a property).

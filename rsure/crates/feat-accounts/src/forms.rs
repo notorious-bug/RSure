@@ -28,6 +28,15 @@ pub struct FormValues {
     pub year_built: String,
     pub area_value: String,
     pub area_unit: String,
+    /// A vehicle's own fields and purchase; empty for the other types.
+    pub make: String,
+    pub model: String,
+    pub year: String,
+    pub mileage_value: String,
+    pub mileage_unit: String,
+    pub purchase_price: String,
+    pub purchase_price_shown: String,
+    pub purchase_date: String,
 }
 
 /// A property's address, as Sure's `address` form shows it.
@@ -204,6 +213,50 @@ pub fn account_form(
             }
             body.push_str(&select(&subtype_field, "subtype", prefix, keys, &field).0);
         }
+        if kind == AccountableType::Vehicle {
+            for (name, label, value) in [
+                ("make", "accounts.form.make_label", &values.make),
+                ("model", "accounts.form.model_label", &values.model),
+                ("year", "accounts.form.year_label", &values.year),
+                ("mileage_value", "accounts.form.mileage_label", &values.mileage_value),
+                ("mileage_unit", "accounts.form.mileage_unit_label", &values.mileage_unit),
+            ] {
+                body.push_str(
+                    &subtype_field
+                        .text_field(name, &Field::new().label(&t(label)).value(value))
+                        .0,
+                );
+            }
+            body.push_str(
+                &subtype_field
+                    .text_field(
+                        "initial_balance",
+                        &Field::new()
+                            .label(&t("accounts.form.purchase_price_label"))
+                            .value(&values.purchase_price),
+                    )
+                    .0,
+            );
+            body.push_str(
+                &subtype_field
+                    .date_field(
+                        "purchase_date",
+                        &Field::new()
+                            .label(&t("accounts.form.purchase_date_label"))
+                            .value(&values.purchase_date),
+                    )
+                    .0,
+            );
+            body.push_str(
+                &subtype_field
+                    .input_field(
+                        "hidden",
+                        "initial_balance_shown",
+                        &Field::new().value(&values.purchase_price_shown),
+                    )
+                    .0,
+            );
+        }
         if kind == AccountableType::Property {
             body.push_str(
                 &subtype_field
@@ -304,8 +357,17 @@ pub async fn form_page(
     layout.application(&page)
 }
 
-/// The balances screen (Sure's `properties/balances`): the balance, with the submit that writes it.
-pub fn balances_form(action: &str, balance: &str, error: Option<&str>) -> Html {
+/// What the balances screen shows: the balance (the purchase price while a property is a draft),
+/// its currency and, on a draft, the purchase date.
+pub struct BalanceValues {
+    pub balance: String,
+    pub currency: String,
+    pub purchase_date: String,
+}
+
+/// The balances screen (Sure's `properties/balances`). A draft asks for the purchase price and
+/// date; an active property asks for its estimated market value.
+pub fn balances_form(action: &str, draft: bool, values: &BalanceValues, error: Option<&str>) -> Html {
     let fields = FormBuilder::new("account");
     let attrs = Attrs::new().set("class", "flex flex-col gap-4 grow text-primary");
     fields.form_with(action, "patch", &attrs, |f| {
@@ -313,17 +375,47 @@ pub fn balances_form(action: &str, balance: &str, error: Option<&str>) -> Html {
         if let Some(message) = error {
             body.push_str(&Alert::new().variant("error").message(message).render().0);
         }
+        let balance_label = if draft {
+            t("accounts.form.purchase_price_label")
+        } else {
+            t("properties.balances.market_value_label")
+        };
         body.push_str(
             &f.text_field(
                 "balance",
                 &Field::new()
-                    .label(&t("accounts.form.balance"))
+                    .label(&balance_label)
                     .required()
-                    .value(balance),
+                    .value(&values.balance),
             )
             .0,
         );
-        body.push_str(&f.submit(&t("accounts.form.submit_update")).0);
+        body.push_str(
+            &f.text_field(
+                "currency",
+                &Field::new()
+                    .label(&t("accounts.form.currency_label"))
+                    .value(&values.currency),
+            )
+            .0,
+        );
+        if draft {
+            body.push_str(
+                &f.date_field(
+                    "purchase_date",
+                    &Field::new()
+                        .label(&t("accounts.form.purchase_date_label"))
+                        .value(&values.purchase_date),
+                )
+                .0,
+            );
+        }
+        let submit = if draft {
+            t("properties.balances.next")
+        } else {
+            t("properties.balances.save")
+        };
+        body.push_str(&f.submit(&submit).0);
         Html::raw(body)
     })
 }

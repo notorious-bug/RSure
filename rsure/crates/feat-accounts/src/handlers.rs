@@ -70,6 +70,14 @@ fn values_from(fields: &Fields) -> FormValues {
         area_unit: accountable_field(fields, "area_unit")
             .unwrap_or_default()
             .to_string(),
+        make: accountable_field(fields, "make").unwrap_or_default().to_string(),
+        model: accountable_field(fields, "model").unwrap_or_default().to_string(),
+        year: accountable_field(fields, "year").unwrap_or_default().to_string(),
+        mileage_value: accountable_field(fields, "mileage_value").unwrap_or_default().to_string(),
+        mileage_unit: accountable_field(fields, "mileage_unit").unwrap_or_default().to_string(),
+        purchase_price: accountable_field(fields, "initial_balance").unwrap_or_default().to_string(),
+        purchase_price_shown: accountable_field(fields, "initial_balance_shown").unwrap_or_default().to_string(),
+        purchase_date: accountable_field(fields, "purchase_date").unwrap_or_default().to_string(),
     }
 }
 
@@ -143,21 +151,24 @@ fn statement_days_valid(fields: &Fields) -> bool {
 }
 
 /// The account from the submitted fields; `Err` names what is missing.
-fn new_account(
+pub(crate) fn new_account(
     fields: &Fields,
     family_currency: Option<&str>,
     kind: AccountableType,
+    draft: bool,
 ) -> Result<NewAccount, Invalid> {
+    // A draft takes its balance from the value step, so the form may leave the balance out.
     let (name, balance) = service::validate(
         account_field(fields, "name"),
-        account_field(fields, "balance"),
+        account_field(fields, "balance").or(draft.then_some("0")),
     )?;
     if !statement_days_valid(fields) {
         return Err(Invalid::StatementDay);
     }
     Ok(NewAccount {
         name,
-        balance,
+        balance: if draft { rust_decimal::Decimal::ZERO } else { balance },
+        draft,
         currency: non_blank(account_field(fields, "currency"))
             .or_else(|| family_currency.map(str::to_string))
             .unwrap_or_else(|| "USD".to_string()),
@@ -171,6 +182,8 @@ fn new_account(
         property: (kind == AccountableType::Property).then(|| property_columns(fields)),
         vehicle: (kind == AccountableType::Vehicle).then(|| vehicle_columns(fields)),
         credit_card: (kind == AccountableType::CreditCard).then(|| credit_card_columns(fields)),
+        purchase_price: decimal_field(fields, "initial_balance")
+            .filter(|_| kind == AccountableType::Vehicle),
     })
 }
 
@@ -266,7 +279,20 @@ pub(crate) async fn create_of(
     kind: AccountableType,
     fields: Fields,
 ) -> Result<Response, kernel::AppError> {
-    let input = match new_account(&fields, current.family.currency.as_deref(), kind) {
+    create_with(state, current, headers, kind, fields, false).await
+}
+
+/// Creates the account. A draft (a property in its setup wizard) goes on to its balances step;
+/// every other account goes to its page.
+pub(crate) async fn create_with(
+    state: AppState,
+    current: CurrentUser,
+    headers: HeaderMap,
+    kind: AccountableType,
+    fields: Fields,
+    draft: bool,
+) -> Result<Response, kernel::AppError> {
+    let input = match new_account(&fields, current.family.currency.as_deref(), kind, draft) {
         Ok(input) => input,
         Err(error) => {
             let values = values_from(&fields);
@@ -275,12 +301,13 @@ pub(crate) async fn create_of(
     };
     let account_id =
         service::create_account(&state, current.user.id, &current.family, kind, input).await?;
+    let location = if draft {
+        format!("/properties/{account_id}/balances")
+    } else {
+        format!("/accounts/{account_id}")
+    };
     let notice = Flash::notice(forms::type_message("accounts.create.success", kind));
-    Ok((
-        flash::set(cookies(&headers, &state), &notice),
-        redirect(&format!("/accounts/{account_id}")),
-    )
-        .into_response())
+    Ok((flash::set(cookies(&headers, &state), &notice), redirect(&location)).into_response())
 }
 
 pub(crate) async fn edit_of(
@@ -306,6 +333,15 @@ pub(crate) async fn edit_of(
         area_value: edit.area_value.map(|a| a.to_string()).unwrap_or_default(),
         // A property with no stored unit reads as Sure's default, square feet.
         area_unit: edit.area_unit.unwrap_or_else(|| "sqft".to_string()),
+        make: edit.make.unwrap_or_default(),
+        model: edit.model.unwrap_or_default(),
+        year: edit.year.map(|y| y.to_string()).unwrap_or_default(),
+        mileage_value: edit.mileage_value.map(|m| m.to_string()).unwrap_or_default(),
+        mileage_unit: edit.mileage_unit.unwrap_or_else(|| "mi".to_string()),
+        // The price field shows two decimals; the shown price keeps one, as Sure's form does.
+        purchase_price: edit.purchase_price.map(|p| format!("{p:.2}")).unwrap_or_default(),
+        purchase_price_shown: edit.purchase_price.map(|p| format!("{p:.1}")).unwrap_or_default(),
+        purchase_date: edit.purchase_date.map(|d| d.to_string()).unwrap_or_default(),
         ..FormValues::default()
     };
     Ok(render_form(&state, &current, kind, Some(id), &values, None).await)
@@ -332,6 +368,13 @@ pub(crate) async fn update_of(
     if !statement_days_valid(&fields) {
         let values = values_from(&fields);
         return Ok(render_form(&state, &current, kind, Some(id), &values, Some(Invalid::StatementDay)).await);
+    }
+    if non_blank(accountable_field(&fields, "purchase_date"))
+        .is_some_and(|date| chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").is_err())
+    {
+        let values = values_from(&fields);
+        let message = t("accounts.form.errors.purchase_date_invalid");
+        return Ok(render_form(&state, &current, kind, Some(id), &values, Some(Invalid::PurchaseDate(message))).await);
     }
     let edit = AccountEdit {
         name,

@@ -8,6 +8,7 @@ use kernel::models::{AccountableType, Family};
 use kernel::sync;
 use rust_decimal::Decimal;
 
+use crate::balances;
 use crate::update::{
     CreditCardColumns, PropertyColumns, VehicleColumns, write_credit_card_columns,
     write_property_columns, write_vehicle_columns,
@@ -33,6 +34,11 @@ pub struct NewAccount {
     pub vehicle: Option<VehicleColumns>,
     /// A credit card's own columns. Only credit cards set it.
     pub credit_card: Option<CreditCardColumns>,
+    /// A vehicle's purchase price, which the opening anchor holds when given.
+    pub purchase_price: Option<rust_decimal::Decimal>,
+    /// A draft is a property still in its setup wizard: it has no opening anchor and is not
+    /// synced until the address step activates it.
+    pub draft: bool,
 }
 
 /// Why an account could not be created from the submitted fields.
@@ -88,7 +94,7 @@ pub async fn create_account(
         "INSERT INTO accounts (id, family_id, owner_id, accountable_id, accountable_type, name, \
              currency, balance, cash_balance, notes, institution_name, institution_domain, \
              exclude_from_reports, status, created_at, updated_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10, $11, $12, 'active', $13, $13)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10, $11, $12, $13, $14, $14)",
     )
     .bind(account_id)
     .bind(family.id)
@@ -102,12 +108,28 @@ pub async fn create_account(
     .bind(input.institution_name.as_deref())
     .bind(input.institution_domain.as_deref())
     .bind(input.exclude_from_reports)
+    .bind(if input.draft { "draft" } else { "active" })
     .bind(now)
     .execute(&mut *tx)
     .await?;
 
+    if input.draft {
+        tx.commit().await?;
+        return Ok(account_id);
+    }
+
+    let amount = input.purchase_price.unwrap_or(input.balance);
     let entry_id =
-        write_opening_anchor(&mut tx, account_id, kind, &input, anchor_date, now).await?;
+        write_opening_anchor(&mut tx, account_id, kind, &input, anchor_date, amount, now).await?;
+    if amount != input.balance {
+        // The balance differs from the purchase price, so it is today's reading, as Sure records it.
+        let account = balances::Account {
+            id: account_id,
+            currency: input.currency.clone(),
+            kind,
+        };
+        balances::set_manual_current_balance(&mut tx, &account, input.balance, today, now).await?;
+    }
 
     sync::request_in(&mut tx, account_id, None, now).await?;
     tx.commit().await?;
@@ -158,6 +180,7 @@ async fn write_opening_anchor(
     kind: AccountableType,
     input: &NewAccount,
     date: NaiveDate,
+    amount: rust_decimal::Decimal,
     now: chrono::NaiveDateTime,
 ) -> anyhow::Result<Uuid> {
     let valuation_id = Uuid::new_v4();
@@ -178,7 +201,7 @@ async fn write_opening_anchor(
     )
     .bind(entry_id)
     .bind(account_id)
-    .bind(input.balance)
+    .bind(amount)
     .bind(&input.currency)
     .bind(date)
     .bind(opening_anchor_name(kind))

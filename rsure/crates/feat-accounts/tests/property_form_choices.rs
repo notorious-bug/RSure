@@ -3,8 +3,7 @@
 
 mod common;
 
-use axum::http::{Method, StatusCode};
-use common::{SignedIn, body, location};
+use common::{SignedIn, body};
 use uuid::Uuid;
 
 const PROPERTY: &str = "account[name]=Cabin&account[balance]=250000.00&account[currency]=USD\
@@ -16,15 +15,9 @@ const TOWNHOUSE_IN_METERS: &str = "account[name]=Flat&account[balance]=180000.00
     &account[opening_balance_date]=2025-01-15&account[accountable_attributes][subtype]=townhouse\
     &account[accountable_attributes][area_value]=90&account[accountable_attributes][area_unit]=sqm";
 
-/// Creates a property through the create route with `fields` and returns its account id.
+/// Creates an active property through the create route with `fields` and returns its account id.
 async fn create_property(app: &SignedIn, fields: &str) -> Uuid {
-    let response = app.send(Method::POST, "/properties", fields).await;
-    assert_eq!(response.status(), StatusCode::FOUND);
-    location(&response)
-        .strip_prefix("/accounts/")
-        .expect("the create redirects to the account page")
-        .parse()
-        .unwrap()
+    common::active_property(app, fields).await
 }
 
 /// Sure's `Property::SUBTYPES` keys, in Sure's order.

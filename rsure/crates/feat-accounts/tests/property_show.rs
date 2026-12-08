@@ -2,8 +2,7 @@
 
 mod common;
 
-use axum::http::Method;
-use common::{SignedIn, body, location};
+use common::{SignedIn, body};
 
 const PROPERTY: &str = "account[name]=Cabin&account[balance]=250000.00&account[currency]=USD\
     &account[opening_balance_date]=2025-01-15&account[accountable_attributes][year_built]=1990\
@@ -12,11 +11,8 @@ const PROPERTY: &str = "account[name]=Cabin&account[balance]=250000.00&account[c
 #[tokio::test]
 async fn the_page_of_a_property_links_to_its_edit_form() {
     let app = SignedIn::new().await;
-    let created = app.send(Method::POST, "/properties", PROPERTY).await;
-    let page = location(&created);
-    let id = page
-        .strip_prefix("/accounts/")
-        .expect("the create redirects to the account page");
+    let id = common::active_property(&app, PROPERTY).await;
+    let page = format!("/accounts/{id}");
 
     let html = body(app.get(&page).await).await;
 
