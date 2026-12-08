@@ -137,6 +137,29 @@ async fn an_unsupported_per_page_falls_back_to_the_default() {
 }
 
 #[tokio::test]
+async fn tax_advantaged_accounts_stay_out_of_the_totals_but_stay_listed() {
+    let app = SignedIn::new().await;
+    seed(&app).await;
+    // An HSA is a tax-advantaged depository, so its money is left out of the totals.
+    sqlx::query(
+        "UPDATE depositories SET subtype = 'hsa' \
+         WHERE id = (SELECT accountable_id FROM accounts WHERE id = $1)",
+    )
+    .bind(identify("depository"))
+    .execute(&*app.db)
+    .await
+    .unwrap();
+
+    let html = body(app.get("/transactions?q%5Btypes%5D%5B%5D=expense").await).await;
+
+    assert!(html.contains("Coffee shop"), "{html}");
+    assert!(
+        html.contains("$0.00"),
+        "the expense total excludes the HSA: {html}"
+    );
+}
+
+#[tokio::test]
 async fn the_totals_count_only_the_filtered_money_in_the_family_currency() {
     let app = SignedIn::new().await;
     seed(&app).await;

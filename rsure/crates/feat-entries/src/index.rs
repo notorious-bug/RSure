@@ -137,6 +137,18 @@ fn paging(pairs: &[(String, String)]) -> (u32, u32) {
 const TRANSFER_KINDS_SQL: &str =
     "('funds_movement', 'cc_payment', 'loan_payment', 'investment_contribution')";
 
+/// Investment subtypes whose `tax_treatment` is deferred, exempt or advantaged, as in Sure's
+/// `Investment::SUBTYPES`. Crypto uses its own `tax_treatment` column and depositories use
+/// `Depository::TAX_ADVANTAGED_SUBTYPES`.
+const TAX_ADVANTAGED_INVESTMENT_SUBTYPES_SQL: &str = "('401k', 'roth_401k', '403b', '457b', 'tsp', \
+     'ira', 'roth_ira', 'sep_ira', 'simple_ira', '529_plan', 'hsa', 'isa', 'lisa', 'sipp', \
+     'workplace_pension_uk', 'tfsa', 'rrsp', 'fhsa', 'rdsp', 'resp', 'dpsp', 'prpp', 'lira', 'rrif', \
+     'lif', 'lrif', 'prif', 'rlif', 'super', 'smsf', 'assurance_vie', 'pea', 'pillar_3a', 'riester', \
+     'nps', 'apy', 'life_insurance', 'epf', 'ppf', 'ssy', 'nsc', 'infrastructure_bond', \
+     'tax_free_bond', 'sgb', 'pension', 'retirement')";
+
+const TAX_ADVANTAGED_DEPOSITORY_SUBTYPES_SQL: &str = "('hsa')";
+
 /// The FROM and WHERE of the list: entries that are transactions of `family_id`, narrowed by the
 /// filters. Shared by the count and the page so they always agree.
 fn push_scope(qb: &mut QueryBuilder<Postgres>, family_id: Uuid, filters: &Filters) {
@@ -281,7 +293,8 @@ pub struct Totals {
 /// Sure's `Transaction::Search#totals`: each matching entry converted to the family currency at
 /// its own date. Transfers are left out. Future-dated entries are left out unless the search looks
 /// ahead (an end date, or a start date after today). An entry whose currency has no rate is left
-/// out rather than counted at 1. Tax-advantaged accounts are not excluded yet.
+/// out rather than counted at 1. Accounts that are tax-advantaged (see `TAX_ADVANTAGED_SQL`) stay
+/// out of the totals but still appear in the list.
 pub async fn totals(
     state: &AppState,
     family_id: Uuid,
@@ -292,6 +305,19 @@ pub async fn totals(
     let mut qb = QueryBuilder::<Postgres>::new("SELECT e.amount, e.currency, e.date");
     push_scope(&mut qb, family_id, filters);
     qb.push(format!(" AND t.kind NOT IN {TRANSFER_KINDS_SQL}"));
+    qb.push(" AND a.id NOT IN (SELECT acc.id FROM accounts acc ");
+    qb.push(
+        "LEFT JOIN investments i ON i.id = acc.accountable_id AND acc.accountable_type = 'Investment' \
+         LEFT JOIN cryptos cr ON cr.id = acc.accountable_id AND acc.accountable_type = 'Crypto' \
+         LEFT JOIN depositories d ON d.id = acc.accountable_id AND acc.accountable_type = 'Depository' \
+         WHERE acc.family_id = ",
+    )
+    .push_bind(family_id);
+    qb.push(format!(
+        " AND (i.subtype IN {TAX_ADVANTAGED_INVESTMENT_SUBTYPES_SQL} \
+         OR cr.tax_treatment IN ('tax_deferred', 'tax_exempt') \
+         OR d.subtype IN {TAX_ADVANTAGED_DEPOSITORY_SUBTYPES_SQL}))"
+    ));
     let look_ahead = filters.end_date.is_some() || filters.start_date.is_some_and(|s| s > today);
     if !look_ahead {
         qb.push(" AND e.date <= ").push_bind(today);
