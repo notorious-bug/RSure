@@ -64,10 +64,14 @@ pub fn family_stream(family_id: Uuid) -> String {
 /// Renders the slots for a signed-in request from `state.hooks`. A missing provider leaves a slot
 /// empty; a failing one is logged and leaves it empty, so one feature cannot break every page.
 ///
-/// The hooks have one sidebar renderer, so the mobile overlay reuses the desktop markup (and its
-/// element ids). A `mobile` flag on `LayoutContext` would let the provider prefix its ids.
+/// The sidebar provider runs once for the desktop sidebar and once for the mobile overlay, with
+/// `LayoutContext::mobile` set for the second, so it can keep its element ids unique.
 pub async fn layout_slots(state: &AppState, family_id: Uuid, user_id: Uuid) -> Slots {
-    let context = LayoutContext { family_id, user_id };
+    let context = LayoutContext {
+        family_id,
+        user_id,
+        mobile: false,
+    };
     let slot = |name: &str, rendered: Option<anyhow::Result<String>>| match rendered {
         Some(Ok(html)) => Html::raw(html),
         Some(Err(error)) => {
@@ -83,12 +87,25 @@ pub async fn layout_slots(state: &AppState, family_id: Uuid, user_id: Uuid) -> S
             .render_sidebar_accounts(state.clone(), context.clone())
             .await,
     );
+    let sidebar_mobile = slot(
+        "sidebar_accounts_mobile",
+        state
+            .hooks
+            .render_sidebar_accounts(
+                state.clone(),
+                LayoutContext {
+                    mobile: true,
+                    ..context.clone()
+                },
+            )
+            .await,
+    );
     let sync_toast = slot(
         "sync_toast",
         state.hooks.render_sync_toast(state.clone(), context).await,
     );
     Slots {
-        sidebar_accounts_mobile: sidebar.clone(),
+        sidebar_accounts_mobile: sidebar_mobile,
         sidebar_accounts: sidebar,
         sync_toast,
         stream_source: Html::raw(events::turbo_stream_source(

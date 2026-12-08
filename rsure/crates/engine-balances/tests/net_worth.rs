@@ -81,6 +81,22 @@ async fn builds_monthly_points_with_a_group_breakdown_that_sums_to_net_worth() {
 }
 
 #[tokio::test]
+async fn group_names_come_from_the_accounts_locale_files() {
+    kernel::i18n::ensure_loaded();
+
+    let german = kernel::i18n::scope("de", async {
+        engine_balances::net_worth::group_name("CreditCard")
+    })
+    .await;
+
+    assert_eq!(german, "Kreditkarten");
+    assert_eq!(
+        engine_balances::net_worth::group_name("OtherLiability"),
+        kernel::i18n::t_in("en", "accounts.types_plural.other_liability")
+    );
+}
+
+#[tokio::test]
 async fn includes_group_metadata_and_excludes_groups_with_no_balances() {
     let s = setup().await;
     let period = Period::custom(ymd(2026, 6, 15), ymd(2026, 7, 15)).unwrap();
