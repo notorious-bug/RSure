@@ -71,7 +71,10 @@ async fn the_activity_tab_lists_the_accounts_transactions_and_balance_updates() 
 
     assert!(html.contains("Coffee shop"), "{html}");
     assert!(html.contains("-$4.50"), "{html}");
-    assert!(html.contains("2026-04-04"), "{html}");
+    // Days are headed by the long date (Sure's `I18n.l(date, format: :long)`), with the
+    // count of entries that day.
+    assert!(html.contains("April 04, 2026"), "{html}");
+    assert!(html.contains("March 10, 2026"), "{html}");
     assert!(html.contains("/transactions/"), "{html}");
 }
 
