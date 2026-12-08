@@ -879,8 +879,18 @@ dependencies = [
 name = "engine-balances"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "axum",
+ "chrono",
  "kernel",
+ "rust_decimal",
+ "rust_decimal_macros",
+ "serde_json",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
