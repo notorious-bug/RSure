@@ -454,4 +454,22 @@ mod tests {
             .collect();
         assert_eq!(fields, vec!["income", "categories.uncategorized.expense"]);
     }
+
+    /// The ws15 parity check against Sure itself, run by hand after `ws15_export.rb` has written
+    /// `sure_ws15.json` (in this crate's directory) from the same database (`oracle`, next to
+    /// `DATABASE_URL`'s). The family and the date come from that file.
+    #[tokio::test]
+    #[ignore = "needs the Ruby export of Sure's numbers, see tools/parity/ruby/ws15_export.rb"]
+    async fn rsure_matches_sures_income_statement_on_the_oracle_database() {
+        let base = std::env::var("DATABASE_URL").expect("DATABASE_URL");
+        let url = format!(
+            "{}/oracle",
+            base.rsplit_once('/').expect("a database URL").0
+        );
+        let db = sqlx::PgPool::connect(&url).await.unwrap();
+        let path = Path::new("sure_ws15.json");
+        let sure = read_export(path).unwrap();
+        let mismatches = run(&db, sure.family_id, sure.today, path).await.unwrap();
+        assert_eq!(mismatches, Vec::new(), "RSure differs from Sure");
+    }
 }

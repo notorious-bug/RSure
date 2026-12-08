@@ -244,7 +244,7 @@ async fn dividends_and_interest_count_the_transaction_shapes_providers_write() {
     let security = w.security().await;
     portfolio_flow::plaid_dividend_trade(&w, account, security, "100").await;
     // Pending income is not counted until it posts.
-    labelled(
+    labelled_with(
         &w,
         account,
         Some("Dividend"),
@@ -283,7 +283,7 @@ async fn income_nets_by_sign_so_a_charge_or_reversal_labelled_as_income_reduces_
     income_trade(&w, account, "Interest", "50", start()).await;
     let reversal = income_trade(&w, account, "Dividend", "30", start()).await;
     w.set_entry_amount(reversal, "30").await;
-    labelled(
+    labelled_with(
         &w,
         account,
         Some("Interest"),
@@ -332,18 +332,6 @@ async fn income_transaction(
         serde_json::json!({})
     };
     labelled_with(w, account, Some(label), amount, date, extra).await
-}
-
-/// `create_labelled_transaction` of a standard transaction.
-async fn labelled(
-    w: &World,
-    account: uuid::Uuid,
-    label: Option<&'static str>,
-    amount: &str,
-    date: NaiveDate,
-    extra: serde_json::Value,
-) -> uuid::Uuid {
-    labelled_with(w, account, label, amount, date, extra).await
 }
 
 async fn labelled_with(

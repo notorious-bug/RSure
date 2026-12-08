@@ -169,8 +169,7 @@ pub async fn corrupt_holding(
     security: Uuid,
     amount: &'static str,
 ) -> Uuid {
-    let mut spec = HoldingSpec::new(account, security, "2", "250", amount, "USD");
-    spec.amount = amount;
+    let spec = HoldingSpec::new(account, security, "2", "250", amount, "USD");
     holding(w, spec).await
 }
 
