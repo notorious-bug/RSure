@@ -1,5 +1,7 @@
 //! WS-11: transactions, valuations and the activity feed. See `rsure/plan/workstreams/` for the scope and the Sure files it ports.
 
+pub mod service;
+
 use kernel::AppState;
 
 pub fn routes() -> axum::Router<AppState> {

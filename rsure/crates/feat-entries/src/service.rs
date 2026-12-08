@@ -1,0 +1,378 @@
+//! Entry service functions: every create, update and delete of a transaction or valuation.
+//! Each one writes its rows, requests the account sync in the same database transaction and
+//! fires `hooks::EntryChanged` once the write has committed.
+
+use chrono::{NaiveDate, NaiveDateTime, Utc};
+use kernel::AppState;
+use kernel::hooks::{EntryChange, EntryChanged};
+use kernel::models::TransactionKind;
+use kernel::sync;
+use rust_decimal::Decimal;
+use serde_json::{Map, Value};
+use sqlx::PgConnection;
+use uuid::Uuid;
+
+/// The direction of a manual transaction as the form shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Nature {
+    Inflow,
+    Outflow,
+}
+
+/// A manual transaction as the form submits it. `amount` is the positive figure the user typed.
+#[derive(Debug, Clone)]
+pub struct NewTransaction {
+    pub account_id: Uuid,
+    pub name: String,
+    pub date: NaiveDate,
+    pub amount: Decimal,
+    pub nature: Nature,
+    pub currency: String,
+    pub kind: TransactionKind,
+    pub category_id: Option<Uuid>,
+    pub merchant_id: Option<Uuid>,
+    pub notes: Option<String>,
+    pub excluded: bool,
+}
+
+/// The stored amount: positive for outflows, negative for inflows (`entries.amount`).
+pub fn signed_amount(amount: Decimal, nature: Nature) -> Decimal {
+    match nature {
+        Nature::Inflow => -amount,
+        Nature::Outflow => amount,
+    }
+}
+
+/// Creates a manual transaction and returns the entry id. Fails when the account does not
+/// belong to `family_id`.
+///
+/// Like Sure's `transactions_controller#create`, the save locks the attributes it set and marks
+/// the entry user modified.
+pub async fn create_transaction(
+    state: &AppState,
+    family_id: Uuid,
+    input: NewTransaction,
+) -> anyhow::Result<Uuid> {
+    let now = Utc::now().naive_utc();
+    let mut tx = state.db.begin().await?;
+
+    let owned: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM accounts WHERE id = $1 AND family_id = $2")
+            .bind(input.account_id)
+            .bind(family_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    anyhow::ensure!(
+        owned.is_some(),
+        "account {} is not in family {family_id}",
+        input.account_id
+    );
+
+    // Sure's Rails `saved_changes` on create: a column counts when it holds a value other than
+    // its default. `kind` defaults to "standard"; `excluded` defaults to false.
+    let mut entry_changes = vec!["name", "date", "amount", "currency"];
+    if input.notes.is_some() {
+        entry_changes.push("notes");
+    }
+    if input.excluded {
+        entry_changes.push("excluded");
+    }
+    let mut transaction_changes = Vec::new();
+    if input.kind != TransactionKind::Standard {
+        transaction_changes.push("kind");
+    }
+    if input.category_id.is_some() {
+        transaction_changes.push("category_id");
+    }
+    if input.merchant_id.is_some() {
+        transaction_changes.push("merchant_id");
+    }
+
+    let transaction_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO transactions (id, kind, category_id, merchant_id, locked_attributes, \
+           created_at, updated_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $6)",
+    )
+    .bind(transaction_id)
+    .bind(input.kind.to_string())
+    .bind(input.category_id)
+    .bind(input.merchant_id)
+    .bind(lock_attributes(
+        Value::Object(Map::new()),
+        &transaction_changes,
+        now,
+    ))
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+
+    let entry_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO entries (id, account_id, amount, currency, date, name, notes, excluded, \
+           entryable_type, entryable_id, locked_attributes, user_modified, created_at, updated_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'Transaction', $9, $10, TRUE, $11, $11)",
+    )
+    .bind(entry_id)
+    .bind(input.account_id)
+    .bind(signed_amount(input.amount, input.nature))
+    .bind(&input.currency)
+    .bind(input.date)
+    .bind(&input.name)
+    .bind(&input.notes)
+    .bind(input.excluded)
+    .bind(transaction_id)
+    .bind(lock_attributes(
+        Value::Object(Map::new()),
+        &entry_changes,
+        now,
+    ))
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+
+    sync::request_in(&mut tx, input.account_id, Some(input.date), now).await?;
+    tx.commit().await?;
+
+    publish(
+        state,
+        family_id,
+        input.account_id,
+        entry_id,
+        EntryChange::Created,
+        input.date,
+    )
+    .await;
+    Ok(entry_id)
+}
+
+/// Replaces the fields of a manual transaction. `input.account_id` must be the entry's account.
+///
+/// Like Sure's `transactions_controller#update`, the save locks the attributes it changed and
+/// marks the entry user modified. Attributes the edit left as they were keep their locks.
+/// The sync covers the earlier of the old and the new date, so a moved entry resyncs both.
+pub async fn update_transaction(
+    state: &AppState,
+    family_id: Uuid,
+    entry_id: Uuid,
+    input: NewTransaction,
+) -> anyhow::Result<()> {
+    let now = Utc::now().naive_utc();
+    let mut tx = state.db.begin().await?;
+    let stored = lock_transaction_entry(&mut tx, family_id, entry_id).await?;
+    anyhow::ensure!(
+        stored.account_id == input.account_id,
+        "entry {entry_id} belongs to account {}, not {}",
+        stored.account_id,
+        input.account_id
+    );
+
+    let (old_name, old_date, old_amount, old_currency, old_notes, old_excluded, old_entry_locks): (
+        String,
+        Option<NaiveDate>,
+        Decimal,
+        Option<String>,
+        Option<String>,
+        bool,
+        Value,
+    ) = sqlx::query_as(
+        "SELECT name, date, amount, currency, notes, excluded, locked_attributes \
+         FROM entries WHERE id = $1",
+    )
+    .bind(entry_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let (old_kind, old_category_id, old_merchant_id, old_transaction_locks): (
+        String,
+        Option<Uuid>,
+        Option<Uuid>,
+        Value,
+    ) = sqlx::query_as(
+        "SELECT kind, category_id, merchant_id, locked_attributes FROM transactions WHERE id = $1",
+    )
+    .bind(stored.transaction_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let amount = signed_amount(input.amount, input.nature);
+    let entry_changes: Vec<&str> = [
+        ("name", old_name != input.name),
+        ("date", old_date != Some(input.date)),
+        ("amount", old_amount != amount),
+        (
+            "currency",
+            old_currency.as_deref() != Some(input.currency.as_str()),
+        ),
+        ("notes", old_notes != input.notes),
+        ("excluded", old_excluded != input.excluded),
+    ]
+    .into_iter()
+    .filter_map(|(attr, changed)| changed.then_some(attr))
+    .collect();
+    let transaction_changes: Vec<&str> = [
+        ("kind", old_kind != input.kind.to_string()),
+        ("category_id", old_category_id != input.category_id),
+        ("merchant_id", old_merchant_id != input.merchant_id),
+    ]
+    .into_iter()
+    .filter_map(|(attr, changed)| changed.then_some(attr))
+    .collect();
+
+    sqlx::query(
+        "UPDATE entries SET amount = $2, currency = $3, date = $4, name = $5, notes = $6, \
+           excluded = $7, user_modified = TRUE, locked_attributes = $8, updated_at = $9 \
+         WHERE id = $1",
+    )
+    .bind(entry_id)
+    .bind(amount)
+    .bind(&input.currency)
+    .bind(input.date)
+    .bind(&input.name)
+    .bind(&input.notes)
+    .bind(input.excluded)
+    .bind(lock_attributes(old_entry_locks, &entry_changes, now))
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "UPDATE transactions SET kind = $2, category_id = $3, merchant_id = $4, \
+           locked_attributes = $5, updated_at = $6 WHERE id = $1",
+    )
+    .bind(stored.transaction_id)
+    .bind(input.kind.to_string())
+    .bind(input.category_id)
+    .bind(input.merchant_id)
+    .bind(lock_attributes(
+        old_transaction_locks,
+        &transaction_changes,
+        now,
+    ))
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+
+    let earliest = stored.date.min(input.date);
+    sync::request_in(&mut tx, stored.account_id, Some(earliest), now).await?;
+    tx.commit().await?;
+
+    publish(
+        state,
+        family_id,
+        stored.account_id,
+        entry_id,
+        EntryChange::Updated,
+        input.date,
+    )
+    .await;
+    Ok(())
+}
+
+/// Deletes a manual transaction together with its entry, and requests a sync from its date.
+pub async fn delete_transaction(
+    state: &AppState,
+    family_id: Uuid,
+    entry_id: Uuid,
+) -> anyhow::Result<()> {
+    let now = Utc::now().naive_utc();
+    let mut tx = state.db.begin().await?;
+    let stored = lock_transaction_entry(&mut tx, family_id, entry_id).await?;
+
+    sqlx::query("DELETE FROM entries WHERE id = $1")
+        .bind(entry_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM transactions WHERE id = $1")
+        .bind(stored.transaction_id)
+        .execute(&mut *tx)
+        .await?;
+
+    sync::request_in(&mut tx, stored.account_id, Some(stored.date), now).await?;
+    tx.commit().await?;
+
+    publish(
+        state,
+        family_id,
+        stored.account_id,
+        entry_id,
+        EntryChange::Deleted,
+        stored.date,
+    )
+    .await;
+    Ok(())
+}
+
+/// Sure's `lock_saved_attributes!`: each attribute the save changed gets a lock timestamp, and
+/// the locks already on the row stay.
+fn lock_attributes(existing: Value, changed: &[&str], at: NaiveDateTime) -> Value {
+    let mut locks = match existing {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    };
+    for attr in changed {
+        locks.insert((*attr).to_string(), Value::String(at.to_string()));
+    }
+    Value::Object(locks)
+}
+
+/// The fields of a stored transaction entry that the service functions need.
+struct StoredEntry {
+    account_id: Uuid,
+    transaction_id: Uuid,
+    date: NaiveDate,
+}
+
+/// Locks the entry row (`FOR UPDATE`) and returns it, but only when it is a transaction of
+/// `family_id`. Another family's entry is reported as not found.
+async fn lock_transaction_entry(
+    conn: &mut PgConnection,
+    family_id: Uuid,
+    entry_id: Uuid,
+) -> anyhow::Result<StoredEntry> {
+    let row: Option<(Uuid, Option<Uuid>, Option<NaiveDate>)> = sqlx::query_as(
+        "SELECT e.account_id, e.entryable_id, e.date FROM entries e \
+         JOIN accounts a ON a.id = e.account_id \
+         WHERE e.id = $1 AND a.family_id = $2 AND e.entryable_type = 'Transaction' \
+         FOR UPDATE OF e",
+    )
+    .bind(entry_id)
+    .bind(family_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let (account_id, transaction_id, date) = row
+        .ok_or_else(|| anyhow::anyhow!("no transaction entry {entry_id} in family {family_id}"))?;
+    Ok(StoredEntry {
+        account_id,
+        transaction_id: transaction_id
+            .ok_or_else(|| anyhow::anyhow!("entry {entry_id} has no transaction"))?,
+        date: date.ok_or_else(|| anyhow::anyhow!("entry {entry_id} has no date"))?,
+    })
+}
+
+/// Fires `EntryChanged` after a commit. Hook failures are logged, not returned: the write has
+/// already happened.
+async fn publish(
+    state: &AppState,
+    family_id: Uuid,
+    account_id: Uuid,
+    entry_id: Uuid,
+    change: EntryChange,
+    date: NaiveDate,
+) {
+    let errors = state
+        .hooks
+        .fire_entry_changed(
+            state,
+            EntryChanged {
+                family_id,
+                account_id,
+                entry_id,
+                change,
+                date,
+            },
+        )
+        .await;
+    for error in errors {
+        tracing::warn!(%error, %entry_id, "entry_changed hook failed");
+    }
+}
