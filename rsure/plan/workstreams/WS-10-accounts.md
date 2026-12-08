@@ -97,17 +97,82 @@ GET    /accountable_sparklines/:accountable_type
 - [ ] The account page shows tabs registered by other crates. Use a dummy tab in a test.
 - [ ] The listed tests are ported and pass.
 
-## Deferred from the balance-manager port
+## Balance managers, reconciliation and anchors
 
-The manual-account cases of `OpeningBalanceManager` and `CurrentBalanceManager` are ported
-in `crates/feat-accounts/src/balances.rs`. These cases are deferred to the provider workstreams,
-which own the linked-account path:
+Ported for manual accounts:
 
-- Linked-account `set_current_balance`: writing and reading the `current_anchor` valuation.
-- Stale-anchor rotation (`preserve_anchor_as_reconciliation_if_stale`) and ledger explanation
-  (`ledger_explains?`, `Account::LedgerFlows`).
-- Historical statement recording (`record_historical_balance`, the `historical?` result).
-- Provider-import cases in `anchor_behavior_scenarios_test.rb` and `linkable_test.rb`.
+- `opening_balance_manager_test.rb`: all twelve cases, in `crates/feat-accounts/src/balances.rs`.
+- `current_balance_manager_test.rb`: the four manual cases ("when one or more reconciliations
+  exist...", "all manual non cash accounts...", "when no reconciliations exist on cash accounts...",
+  "when no reconciliations exist on credit card accounts..."). Also "a manual account set twice on
+  one day keeps one reconciliation" is a guard added with this port.
+- `reconciliation_indicator_test.rb`: "is matched when every transaction is reconciled", "needs
+  attention when a transaction is unreconciled", "has no indicator without statements or
+  transactions", in `crates/feat-accounts/src/reconciliation.rs`. The indicator is not yet shown on
+  the account page.
+
+Deferred, provider-linked (the linked current anchor and provider imports):
+
+- `current_balance_manager_test.rb`: "when no existing anchor for linked account, creates new anchor",
+  "anchors a linked account balance on the date it is given", "a statement older than the anchor is
+  recorded on its own date", "a repeated statement date updates the anchor in place", "moves a stale
+  anchor forward when the imported ledger explains the balance change", "preserves a stale anchor as a
+  waypoint when the explained-anchor reuse flag is off", "records a partial-import reading without
+  reusing an explained anchor", "an anchor already moved forward in place is not double counted on the
+  next sync", "a split of a transaction already inside the anchor does not make an unchanged reading
+  look unexplained", "current anchor lookup resolves a same-date duplicate to the newest row",
+  "preserves a stale anchor when the explaining window mixes currencies", "preserves a stale anchor
+  whose own currency no longer matches the account", "preserves a stale-currency anchor even when
+  every flow matches the new currency", "does not move a stale anchor forward on an investment
+  account", "moves a stale anchor forward when it is off by exactly one BHD minor unit", "preserves a
+  stale anchor when it is off by just beyond one BHD minor unit", "moves a stale anchor forward when it
+  is off by exactly one JPY minor unit", "preserves a stale anchor when it is off by just beyond one
+  JPY minor unit", "does not preserve same-day anchor as reconciliation", "a late-posted same-day
+  transaction explains the stale anchor", "a pending row claimed in place keeps the stale anchor as a
+  known limitation", "current_balance returns balance from current anchor", "current_balance falls
+  back to account balance when no anchor exists".
+- `anchor_behavior_scenarios_test.rb`: all five cases ("a mid-day reading is not frozen as that day's
+  closing balance", "history stays grounded at the provider's reading when the ledger cannot explain a
+  move", "ordinary syncs whose ledger explains every move leave no valuation clutter behind", "a
+  liability reading survives a multi-day gap with the right sign math", "repeat syncs on the same day
+  neither accumulate rows nor freeze intra-day readings"). Each drives a provider sync.
+- `reconciliation_indicator_test.rb`: "is matched when the latest statement reconciles to the account
+  balance" and "needs attention for an unreconciled transaction after a matched statement period".
+  Both need uploaded `AccountStatement` records, which are not ported.
+
+Also deferred to the provider workstreams: linked-account `set_current_balance` writes, stale-anchor
+rotation and ledger explanation (`ledger_explains?`, `Account::LedgerFlows`), and historical statement
+recording (`record_historical_balance`).
+
+## Controller tests (batch 2)
+
+Not yet classified: `properties_controller_test.rb` (75 tests), `accounts_controller_test.rb` (184 tests) and the batch (3) files.
+
+Ported in batch (2):
+- `accountable_sparklines_controller_test.rb`: "show does not trigger auto-sync" and "show renders an empty series without a trend" (`crates/feat-accounts/tests/sparklines.rs`). "should get show for depository" is covered by `the_accountable_sparkline_is_a_frame_named_for_its_type`.
+
+Pending the feature, not deferred: vehicle and card details and the vehicle purchase anchor are not ported yet (Rust create and update ignore those fields):
+- `vehicles_controller_test.rb`: "creates with vehicle details", "updates with vehicle details", "creates with a purchase price below the current value", "edit form shows the purchase price and date", "updates the purchase price without touching the purchase date", "keeps the current value when only the purchase price changes", "a future valuation does not stop the current value being kept", "moving only the purchase date keeps the anchor's balance when a valuation predates it", "an edit that resubmits the prefilled purchase fields changes nothing", "an edit of a vehicle without an opening anchor does not invent one", "moving the purchase date of a vehicle without an anchor keeps its purchase price", "an unchanged purchase date is not revalidated against older entries", "rejects a purchase date that is not a date", "a balance-only edit keeps the new balance when the anchor is dated today", "moving a same-day purchase date while changing the balance keeps both", "a date-only edit alongside other details keeps the anchor's own balance", "the purchase price is the opening anchor even when a valuation predates it", "a price shown rounded to the currency's precision is not an edit", "leaves the opening anchor alone when the purchase fields are blank", "rejects a purchase date that is not before the oldest entry".
+- `credit_cards_controller_test.rb`: "creates with credit card details", "updates with credit card details".
+- `accountable_sparklines_controller_test.rb`: "sparkline skips accounts excluded from reports" (needs the series inspected for excluded accounts).
+- `depositories_controller_test.rb`: "the account type select is labelled from the locale" (locale-driven form label, not yet ported).
+
+Deferred: statement cycle, which has no column in the Rust schema:
+- `credit_cards_controller_test.rb`: "updates the statement cycle", "clearing the statement cycle stores blanks as no cycle", "a statement cycle day outside the month is rejected".
+
+Deferred: provider-linked accounts (enable banking, lunch flow, SimpleFIN, Sophtron, member-connectable providers):
+- `credit_cards_controller_test.rb`: "updates enable banking balance interpretation flag when linked", "an edit saved through Turbo still applies the provider settings", "clears enable banking balance interpretation flag when toggled off", "does not persist enable banking flag when the account update fails", "handles malformed enable banking params without error", "ignores enable banking params for accounts without an enable banking link", "updates lunch flow balance interpretation flag when linked", "clears lunch flow balance interpretation flag when toggled off", "resyncs lunch flow when the card limit changes in available credit mode", "turning the flag on and setting the limit together syncs once", "a limit change does not resync lunch flow outside available credit mode", "does not persist lunch flow flag when the account update fails", "hides the lunch flow toggle for accounts without a lunch flow link", "updates SimpleFIN balance sign override when linked", "clears SimpleFIN balance sign override when automatic is selected", "does not persist SimpleFIN override when the account update fails", "normalizes an unsupported SimpleFIN balance sign to automatic", "hides the Sophtron balance sign select for accounts without a Sophtron link", "updates Sophtron balance sign override when linked", "applies a Sophtron sign override when the card requires manual sync", "failed Sophtron balance application rolls back and can be retried", "applies a Sophtron sign override when the parent item requires manual sync", "clears Sophtron balance sign override when automatic is selected", "does not persist Sophtron override when the account update fails", "normalizes an unsupported Sophtron balance sign to automatic".
+- `depositories_controller_test.rb`: "a member-connectable provider is offered to a member and withheld from a guest", "a member sees only member-connectable providers in the method selector", "an admin still sees every configured provider in the method selector", "a member is offered manual entry even with no connectable providers".
+- `accountable_sparklines_controller_test.rb`: "linked investment sparkline does not load full account records".
+
+Deferred: sharing and member finance settings (no sharing in the Rust port yet):
+- `accountable_sparklines_controller_test.rb`: "group sparkline only includes accounts the user can access", "group sparkline cache is not shared between users with different access", "group sparkline cache is invalidated when account sharing changes", "group sparkline cache is invalidated when account ownership moves without a share change", "group sparkline cache is invalidated when a share is replaced without a newer timestamp", "sparkline skips shared accounts not included in the member's finances", "sparkline cache follows the member's finance setting".
+
+Deferred: Turbo and return_to handling, and category matcher (not ported):
+- `depositories_controller_test.rb`: "create falls back to the stored return_to when no form param is present", "create prefers the form return_to over the session value", "create ignores an external return_to (open-redirect guard)", "an edit saved through Turbo returns to the page it was opened on with a refresh", "an edit saved through Turbo ignores a referer from another host", "an edit that fails through Turbo re-renders the form", "the edit form submits through Turbo; the new-account form posts the page", "update persists enable_category_matcher through the shared update action", "edit form renders category matcher toggle only for accounts that support it".
+
+Deferred: logos and icons (Brandfetch, uploads, icon picker), owned by the logo workstream:
+- `depositories_controller_test.rb`: "edit form explains the institution domain and links to Brandfetch settings when the key is missing", "edit form only explains the institution domain when Brandfetch is configured", "update uploads a logo that replaces Brandfetch", "update stores an uploaded logo when the same submit changes the accountable", "update rejects a logo that is not an image", "update applies the icon chosen in the form", "create with an institution domain fetches an icon for the new account", "create applies the icon picked in the new account form instead of fetching one", "create attaches an icon uploaded in the new account form", "new account form offers the picker without an account id", "update with a chosen icon skips the automatic fetch for a new domain", "update without a chosen icon fetches one for a new domain", "update saves the account when the chosen icon cannot be downloaded", "update falls back to the paced automatic fetch when the chosen icon fails for a new domain", "update lets an upload win over an icon chosen in the same form", "update leaves the icon alone when the form fails", "edit form previews the icon and keeps the choice for saving", "edit form offers the picker before a domain is saved".
 
 ## Sure source map
 

@@ -119,6 +119,7 @@ en:
       errors:
         name_blank: Enter an account name.
         balance_missing: Enter a balance.
+        statement_day: Enter a day between 1 and 31.
       balances_title: "Update %{type} balance"
       address_title: "%{type} address"
       year_built_label: Year built

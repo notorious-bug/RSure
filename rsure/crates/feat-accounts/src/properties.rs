@@ -159,10 +159,16 @@ pub async fn update_balances(
         institution_domain: edit.institution_domain,
         exclude_from_reports: edit.exclude_from_reports,
         property: None,
+        vehicle: None,
+        credit_card: None,
     };
     let today = current.family.local_date(Utc::now());
-    if !update::update_account(&state, current.family.id, id, KIND, today, edit_values).await? {
-        return Ok(StatusCode::NOT_FOUND.into_response());
+    match update::update_account(&state, current.family.id, id, KIND, today, edit_values).await? {
+        update::Outcome::Saved => {}
+        update::Outcome::NotFound => return Ok(StatusCode::NOT_FOUND.into_response()),
+        update::Outcome::PurchaseDate(_) => {
+            return Ok(StatusCode::UNPROCESSABLE_ENTITY.into_response());
+        }
     }
     let notice = Flash::notice(forms::type_message("accounts.update.success", KIND));
     Ok((flash::set(cookies(&headers, &state), &notice), redirect(id)).into_response())

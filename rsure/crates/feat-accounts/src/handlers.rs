@@ -17,7 +17,9 @@ use uuid::Uuid;
 use crate::accounts;
 use crate::forms::{self, FormValues};
 use crate::service::{self, Invalid, NewAccount};
-use crate::update::{self, AccountEdit, PropertyColumns};
+use crate::update::{
+    self, AccountEdit, CreditCardColumns, PropertyColumns, PurchaseEdit, VehicleColumns, VehicleEdit,
+};
 
 /// The submitted form, as ordered pairs: nested keys such as `account[accountable_attributes][x]`
 /// stay as they were sent.
@@ -59,30 +61,85 @@ fn values_from(fields: &Fields) -> FormValues {
         institution_domain: text("institution_domain"),
         notes: text("notes"),
         exclude_from_reports: account_field(fields, "exclude_from_reports") == Some("1"),
-        year_built: property_field(fields, "year_built")
+        year_built: accountable_field(fields, "year_built")
             .unwrap_or_default()
             .to_string(),
-        area_value: property_field(fields, "area_value")
+        area_value: accountable_field(fields, "area_value")
             .unwrap_or_default()
             .to_string(),
-        area_unit: property_field(fields, "area_unit")
+        area_unit: accountable_field(fields, "area_unit")
             .unwrap_or_default()
             .to_string(),
     }
 }
 
 /// `account[accountable_attributes][<name>]`, the properties' own fields.
-fn property_field<'a>(fields: &'a Fields, name: &str) -> Option<&'a str> {
+fn accountable_field<'a>(fields: &'a Fields, name: &str) -> Option<&'a str> {
     field(fields, &format!("account[accountable_attributes][{name}]"))
 }
 
 /// A property's own columns from the submitted fields.
 fn property_columns(fields: &Fields) -> PropertyColumns {
     PropertyColumns {
-        year_built: non_blank(property_field(fields, "year_built")).and_then(|v| v.parse().ok()),
-        area_value: non_blank(property_field(fields, "area_value")).and_then(|v| v.parse().ok()),
-        area_unit: non_blank(property_field(fields, "area_unit")),
+        year_built: non_blank(accountable_field(fields, "year_built")).and_then(|v| v.parse().ok()),
+        area_value: non_blank(accountable_field(fields, "area_value")).and_then(|v| v.parse().ok()),
+        area_unit: non_blank(accountable_field(fields, "area_unit")),
     }
+}
+
+fn decimal_field(fields: &Fields, name: &str) -> Option<rust_decimal::Decimal> {
+    non_blank(accountable_field(fields, name)).and_then(|v| v.parse().ok())
+}
+
+fn date_field(fields: &Fields, name: &str) -> Option<chrono::NaiveDate> {
+    non_blank(accountable_field(fields, name))
+        .and_then(|d| chrono::NaiveDate::parse_from_str(&d, "%Y-%m-%d").ok())
+}
+
+/// A vehicle's own columns. The mileage unit defaults to miles, as Sure's does.
+fn vehicle_columns(fields: &Fields) -> VehicleColumns {
+    VehicleColumns {
+        make: non_blank(accountable_field(fields, "make")),
+        model: non_blank(accountable_field(fields, "model")),
+        year: non_blank(accountable_field(fields, "year")).and_then(|v| v.parse().ok()),
+        mileage_value: non_blank(accountable_field(fields, "mileage_value"))
+            .and_then(|v| v.parse().ok()),
+        mileage_unit: Some(
+            non_blank(accountable_field(fields, "mileage_unit")).unwrap_or_else(|| "mi".to_string()),
+        ),
+    }
+}
+
+/// A vehicle's purchase fields: the price (and the price the form showed) and the date.
+fn purchase_edit(fields: &Fields) -> PurchaseEdit {
+    PurchaseEdit {
+        price: decimal_field(fields, "initial_balance"),
+        price_shown: decimal_field(fields, "initial_balance_shown"),
+        date: date_field(fields, "purchase_date"),
+    }
+}
+
+fn credit_card_columns(fields: &Fields) -> CreditCardColumns {
+    CreditCardColumns {
+        available_credit: decimal_field(fields, "available_credit"),
+        minimum_payment: decimal_field(fields, "minimum_payment"),
+        apr: decimal_field(fields, "apr"),
+        expiration_date: date_field(fields, "expiration_date"),
+        annual_fee: decimal_field(fields, "annual_fee"),
+        statement_close_day: non_blank(accountable_field(fields, "statement_close_day"))
+            .and_then(|v| v.parse().ok()),
+        due_day: non_blank(accountable_field(fields, "due_day")).and_then(|v| v.parse().ok()),
+    }
+}
+
+/// Whether the submitted statement days are blank, or within the month (1 to 31).
+fn statement_days_valid(fields: &Fields) -> bool {
+    ["statement_close_day", "due_day"]
+        .iter()
+        .all(|name| match non_blank(accountable_field(fields, name)) {
+            None => true,
+            Some(value) => value.parse::<i32>().is_ok_and(|day| (1..=31).contains(&day)),
+        })
 }
 
 /// The account from the submitted fields; `Err` names what is missing.
@@ -95,6 +152,9 @@ fn new_account(
         account_field(fields, "name"),
         account_field(fields, "balance"),
     )?;
+    if !statement_days_valid(fields) {
+        return Err(Invalid::StatementDay);
+    }
     Ok(NewAccount {
         name,
         balance,
@@ -109,6 +169,8 @@ fn new_account(
         institution_domain: non_blank(account_field(fields, "institution_domain")),
         exclude_from_reports: account_field(fields, "exclude_from_reports") == Some("1"),
         property: (kind == AccountableType::Property).then(|| property_columns(fields)),
+        vehicle: (kind == AccountableType::Vehicle).then(|| vehicle_columns(fields)),
+        credit_card: (kind == AccountableType::CreditCard).then(|| credit_card_columns(fields)),
     })
 }
 
@@ -116,6 +178,8 @@ fn invalid_message(error: &Invalid) -> String {
     match error {
         Invalid::NameBlank => t("accounts.form.errors.name_blank"),
         Invalid::BalanceMissing => t("accounts.form.errors.balance_missing"),
+        Invalid::StatementDay => t("accounts.form.errors.statement_day"),
+        Invalid::PurchaseDate(message) => message.clone(),
     }
 }
 
@@ -265,6 +329,10 @@ pub(crate) async fn update_of(
             return Ok(render_form(&state, &current, kind, Some(id), &values, Some(error)).await);
         }
     };
+    if !statement_days_valid(&fields) {
+        let values = values_from(&fields);
+        return Ok(render_form(&state, &current, kind, Some(id), &values, Some(Invalid::StatementDay)).await);
+    }
     let edit = AccountEdit {
         name,
         balance: Some(balance),
@@ -274,10 +342,20 @@ pub(crate) async fn update_of(
         institution_domain: non_blank(account_field(&fields, "institution_domain")),
         exclude_from_reports: account_field(&fields, "exclude_from_reports") == Some("1"),
         property: (kind == AccountableType::Property).then(|| property_columns(&fields)),
+        vehicle: (kind == AccountableType::Vehicle).then(|| VehicleEdit {
+            columns: vehicle_columns(&fields),
+            purchase: purchase_edit(&fields),
+        }),
+        credit_card: (kind == AccountableType::CreditCard).then(|| credit_card_columns(&fields)),
     };
     let today = current.family.local_date(Utc::now());
-    if !update::update_account(&state, current.family.id, id, kind, today, edit).await? {
-        return Ok(StatusCode::NOT_FOUND.into_response());
+    match update::update_account(&state, current.family.id, id, kind, today, edit).await? {
+        update::Outcome::Saved => {}
+        update::Outcome::NotFound => return Ok(StatusCode::NOT_FOUND.into_response()),
+        update::Outcome::PurchaseDate(message) => {
+            let values = values_from(&fields);
+            return Ok(render_form(&state, &current, kind, Some(id), &values, Some(Invalid::PurchaseDate(message))).await);
+        }
     }
     let notice = Flash::notice(forms::type_message("accounts.update.success", kind));
     Ok((

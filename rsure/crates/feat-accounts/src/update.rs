@@ -2,15 +2,15 @@
 //! current-balance manager, as Sure's `update` does. Both happen in one transaction, and the
 //! account is queued for a sync.
 
-use chrono::{NaiveDate, Utc};
+use chrono::{NaiveDate, NaiveDateTime, Utc};
 use kernel::AppState;
 use kernel::hooks::{EntryChange, EntryChanged};
 use kernel::models::AccountableType;
 use rust_decimal::Decimal;
-use sqlx::AssertSqlSafe;
+use sqlx::{AssertSqlSafe, PgConnection};
 use uuid::Uuid;
 
-use crate::balances;
+use crate::balances::{self, Written};
 use crate::service::fire_entry_changed;
 
 /// The values an edit form submits. `balance` is `None` when the form leaves it out.
@@ -25,6 +25,19 @@ pub struct AccountEdit {
     pub exclude_from_reports: bool,
     /// A property's own columns, written when set. Only properties set it.
     pub property: Option<PropertyColumns>,
+    /// A vehicle's own columns and purchase fields. Only vehicles set it.
+    pub vehicle: Option<VehicleEdit>,
+    /// A credit card's own columns, written when set. Only credit cards set it.
+    pub credit_card: Option<CreditCardColumns>,
+}
+
+/// What an edit did.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outcome {
+    Saved,
+    NotFound,
+    /// The purchase date was refused and nothing was written; the message is the reason.
+    PurchaseDate(String),
 }
 
 /// The columns of a property's own row (Sure's `properties` table).
@@ -35,12 +48,50 @@ pub struct PropertyColumns {
     pub area_unit: Option<String>,
 }
 
+/// The columns of a vehicle's own row (Sure's `vehicles` table).
+#[derive(Debug, Clone, PartialEq)]
+pub struct VehicleColumns {
+    pub make: Option<String>,
+    pub model: Option<String>,
+    pub year: Option<i32>,
+    pub mileage_value: Option<i32>,
+    pub mileage_unit: Option<String>,
+}
+
+/// A vehicle's details, with the purchase price and date that its opening anchor holds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VehicleEdit {
+    pub columns: VehicleColumns,
+    pub purchase: PurchaseEdit,
+}
+
+/// The purchase fields a vehicle form submits. `price_shown` is the price the form showed, which
+/// tells an unedited price from an edited one.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PurchaseEdit {
+    pub price: Option<Decimal>,
+    pub price_shown: Option<Decimal>,
+    pub date: Option<NaiveDate>,
+}
+
+/// The columns of a credit card's own row (Sure's `credit_cards` table).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CreditCardColumns {
+    pub available_credit: Option<Decimal>,
+    pub minimum_payment: Option<Decimal>,
+    pub apr: Option<Decimal>,
+    pub expiration_date: Option<NaiveDate>,
+    pub annual_fee: Option<Decimal>,
+    pub statement_close_day: Option<i32>,
+    pub due_day: Option<i32>,
+}
+
 /// Writes a property's own columns to the `properties` row `accountable_id`.
 pub(crate) async fn write_property_columns(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     accountable_id: Uuid,
     columns: &PropertyColumns,
-    now: chrono::NaiveDateTime,
+    now: NaiveDateTime,
 ) -> anyhow::Result<()> {
     sqlx::query(
         "UPDATE properties SET year_built = $2, area_value = $3, area_unit = $4, updated_at = $5 \
@@ -56,9 +107,61 @@ pub(crate) async fn write_property_columns(
     Ok(())
 }
 
+/// Writes a vehicle's own columns to the `vehicles` row `accountable_id`.
+pub(crate) async fn write_vehicle_columns(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    accountable_id: Uuid,
+    columns: &VehicleColumns,
+    now: NaiveDateTime,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE vehicles SET make = $2, model = $3, year = $4, mileage_value = $5, \
+             mileage_unit = $6, updated_at = $7 \
+          WHERE id = $1",
+    )
+    .bind(accountable_id)
+    .bind(columns.make.as_deref())
+    .bind(columns.model.as_deref())
+    .bind(columns.year)
+    .bind(columns.mileage_value)
+    .bind(columns.mileage_unit.as_deref())
+    .bind(now)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Writes a credit card's own columns to the `credit_cards` row `accountable_id`. A blank field
+/// is stored as no value, so a cleared statement cycle reads as no cycle.
+pub(crate) async fn write_credit_card_columns(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    accountable_id: Uuid,
+    columns: &CreditCardColumns,
+    now: NaiveDateTime,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE credit_cards SET available_credit = $2, minimum_payment = $3, apr = $4, \
+             expiration_date = $5, annual_fee = $6, statement_close_day = $7, due_day = $8, \
+             updated_at = $9 \
+          WHERE id = $1",
+    )
+    .bind(accountable_id)
+    .bind(columns.available_credit)
+    .bind(columns.minimum_payment)
+    .bind(columns.apr)
+    .bind(columns.expiration_date)
+    .bind(columns.annual_fee)
+    .bind(columns.statement_close_day)
+    .bind(columns.due_day)
+    .bind(now)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 /// Applies `edit` to the account `account_id` of `family_id`. `today` is the family's local date,
-/// the day a changed balance is recorded on. Returns `false` when the family has no such account.
-/// A changed balance fires an entry-changed event for the entry it wrote, once the edit has committed.
+/// the day a changed balance is recorded on. A changed balance fires an entry-changed event for the
+/// entry it wrote, once the edit has committed.
 pub async fn update_account(
     state: &AppState,
     family_id: Uuid,
@@ -66,7 +169,7 @@ pub async fn update_account(
     kind: AccountableType,
     today: NaiveDate,
     edit: AccountEdit,
-) -> anyhow::Result<bool> {
+) -> anyhow::Result<Outcome> {
     let now = Utc::now().naive_utc();
     let mut tx = state.db.begin().await?;
 
@@ -79,7 +182,7 @@ pub async fn update_account(
     .fetch_optional(&mut *tx)
     .await?;
     let Some((accountable_id, currency, balance)) = row else {
-        return Ok(false);
+        return Ok(Outcome::NotFound);
     };
 
     sqlx::query(
@@ -112,16 +215,23 @@ pub async fn update_account(
     if let Some(columns) = &edit.property {
         write_property_columns(&mut tx, accountable_id, columns, now).await?;
     }
+    if let Some(vehicle) = &edit.vehicle {
+        write_vehicle_columns(&mut tx, accountable_id, &vehicle.columns, now).await?;
+    }
+    if let Some(columns) = &edit.credit_card {
+        write_credit_card_columns(&mut tx, accountable_id, columns, now).await?;
+    }
 
-    let mut written = None;
+    let account = balances::Account {
+        id: account_id,
+        currency,
+        kind,
+    };
+    let mut written: Option<Written> = None;
+    let mut current = balance;
     if let Some(new_balance) = edit.balance.filter(|new| *new != balance) {
         // The manager reads the cached balance under its own row lock, so it runs before the cache is
         // rewritten here.
-        let account = balances::Account {
-            id: account_id,
-            currency,
-            kind,
-        };
         let outcome =
             balances::set_manual_current_balance(&mut tx, &account, new_balance, today, now)
                 .await?;
@@ -132,6 +242,14 @@ pub async fn update_account(
             .bind(now)
             .execute(&mut *tx)
             .await?;
+        current = new_balance;
+    }
+
+    if let Some(vehicle) = &edit.vehicle {
+        match apply_purchase(&mut tx, &account, current, &vehicle.purchase, today, now).await? {
+            Ok(purchase_written) => written = purchase_written.or(written),
+            Err(message) => return Ok(Outcome::PurchaseDate(message)),
+        }
     }
 
     kernel::sync::request_in(&mut tx, account_id, None, now).await?;
@@ -155,5 +273,95 @@ pub async fn update_account(
         )
         .await;
     }
-    Ok(true)
+    Ok(Outcome::Saved)
+}
+
+/// Sure's `Vehicle#update_purchase_anchor`: a purchase price or date that the form changed moves the
+/// opening anchor. An unchanged price is kept (the anchor's own amount, or the price shown when the
+/// anchor is dated today). `Err` carries the reason the date was refused, with nothing written.
+async fn apply_purchase(
+    conn: &mut PgConnection,
+    account: &balances::Account,
+    current: Decimal,
+    purchase: &PurchaseEdit,
+    today: NaiveDate,
+    now: NaiveDateTime,
+) -> anyhow::Result<Result<Option<Written>, String>> {
+    let anchor = balances::opening_anchor(conn, account.id).await?;
+    let anchor_amount = anchor.as_ref().map(|a| a.amount);
+    let anchor_date = anchor.as_ref().map(|a| a.date);
+    let precision = kernel::money::Currency::find(&account.currency)
+        .map_or(2, |currency| currency.default_precision);
+    let rounded = |value: Decimal| value.round_dp(precision);
+
+    let price_edited = purchase.price.is_some_and(|price| {
+        rounded(price)
+            != rounded(
+                purchase
+                    .price_shown
+                    .or(anchor_amount)
+                    .unwrap_or(Decimal::ZERO),
+            )
+    });
+    let date_edited = purchase.date.is_some_and(|date| Some(date) != anchor_date);
+    if !price_edited && !date_edited {
+        return Ok(Ok(None));
+    }
+    let refusal = if date_edited {
+        balances::opening_date_error(conn, account.id, purchase.date).await?
+    } else {
+        None
+    };
+    if let Some(message) = refusal {
+        return Ok(Err(message.to_string()));
+    }
+
+    let unedited = match (purchase.price_shown, anchor_date) {
+        (Some(shown), Some(date)) if date == today => shown,
+        _ => anchor_amount.unwrap_or(Decimal::ZERO),
+    };
+    let anchor_balance = match (price_edited, purchase.price) {
+        (true, Some(price)) => price,
+        _ => unedited,
+    };
+    let date = if date_edited { purchase.date } else { None };
+    let outcome = balances::set_opening_balance(conn, account, anchor_balance, date, today, now)
+        .await?;
+    if let Some(error) = outcome.error {
+        return Ok(Err(error));
+    }
+    let mut written = outcome.written;
+
+    // With no valuation between the anchor and today, the anchor carries forward to today, so
+    // a new anchor balance would also move the current value. Pin today's value to the current
+    // balance, as Sure does.
+    let new_date = date.or(anchor_date).unwrap_or(today);
+    if anchor_balance != current
+        && new_date < today
+        && !has_valuation_between(conn, account.id, new_date, today).await?
+    {
+        let pinned =
+            balances::set_manual_current_balance(conn, account, current, today, now).await?;
+        written = pinned.written.or(written);
+    }
+    Ok(Ok(written))
+}
+
+/// Whether the account has a valuation dated after `after` and up to `through`.
+async fn has_valuation_between(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    after: NaiveDate,
+    through: NaiveDate,
+) -> anyhow::Result<bool> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM entries \
+          WHERE account_id = $1 AND entryable_type = 'Valuation' AND date > $2 AND date <= $3",
+    )
+    .bind(account_id)
+    .bind(after)
+    .bind(through)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(count > 0)
 }
