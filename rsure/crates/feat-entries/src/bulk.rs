@@ -2,12 +2,13 @@
 //! fields here; the family scope of the service functions decides which rows are touched.
 
 use axum::extract::{Form, State};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum_extra::extract::cookie::SignedCookieJar;
 use kernel::AppState;
 use kernel::auth::CurrentUser;
 use kernel::auth::flash::{self, Flash};
-use ui::i18n::t;
+use ui::i18n::t_with;
 use uuid::Uuid;
 
 use crate::service::{self, BulkChanges};
@@ -29,39 +30,62 @@ fn selection(pairs: &[(String, String)]) -> (Vec<Uuid>, BulkChanges) {
     (ids, changes)
 }
 
-/// `POST /transactions/bulk_update`: applies the chosen category, merchant or notes to the rows.
+/// `POST /transactions/bulk_update`: applies the chosen category, merchant or notes to the rows,
+/// then returns to the index the user came from, with its filters and page.
 pub async fn update(
     State(state): State<AppState>,
     current: CurrentUser,
     jar: SignedCookieJar,
+    headers: HeaderMap,
     Form(pairs): Form<Vec<(String, String)>>,
 ) -> Result<Response, kernel::AppError> {
     let (ids, changes) = selection(&pairs);
-    service::bulk_update_transactions(&state, current.family.id, &ids, &changes).await?;
-    let jar = flash::set(jar, &Flash::notice(t("transactions.update.updated")));
-    Ok((jar, redirect_to_index()).into_response())
+    let count =
+        service::bulk_update_transactions(&state, current.family.id, &ids, &changes).await?;
+    let message = t_with(
+        "transactions.bulk_updates.create.updated",
+        &[("count", &count as &dyn std::fmt::Display)],
+    );
+    let jar = flash::set(jar, &Flash::notice(message));
+    Ok((jar, redirect_back(&headers)).into_response())
 }
 
-/// `POST /transactions/bulk_deletion`: deletes the checked rows.
+/// `POST /transactions/bulk_deletion`: deletes the checked rows, then returns to the index.
 pub async fn destroy(
     State(state): State<AppState>,
     current: CurrentUser,
     jar: SignedCookieJar,
+    headers: HeaderMap,
     Form(pairs): Form<Vec<(String, String)>>,
 ) -> Result<Response, kernel::AppError> {
     let (ids, _) = selection(&pairs);
-    service::bulk_delete_transactions(&state, current.family.id, &ids).await?;
-    let jar = flash::set(jar, &Flash::notice(t("entries.destroy.success")));
-    Ok((jar, redirect_to_index()).into_response())
+    let count = service::bulk_delete_transactions(&state, current.family.id, &ids).await?;
+    let message = t_with(
+        "transactions.bulk_deletions.create.deleted",
+        &[("count", &count as &dyn std::fmt::Display)],
+    );
+    let jar = flash::set(jar, &Flash::notice(message));
+    Ok((jar, redirect_back(&headers)).into_response())
 }
 
-fn redirect_to_index() -> Response {
-    use axum::http::{StatusCode, header};
-    (
-        StatusCode::FOUND,
-        [(header::LOCATION, "/transactions".to_string())],
-    )
-        .into_response()
+/// The index path to return to: the Referer's path and query when it is the transactions index,
+/// otherwise the bare index. Only that path is ever used, so the redirect stays on this site.
+fn index_path(referer: Option<&str>) -> String {
+    let path = referer.and_then(|referer| {
+        let rest = referer.split_once("://").map_or(referer, |(_, rest)| rest);
+        rest.find('/').map(|start| &rest[start..])
+    });
+    match path {
+        Some(path) if path == "/transactions" || path.starts_with("/transactions?") => {
+            path.to_string()
+        }
+        _ => "/transactions".to_string(),
+    }
+}
+
+fn redirect_back(headers: &HeaderMap) -> Response {
+    let referer = headers.get(header::REFERER).and_then(|v| v.to_str().ok());
+    (StatusCode::FOUND, [(header::LOCATION, index_path(referer))]).into_response()
 }
 
 #[cfg(test)]
@@ -86,5 +110,33 @@ mod tests {
         assert!(changes.category_id.is_none());
         assert!(changes.merchant_id.is_none());
         assert!(changes.notes.is_none());
+    }
+
+    #[test]
+    fn the_referring_index_keeps_its_query() {
+        assert_eq!(
+            index_path(Some(
+                "https://example.test/transactions?q%5Bsearch%5D=tea&page=2"
+            )),
+            "/transactions?q%5Bsearch%5D=tea&page=2"
+        );
+        assert_eq!(
+            index_path(Some("/transactions?page=3")),
+            "/transactions?page=3"
+        );
+    }
+
+    #[test]
+    fn anything_else_returns_to_the_bare_index() {
+        assert_eq!(index_path(None), "/transactions");
+        assert_eq!(index_path(Some("https://evil.test/")), "/transactions");
+        assert_eq!(
+            index_path(Some("https://example.test/accounts/1")),
+            "/transactions"
+        );
+        assert_eq!(
+            index_path(Some("https://example.test/transactionsX")),
+            "/transactions"
+        );
     }
 }

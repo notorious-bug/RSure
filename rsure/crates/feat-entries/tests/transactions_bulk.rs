@@ -2,7 +2,7 @@ mod common;
 
 use axum::http::{Method, StatusCode};
 use chrono::NaiveDate;
-use common::{SignedIn, body, family_id};
+use common::{SignedIn, body, family_id, other_family_id};
 use feat_entries::service::{Nature, NewTransaction, create_transaction};
 use kernel::models::TransactionKind;
 use kernel::test_support::identify;
@@ -118,6 +118,83 @@ async fn unknown_ids_are_ignored_by_a_bulk_action() {
 
     assert_eq!(response.status(), StatusCode::FOUND);
     assert!(!exists(&app, "First").await);
+}
+
+/// Copies the checking account into the other family, as the family tests do, and returns the
+/// entry id of a transaction in it.
+async fn other_familys_transaction(app: &SignedIn) -> Uuid {
+    let columns: Vec<String> = sqlx::query_scalar(
+        "SELECT column_name::text FROM information_schema.columns \
+         WHERE table_schema = 'public' AND table_name = 'accounts' AND is_generated = 'NEVER' \
+         ORDER BY ordinal_position",
+    )
+    .fetch_all(&*app.db)
+    .await
+    .unwrap();
+    let select: Vec<String> = columns
+        .iter()
+        .map(|column| match column.as_str() {
+            "id" => "$1::uuid".to_string(),
+            "family_id" => "$2::uuid".to_string(),
+            other => other.to_string(),
+        })
+        .collect();
+    let account = Uuid::new_v4();
+    let sql = format!(
+        "INSERT INTO accounts ({}) SELECT {} FROM accounts WHERE id = $3",
+        columns.join(", "),
+        select.join(", ")
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(account)
+        .bind(other_family_id())
+        .bind(identify("depository"))
+        .execute(&*app.db)
+        .await
+        .unwrap();
+    create_transaction(
+        &app.state,
+        other_family_id(),
+        NewTransaction {
+            account_id: account,
+            name: "Their lunch".to_string(),
+            date: NaiveDate::from_ymd_opt(2026, 3, 10).unwrap(),
+            amount: Decimal::from_str("7").unwrap(),
+            nature: Nature::Outflow,
+            currency: "USD".to_string(),
+            kind: TransactionKind::Standard,
+            category_id: None,
+            merchant_id: None,
+            notes: None,
+            excluded: false,
+        },
+    )
+    .await
+    .unwrap();
+    entry_id(app, "Their lunch").await
+}
+
+#[tokio::test]
+async fn bulk_actions_leave_another_familys_rows_alone() {
+    let app = SignedIn::new().await;
+    let theirs = other_familys_transaction(&app).await;
+    let category = identify("food_and_drink");
+
+    app.send(
+        Method::POST,
+        "/transactions/bulk_update",
+        &format!("entry_ids%5B%5D={theirs}&category_id={category}"),
+    )
+    .await;
+    app.send(
+        Method::POST,
+        "/transactions/bulk_deletion",
+        &format!("entry_ids%5B%5D={theirs}"),
+    )
+    .await;
+
+    assert!(exists(&app, "Their lunch").await);
+    assert_eq!(category_of(&app, "Their lunch").await, None);
 }
 
 #[tokio::test]
