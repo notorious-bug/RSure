@@ -1,0 +1,19 @@
+<div class="bg-container rounded-xl shadow-border-xs p-3">
+  {% if rows.is_empty() %}
+  <p class="text-sm text-secondary py-8 text-center">{{ empty_label }}</p>
+  {% else %}
+  <ul class="space-y-1">
+    {% for row in rows %}
+    <li class="flex justify-between items-center gap-4 p-2 text-sm text-primary">
+      <div class="min-w-0">
+        <p class="truncate font-medium">
+          {% if !row.href.is_empty() %}<a href="{{ row.href }}" class="hover:underline">{{ row.name }}</a>{% else %}{{ row.name }}{% endif %}
+        </p>
+        <p class="text-xs text-secondary">{{ row.date }}</p>
+      </div>
+      <p class="shrink-0 privacy-sensitive">{{ row.amount }}</p>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</div>

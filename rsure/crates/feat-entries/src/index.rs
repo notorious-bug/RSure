@@ -264,7 +264,7 @@ async fn list(
     Ok((total.max(0) as u64, rows))
 }
 
-fn amount_text(amount: Decimal, currency: Option<&str>) -> String {
+pub(crate) fn amount_text(amount: Decimal, currency: Option<&str>) -> String {
     match currency {
         Some(code) => Money::try_new(amount, code)
             .map(|money| money.format())

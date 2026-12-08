@@ -1,5 +1,6 @@
 //! WS-11: transactions, valuations and the activity feed. See `rsure/plan/workstreams/` for the scope and the Sure files it ports.
 
+pub mod activity;
 pub mod bulk;
 pub mod form;
 pub mod index;
@@ -26,4 +27,6 @@ pub fn routes() -> axum::Router<AppState> {
 
 pub fn register_jobs(_registry: &mut kernel::jobs::Registry) {}
 
-pub fn register_hooks(_hooks: &mut kernel::hooks::Hooks) {}
+pub fn register_hooks(hooks: &mut kernel::hooks::Hooks) {
+    activity::register(hooks);
+}
