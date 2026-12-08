@@ -23,6 +23,12 @@ use tokio_stream::wrappers::BroadcastStream;
 
 use crate::AppState;
 
+/// The Turbo Stream every page of a family subscribes to (`turbo_stream_from Current.family`).
+/// Broadcasters publish to this name.
+pub fn family_stream(family_id: uuid::Uuid) -> String {
+    format!("family:{family_id}")
+}
+
 /// Messages a slow subscriber may fall behind by before it starts missing some.
 const CAPACITY: usize = 256;
 

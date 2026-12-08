@@ -247,3 +247,31 @@ async fn without_a_holdings_materializer_there_are_no_holdings_values() {
         dec!(1250.50)
     );
 }
+
+#[tokio::test]
+async fn sync_complete_streams_render_in_registration_order() {
+    let (state, _db) = state().await;
+    let mut hooks = Hooks::default();
+    hooks.add_sync_complete_stream(|_state, _context| async { Ok("a".to_string()) });
+    hooks.add_sync_complete_stream(|_state, _context| async { Ok("b".to_string()) });
+
+    let rendered = hooks
+        .render_sync_complete_streams(
+            &state,
+            kernel::hooks::FamilyContext {
+                family_id: Uuid::nil(),
+            },
+        )
+        .await;
+
+    let rendered: Vec<String> = rendered.into_iter().map(Result::unwrap).collect();
+    assert_eq!(rendered, ["a", "b"]);
+}
+
+#[test]
+fn the_family_stream_is_named_by_the_family() {
+    assert_eq!(
+        kernel::events::family_stream(Uuid::nil()),
+        "family:00000000-0000-0000-0000-000000000000"
+    );
+}

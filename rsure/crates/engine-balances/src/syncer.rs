@@ -133,6 +133,15 @@ async fn touch_family(db: &Db, family_id: Uuid, column: &'static str) {
 
 /// `Sync#perform`, run by the `sync_account` and `sync_family` jobs.
 pub async fn perform(state: &AppState, sync_id: Uuid) -> anyhow::Result<()> {
+    perform_at(state, sync_id, Utc::now()).await
+}
+
+/// [`perform`] with an explicit clock: `at` decides the family's "today".
+pub async fn perform_at(
+    state: &AppState,
+    sync_id: Uuid,
+    at: chrono::DateTime<Utc>,
+) -> anyhow::Result<()> {
     let db = &state.db;
     let Some(sync) = SyncRecord::find(db, sync_id).await? else {
         tracing::warn!("Sync {sync_id} no longer exists");
@@ -172,7 +181,7 @@ pub async fn perform(state: &AppState, sync_id: Uuid) -> anyhow::Result<()> {
 
     if let Some(family) = load_family(db, family_id).await? {
         // "Today" is the family's: scheduled entries and the current balance are judged by it.
-        let today = family.local_date(Utc::now());
+        let today = family.local_date(at);
         if !SyncRecord::start(db, sync_id, now()).await? {
             return Ok(());
         }
@@ -213,7 +222,8 @@ async fn perform_account_sync(
         sqlx::query_as(
             "SELECT a.accountable_type, a.cost_basis_method, \
                (EXISTS (SELECT 1 FROM account_providers ap WHERE ap.account_id = a.id) \
-                OR a.plaid_account_id IS NOT NULL OR a.simplefin_account_id IS NOT NULL) \
+                OR EXISTS (SELECT 1 FROM plaid_accounts pa WHERE pa.id = a.plaid_account_id) \
+                OR EXISTS (SELECT 1 FROM simplefin_accounts sa WHERE sa.id = a.simplefin_account_id)) \
              FROM accounts a WHERE a.id = $1",
         )
         .bind(account_id)
@@ -275,7 +285,8 @@ async fn perform_family_sync(state: &AppState, sync: &SyncRecord) -> anyhow::Res
     let accounts: Vec<Uuid> = sqlx::query_scalar(
         "SELECT a.id FROM accounts a WHERE a.family_id = $1 \
            AND NOT EXISTS (SELECT 1 FROM account_providers ap WHERE ap.account_id = a.id) \
-           AND a.plaid_account_id IS NULL AND a.simplefin_account_id IS NULL \
+           AND NOT EXISTS (SELECT 1 FROM plaid_accounts pa WHERE pa.id = a.plaid_account_id) \
+           AND NOT EXISTS (SELECT 1 FROM simplefin_accounts sa WHERE sa.id = a.simplefin_account_id) \
          ORDER BY a.created_at, a.id",
     )
     .bind(sync.syncable_id)
@@ -464,7 +475,29 @@ async fn post_sync(state: &AppState, sync: &SyncRecord) -> anyhow::Result<()> {
     for error in errors {
         tracing::error!("a sync hook failed: {error:#}");
     }
+    broadcast_sync_complete(state, family_id).await;
     Ok(())
+}
+
+/// `Family#broadcast_sync_complete`: the registered stream renderers' output goes to every open
+/// page of the family.
+pub async fn broadcast_sync_complete(state: &AppState, family_id: Uuid) {
+    let rendered = state
+        .hooks
+        .render_sync_complete_streams(state, kernel::hooks::FamilyContext { family_id })
+        .await;
+    let mut html = String::new();
+    for part in rendered {
+        match part {
+            Ok(part) => html.push_str(&part),
+            Err(error) => tracing::error!("a sync-complete stream failed to render: {error:#}"),
+        }
+    }
+    if !html.is_empty() {
+        state
+            .events
+            .publish(&kernel::events::family_stream(family_id), &html);
+    }
 }
 
 /// A loan input can change while a sync runs, and the running sync cannot widen its own window,

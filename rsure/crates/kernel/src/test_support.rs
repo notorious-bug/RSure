@@ -5,8 +5,10 @@
 //! until the schema or a migration changes.
 
 mod fixture_loader;
+mod queries;
 
 pub use fixture_loader::{fixtures_dir, identify};
+pub use queries::capture_sql;
 
 use std::ops::Deref;
 use std::time::{SystemTime, UNIX_EPOCH};
