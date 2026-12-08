@@ -5,7 +5,10 @@
 //! transactions a day, over four accounts in two currencies with exchange rates, eight categories
 //! (two of them subcategories), uncategorized rows and a tag. Every statement each read issues is
 //! timed from sqlx's `tracing` events, and each must finish within `RSURE_QUERY_LIMIT_MS`
-//! (default 50). Run with `--nocapture` to see the slowest statements.
+//! (default 50). It is `#[ignore]`d because it is load-sensitive and would make a shared gate flaky.
+//! Run it alone on an otherwise idle database server:
+//! `cargo test -p analytics --test query_timing -- --ignored --nocapture`, which prints the slowest
+//! statements.
 
 #[path = "support/query_timing.rs"]
 mod query_timing;
@@ -72,6 +75,7 @@ fn month_period(start: NaiveDate) -> Period {
 }
 
 #[tokio::test]
+#[ignore = "load-sensitive: run alone, see the module docs"]
 async fn analytics_reads_run_every_statement_under_the_limit() {
     let w = world().await;
     let db: Db = (*w.db).clone();
