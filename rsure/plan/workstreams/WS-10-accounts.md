@@ -97,25 +97,52 @@ GET    /accountable_sparklines/:accountable_type
 - [ ] The account page shows tabs registered by other crates. Use a dummy tab in a test.
 - [ ] The listed tests are ported and pass.
 
-## Deferred from the balance-manager port
+## Balance managers, reconciliation and anchors
 
-The manual-account cases of `OpeningBalanceManager` and `CurrentBalanceManager` are ported
-in `crates/feat-accounts/src/balances.rs`. These cases are deferred to the provider workstreams,
-which own the linked-account path:
+Ported for manual accounts:
 
-- Linked-account `set_current_balance`: writing and reading the `current_anchor` valuation.
-- Stale-anchor rotation (`preserve_anchor_as_reconciliation_if_stale`) and ledger explanation
-  (`ledger_explains?`, `Account::LedgerFlows`).
-- Historical statement recording (`record_historical_balance`, the `historical?` result).
-- Provider-import cases in `anchor_behavior_scenarios_test.rb` and `linkable_test.rb`. All five
-  scenarios in `anchor_behavior_scenarios_test.rb` depend on provider syncs and the ledger, so none
-  apply to manual accounts.
-- `Account::ReconciliationIndicator` (`reconciliation_indicator_test.rb`): needs uploaded
-  `AccountStatement` records and per-transaction `reconciled_status`, neither of which is ported.
-  Deferred to the statements and transaction-reconciliation work.
-- `current_balance` lookups (`current_balance_manager_test.rb` lines 814 and 832): these read the
-  linked current anchor. Manual accounts read the cached balance directly, so there is no separate
-  accessor to port.
+- `opening_balance_manager_test.rb`: all twelve cases, in `crates/feat-accounts/src/balances.rs`.
+- `current_balance_manager_test.rb`: the four manual cases ("when one or more reconciliations
+  exist...", "all manual non cash accounts...", "when no reconciliations exist on cash accounts...",
+  "when no reconciliations exist on credit card accounts..."). Also "a manual account set twice on
+  one day keeps one reconciliation" is a guard added with this port.
+- `reconciliation_indicator_test.rb`: "is matched when every transaction is reconciled", "needs
+  attention when a transaction is unreconciled", "has no indicator without statements or
+  transactions", in `crates/feat-accounts/src/reconciliation.rs`. The indicator is not yet shown on
+  the account page.
+
+Deferred, provider-linked (the linked current anchor and provider imports):
+
+- `current_balance_manager_test.rb`: "when no existing anchor for linked account, creates new anchor",
+  "anchors a linked account balance on the date it is given", "a statement older than the anchor is
+  recorded on its own date", "a repeated statement date updates the anchor in place", "moves a stale
+  anchor forward when the imported ledger explains the balance change", "preserves a stale anchor as a
+  waypoint when the explained-anchor reuse flag is off", "records a partial-import reading without
+  reusing an explained anchor", "an anchor already moved forward in place is not double counted on the
+  next sync", "a split of a transaction already inside the anchor does not make an unchanged reading
+  look unexplained", "current anchor lookup resolves a same-date duplicate to the newest row",
+  "preserves a stale anchor when the explaining window mixes currencies", "preserves a stale anchor
+  whose own currency no longer matches the account", "preserves a stale-currency anchor even when
+  every flow matches the new currency", "does not move a stale anchor forward on an investment
+  account", "moves a stale anchor forward when it is off by exactly one BHD minor unit", "preserves a
+  stale anchor when it is off by just beyond one BHD minor unit", "moves a stale anchor forward when it
+  is off by exactly one JPY minor unit", "preserves a stale anchor when it is off by just beyond one
+  JPY minor unit", "does not preserve same-day anchor as reconciliation", "a late-posted same-day
+  transaction explains the stale anchor", "a pending row claimed in place keeps the stale anchor as a
+  known limitation", "current_balance returns balance from current anchor", "current_balance falls
+  back to account balance when no anchor exists".
+- `anchor_behavior_scenarios_test.rb`: all five cases ("a mid-day reading is not frozen as that day's
+  closing balance", "history stays grounded at the provider's reading when the ledger cannot explain a
+  move", "ordinary syncs whose ledger explains every move leave no valuation clutter behind", "a
+  liability reading survives a multi-day gap with the right sign math", "repeat syncs on the same day
+  neither accumulate rows nor freeze intra-day readings"). Each drives a provider sync.
+- `reconciliation_indicator_test.rb`: "is matched when the latest statement reconciles to the account
+  balance" and "needs attention for an unreconciled transaction after a matched statement period".
+  Both need uploaded `AccountStatement` records, which are not ported.
+
+Also deferred to the provider workstreams: linked-account `set_current_balance` writes, stale-anchor
+rotation and ledger explanation (`ledger_explains?`, `Account::LedgerFlows`), and historical statement
+recording (`record_historical_balance`).
 
 ## Sure source map
 

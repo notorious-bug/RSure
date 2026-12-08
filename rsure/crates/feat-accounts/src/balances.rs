@@ -49,17 +49,15 @@ pub async fn set_opening_balance(
     now: NaiveDateTime,
 ) -> anyhow::Result<Outcome> {
     lock_account(conn, account.id).await?;
-    let anchor = opening_anchor(conn, account.id).await?;
-    let oldest = oldest_entry_date(conn, account.id, anchor.as_ref().map(|a| a.entry_id)).await?;
-
-    let refused = matches!((date, oldest), (Some(date), Some(oldest)) if date >= oldest);
-    if refused {
+    if let Some(error) = opening_date_error(conn, account.id, date).await? {
         return Ok(Outcome {
             changes_made: false,
-            error: Some(OPENING_DATE_BEFORE_OLDEST.to_string()),
+            error: Some(error.to_string()),
             written: None,
         });
     }
+    let anchor = opening_anchor(conn, account.id).await?;
+    let oldest = oldest_entry_date(conn, account.id, anchor.as_ref().map(|a| a.entry_id)).await?;
 
     let Some(anchor) = anchor else {
         let date = date.unwrap_or_else(|| default_date(oldest, today));
@@ -95,6 +93,22 @@ pub async fn set_opening_balance(
             created: false,
         }),
     })
+}
+
+/// The error Sure's `OpeningBalanceManager#date_error` reports for `date`, without writing:
+/// the date must fall before the oldest entry other than the opening anchor.
+pub async fn opening_date_error(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    date: Option<NaiveDate>,
+) -> anyhow::Result<Option<&'static str>> {
+    let anchor = opening_anchor(conn, account_id).await?;
+    let oldest = oldest_entry_date(conn, account_id, anchor.map(|a| a.entry_id)).await?;
+    Ok(is_refused(date, oldest).then_some(OPENING_DATE_BEFORE_OLDEST))
+}
+
+fn is_refused(date: Option<NaiveDate>, oldest: Option<NaiveDate>) -> bool {
+    matches!((date, oldest), (Some(date), Some(oldest)) if date >= oldest)
 }
 
 /// Sets the current balance of a manual account (Sure's
@@ -350,7 +364,9 @@ mod tests {
     use rust_decimal::Decimal;
     use uuid::Uuid;
 
-    use super::{Account, set_manual_current_balance, set_opening_balance};
+    use super::{
+        Account, opening_date_error, set_manual_current_balance, set_opening_balance,
+    };
 
     /// A fixed "today", so every default date below is exact.
     fn today() -> NaiveDate {
@@ -804,5 +820,99 @@ mod tests {
 
         assert_eq!(reconciliation_count(&db, &acct).await, 1);
         assert_eq!(reconciliation_amount(&db, &acct).await, Decimal::from(2500));
+    }
+
+    fn months_ago(months: u32) -> NaiveDate {
+        today().checked_sub_months(chrono::Months::new(months)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_later_entry_does_not_move_a_kept_anchor_date() {
+        let db = db().await;
+        let acct = account(&db, AccountableType::Depository, Decimal::from(1000)).await;
+        let original = months_ago(4);
+        opening(&db, &acct, Decimal::from(1000), Some(original)).await;
+        transaction(&db, &acct, Decimal::from(100), months_ago(2)).await;
+
+        let outcome = opening(&db, &acct, Decimal::ZERO, Some(original)).await;
+
+        assert!(outcome.changes_made);
+        let (amount, date, _) = opening_anchor(&db, &acct).await.unwrap();
+        assert_eq!(amount, Decimal::ZERO);
+        assert_eq!(date, original);
+    }
+
+    #[tokio::test]
+    async fn older_activity_added_after_a_write_is_checked_on_the_next_write() {
+        let db = db().await;
+        let acct = account(&db, AccountableType::Depository, Decimal::ZERO).await;
+        let oldest = today() - Duration::days(60);
+        transaction(&db, &acct, Decimal::from(100), oldest).await;
+        let first = opening(&db, &acct, Decimal::from(1000), Some(oldest - Duration::days(1))).await;
+        assert!(first.changes_made);
+
+        let newly_oldest = oldest - Duration::days(2);
+        transaction(&db, &acct, Decimal::from(50), newly_oldest).await;
+        let outcome = opening(&db, &acct, Decimal::from(1200), Some(newly_oldest)).await;
+
+        assert!(!outcome.changes_made);
+        assert_eq!(
+            outcome.error.as_deref(),
+            Some("Opening balance date must be before the oldest entry date")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_date_on_or_after_the_oldest_entry_is_reported_without_writing() {
+        let db = db().await;
+        let acct = account(&db, AccountableType::Depository, Decimal::ZERO).await;
+        let oldest = today() - Duration::days(60);
+        transaction(&db, &acct, Decimal::from(100), oldest).await;
+
+        let mut tx = db.begin().await.unwrap();
+        let no_date = opening_date_error(&mut tx, acct.id, None).await.unwrap();
+        let day_before = opening_date_error(&mut tx, acct.id, Some(oldest - Duration::days(1)))
+            .await
+            .unwrap();
+        let same_day = opening_date_error(&mut tx, acct.id, Some(oldest)).await.unwrap();
+        tx.rollback().await.unwrap();
+
+        assert_eq!(no_date, None);
+        assert_eq!(day_before, None);
+        assert_eq!(
+            same_day,
+            Some("Opening balance date must be before the oldest entry date")
+        );
+        assert!(opening_anchor(&db, &acct).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_account_row_is_locked_while_the_opening_balance_is_written() {
+        let db = db().await;
+        let acct = account(&db, AccountableType::Depository, Decimal::ZERO).await;
+
+        let mut tx = db.begin().await.unwrap();
+        set_opening_balance(
+            &mut tx,
+            &acct,
+            Decimal::from(100),
+            Some(years_ago(1)),
+            today(),
+            now(),
+        )
+        .await
+        .unwrap();
+        let other: Result<Decimal, sqlx::Error> =
+            sqlx::query_scalar("SELECT balance FROM accounts WHERE id = $1 FOR UPDATE NOWAIT")
+                .bind(acct.id)
+                .fetch_one(&*db)
+                .await;
+        tx.rollback().await.unwrap();
+
+        let code = other
+            .unwrap_err()
+            .as_database_error()
+            .and_then(|e| e.code().map(|c| c.to_string()));
+        assert_eq!(code.as_deref(), Some("55P03"));
     }
 }

@@ -24,6 +24,7 @@ use uuid::Uuid;
 use crate::accounts::{self, AccountDetail};
 use crate::handlers::cookies;
 use crate::health::{self, Issue, Severity};
+use crate::reconciliation::{self, Status};
 use crate::sidebar::snake_case;
 
 pub async fn show(
@@ -79,6 +80,17 @@ pub async fn show(
         .collect();
 
     let issues = health::issues(&state.db, id, Utc::now().naive_utc()).await?;
+    let linked: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM account_providers WHERE account_id = $1)",
+    )
+    .bind(id)
+    .fetch_one(&state.db)
+    .await?;
+    let reconciliation = if linked {
+        None
+    } else {
+        reconciliation::statuses(&state.db, &[id]).await?.get(&id).copied()
+    };
     let color =
         AccountableType::parse(&account.accountable_type).map_or("#737373", accounts::color_of);
 
@@ -91,6 +103,7 @@ pub async fn show(
         balance: balance_text(&account),
         avatar: color_avatar(Some(&account.name), color).0,
         health: health_html(&issues),
+        reconciliation: reconciliation_html(reconciliation),
         menu: menu_html(&account),
         tabs: tab_links,
         content,
@@ -130,6 +143,7 @@ struct ShowView {
     balance: String,
     avatar: String,
     health: String,
+    reconciliation: String,
     menu: String,
     tabs: Vec<TabLink>,
     content: String,
@@ -151,6 +165,17 @@ fn health_html(issues: &[Issue]) -> String {
             )
         })
         .collect()
+}
+
+/// Sure's reconciliation indicator for manual accounts. Statement-backed accounts show nothing
+/// until statements are ported.
+fn reconciliation_html(status: Option<Status>) -> String {
+    let key = match status {
+        Some(Status::Matched) => "accounts.reconciliation_indicator.matched",
+        Some(Status::NeedsAttention) => "accounts.reconciliation_indicator.needs_attention",
+        None => return String::new(),
+    };
+    format!("<p class=\"text-sm text-secondary\">{}</p>", escape(&t(key)))
 }
 
 fn balance_text(account: &AccountDetail) -> String {

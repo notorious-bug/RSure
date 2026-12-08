@@ -16,6 +16,8 @@
 
   {{ health|safe }}
 
+  {{ reconciliation|safe }}
+
   <nav class="flex items-center gap-2" role="tablist">
     {% for tab in tabs %}
     <a href="{{ tab.href }}" role="tab" aria-selected="{{ tab.active }}" class="px-3 py-2 rounded-lg text-sm font-medium{% if tab.active %} bg-container text-primary{% else %} text-secondary hover:bg-surface-hover{% endif %}">{{ tab.label }}</a>
