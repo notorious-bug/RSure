@@ -82,14 +82,14 @@ pub const LABEL_RULES: &[(&str, Option<LabelRule>)] = &[
 ];
 
 /// `Transaction::TRANSFER_KINDS`.
-const TRANSFER_KINDS: [&str; 4] = [
+pub(crate) const TRANSFER_KINDS: [&str; 4] = [
     "funds_movement",
     "cc_payment",
     "loan_payment",
     "investment_contribution",
 ];
 
-const TRANSFER_LABEL: &str = "Transfer";
+pub(crate) const TRANSFER_LABEL: &str = "Transfer";
 
 /// `Transaction::PENDING_FLAG_TYPE`'s false values, as ActiveModel reads them (an empty string is nil).
 const PENDING_FALSE_STRINGS: [&str; 8] = ["0", "f", "F", "false", "FALSE", "off", "OFF", ""];
