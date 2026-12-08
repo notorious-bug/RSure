@@ -77,6 +77,27 @@ async fn create_valuation_names_a_depository_reconciliation_as_sure_does() {
 }
 
 #[tokio::test]
+async fn create_valuation_is_not_marked_user_modified_and_locks_nothing() {
+    // Sure's Account::ReconciliationManager saves the valuation with a plain save!, with no
+    // lock_saved_attributes! or mark_user_modified!, so a balance update is not user modified.
+    let db = fixture_db().await;
+    let state = state(&db);
+
+    let id = service::create_valuation(&state, identify("dylan_family"), valuation("4995"))
+        .await
+        .unwrap();
+
+    let (user_modified, locks): (bool, serde_json::Value) =
+        sqlx::query_as("SELECT user_modified, locked_attributes FROM entries WHERE id = $1")
+            .bind(id)
+            .fetch_one(&*db)
+            .await
+            .unwrap();
+    assert!(!user_modified);
+    assert_eq!(locks, serde_json::json!({}));
+}
+
+#[tokio::test]
 async fn create_valuation_refuses_a_second_valuation_on_the_same_date() {
     let db = fixture_db().await;
     let state = state(&db);
