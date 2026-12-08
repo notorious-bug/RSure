@@ -551,6 +551,45 @@ async fn lock_transaction_entry(
     })
 }
 
+/// Sets the notes of a valuation of `family_id`. Notes do not move balances, so no sync is
+/// requested. Returns the account of the valuation, or `None` when `entry_id` is not one of the
+/// family's valuations.
+pub async fn update_valuation_notes(
+    state: &AppState,
+    family_id: Uuid,
+    entry_id: Uuid,
+    notes: Option<String>,
+) -> anyhow::Result<Option<Uuid>> {
+    let row: Option<(Uuid, NaiveDate)> = sqlx::query_as(
+        "SELECT e.account_id, e.date FROM entries e \
+         JOIN accounts a ON a.id = e.account_id \
+         WHERE e.id = $1 AND a.family_id = $2 AND e.entryable_type = 'Valuation'",
+    )
+    .bind(entry_id)
+    .bind(family_id)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some((account_id, date)) = row else {
+        return Ok(None);
+    };
+
+    sqlx::query("UPDATE entries SET notes = $2 WHERE id = $1")
+        .bind(entry_id)
+        .bind(notes)
+        .execute(&state.db)
+        .await?;
+    publish(
+        state,
+        family_id,
+        account_id,
+        entry_id,
+        EntryChange::Updated,
+        date,
+    )
+    .await;
+    Ok(Some(account_id))
+}
+
 /// Fires `EntryChanged` after a commit. Hook failures are logged, not returned: the write has
 /// already happened.
 async fn publish(

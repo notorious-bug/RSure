@@ -4,12 +4,16 @@ pub mod bulk;
 pub mod form;
 pub mod index;
 pub mod service;
+pub mod valuation;
 
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use kernel::AppState;
 
 pub fn routes() -> axum::Router<AppState> {
     axum::Router::new()
+        .route("/valuations/new", get(valuation::new))
+        .route("/valuations", post(valuation::create))
+        .route("/valuations/{id}", patch(valuation::update))
         .route("/transactions", get(index::index).post(form::create))
         .route("/transactions/new", get(form::new))
         .route("/transactions/bulk_update", post(bulk::update))
