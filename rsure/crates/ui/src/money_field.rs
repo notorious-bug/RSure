@@ -41,6 +41,7 @@ pub struct MoneyField {
     label_tooltip: Option<String>,
     required: bool,
     value: Option<f64>,
+    decimal_value: Option<Decimal>,
     input_class: Option<String>,
     disabled: bool,
     autofocus: bool,
@@ -74,6 +75,7 @@ impl MoneyField {
             label_tooltip: None,
             required: false,
             value: None,
+            decimal_value: None,
             input_class: None,
             disabled: false,
             autofocus: false,
@@ -160,6 +162,13 @@ impl MoneyField {
     }
 
     /// The amount to show, formatted to the precision.
+    /// Sets the value from a decimal amount, rounded to the field's precision the way money is
+    /// rounded elsewhere (`kernel::money::round`). Prefer this to `value` for money.
+    pub fn value_decimal(mut self, value: Decimal) -> Self {
+        self.decimal_value = Some(value);
+        self
+    }
+
     pub fn value(mut self, value: f64) -> Self {
         self.value = Some(value);
         self
@@ -276,7 +285,10 @@ impl MoneyField {
             .placeholder(placeholder)
             .attr("inputmode", "decimal")
             .attr("step", step);
-        if let Some(value) = self.value {
+        if let Some(value) = self.decimal_value {
+            let rounded = kernel::money::round(value, precision as u32);
+            field = field.value(format!("{rounded:.precision$}"));
+        } else if let Some(value) = self.value {
             field = field.value(format!("{value:.precision$}"));
         }
         if self.disabled {
