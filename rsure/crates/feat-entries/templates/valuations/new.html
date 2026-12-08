@@ -1,0 +1,36 @@
+<div class="space-y-4 pb-6 lg:pb-12 flex flex-col">
+  <header class="flex justify-between items-center text-primary font-medium">
+    <h1 class="text-xl">{{ title }}</h1>
+  </header>
+
+  {% if !errors.is_empty() %}
+  <div class="rounded-lg bg-destructive/10 text-destructive text-sm p-3 space-y-1">
+    {% for error in errors %}
+    <p>{{ error }}</p>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  <form method="post" action="/valuations" class="bg-container rounded-xl shadow-border-xs p-4 space-y-3" data-turbo-frame="_top">
+    <input type="hidden" name="authenticity_token" value="{{ csrf_token }}">
+    <label class="flex flex-col gap-1 text-sm text-secondary">
+      <span>{{ account_label }}</span>
+      <select name="entry[account_id]" class="select">
+        {% for account in accounts %}
+        <option value="{{ account.value }}"{% if account.selected %} selected{% endif %}>{{ account.label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="flex flex-col gap-1 text-sm text-secondary">
+      <span>{{ date_label }}</span>
+      <input type="date" name="entry[date]" value="{{ date }}" class="input">
+    </label>
+    <label class="flex flex-col gap-1 text-sm text-secondary">
+      <span>{{ amount_label }}</span>
+      <input type="number" name="entry[amount]" value="{{ amount }}" step="any" class="input">
+    </label>
+    <div class="flex justify-end">
+      <button type="submit" class="btn btn--primary">{{ submit_label }}</button>
+    </div>
+  </form>
+</div>

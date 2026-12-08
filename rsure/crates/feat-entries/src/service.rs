@@ -302,6 +302,132 @@ pub async fn delete_transaction(
     Ok(())
 }
 
+/// A bulk edit from the transactions index. `None` leaves that field as it is.
+#[derive(Debug, Default, Clone)]
+pub struct BulkChanges {
+    pub category_id: Option<Uuid>,
+    pub merchant_id: Option<Uuid>,
+    pub notes: Option<String>,
+    pub name: Option<String>,
+    pub date: Option<NaiveDate>,
+}
+
+impl BulkChanges {
+    fn is_empty(&self) -> bool {
+        self.category_id.is_none()
+            && self.merchant_id.is_none()
+            && self.notes.is_none()
+            && self.name.is_none()
+            && self.date.is_none()
+    }
+}
+
+/// The ids among `entry_ids` that are transactions of `family_id`. Anything else is dropped, so
+/// a batch can never reach another family's rows.
+async fn family_transaction_ids(
+    state: &AppState,
+    family_id: Uuid,
+    entry_ids: &[Uuid],
+) -> anyhow::Result<Vec<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT e.id FROM entries e \
+         JOIN accounts a ON a.id = e.account_id \
+         WHERE e.id = ANY($1) AND a.family_id = $2 AND e.entryable_type = 'Transaction'",
+    )
+    .bind(entry_ids)
+    .bind(family_id)
+    .fetch_all(&state.db)
+    .await?)
+}
+
+/// Applies `changes` to every transaction of the family in `entry_ids`, in one database
+/// transaction. Returns how many were updated.
+pub async fn bulk_update_transactions(
+    state: &AppState,
+    family_id: Uuid,
+    entry_ids: &[Uuid],
+    changes: &BulkChanges,
+) -> anyhow::Result<usize> {
+    let ids = family_transaction_ids(state, family_id, entry_ids).await?;
+    if ids.is_empty() || changes.is_empty() {
+        return Ok(0);
+    }
+
+    let now = Utc::now().naive_utc();
+    let mut tx = state.db.begin().await?;
+    let mut changed = Vec::with_capacity(ids.len());
+    for entry_id in ids {
+        let stored = lock_transaction_entry(&mut tx, family_id, entry_id).await?;
+        if changes.category_id.is_some() || changes.merchant_id.is_some() {
+            sqlx::query(
+                "UPDATE transactions \
+                 SET category_id = COALESCE($2, category_id), merchant_id = COALESCE($3, merchant_id) \
+                 WHERE id = $1",
+            )
+            .bind(stored.transaction_id)
+            .bind(changes.category_id)
+            .bind(changes.merchant_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        if let Some(notes) = &changes.notes {
+            sqlx::query("UPDATE entries SET notes = $2 WHERE id = $1")
+                .bind(entry_id)
+                .bind(notes)
+                .execute(&mut *tx)
+                .await?;
+        }
+        if let Some(name) = &changes.name {
+            sqlx::query("UPDATE entries SET name = $2 WHERE id = $1")
+                .bind(entry_id)
+                .bind(name)
+                .execute(&mut *tx)
+                .await?;
+        }
+        // A moved date syncs from the earlier of the old and new dates, as Sure's bulk update.
+        let earliest = changes
+            .date
+            .map_or(stored.date, |date| date.min(stored.date));
+        if let Some(date) = changes.date {
+            sqlx::query("UPDATE entries SET date = $2 WHERE id = $1")
+                .bind(entry_id)
+                .bind(date)
+                .execute(&mut *tx)
+                .await?;
+        }
+        sync::request_in(&mut tx, stored.account_id, Some(earliest), now).await?;
+        changed.push((entry_id, stored, earliest));
+    }
+    tx.commit().await?;
+
+    let count = changed.len();
+    for (entry_id, stored, earliest) in changed {
+        publish(
+            state,
+            family_id,
+            stored.account_id,
+            entry_id,
+            EntryChange::Updated,
+            earliest,
+        )
+        .await;
+    }
+    Ok(count)
+}
+
+/// Deletes every transaction of the family in `entry_ids`. Returns how many were deleted.
+pub async fn bulk_delete_transactions(
+    state: &AppState,
+    family_id: Uuid,
+    entry_ids: &[Uuid],
+) -> anyhow::Result<usize> {
+    let ids = family_transaction_ids(state, family_id, entry_ids).await?;
+    for entry_id in &ids {
+        delete_transaction(state, family_id, *entry_id).await?;
+    }
+    Ok(ids.len())
+}
+
 /// A balance update: the account's balance on `date`.
 #[derive(Debug, Clone)]
 pub struct NewValuation {
@@ -324,9 +450,22 @@ pub fn reconciliation_name(accountable_type: Option<&str>) -> &'static str {
     }
 }
 
+/// The account already has a valuation on the date. Sure's entry validation is a uniqueness check
+/// on the date, scoped to the account and the entry type, and its message reads the same.
+#[derive(Debug)]
+pub struct DateTaken;
+
+impl std::fmt::Display for DateTaken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Date has already been taken")
+    }
+}
+
+impl std::error::Error for DateTaken {}
+
 /// Creates a reconciliation valuation and returns the entry id. An account can hold one valuation
 /// per date (Sure's entry validation). The amount is the balance itself, not a flow, so it is
-/// stored as given.
+/// stored as given. A second valuation on the same date fails with `DateTaken`.
 pub async fn create_valuation(
     state: &AppState,
     family_id: Uuid,
@@ -353,12 +492,9 @@ pub async fn create_valuation(
     .bind(input.date)
     .fetch_optional(&mut *tx)
     .await?;
-    anyhow::ensure!(
-        taken.is_none(),
-        "account {} already has a valuation on {}",
-        input.account_id,
-        input.date
-    );
+    if taken.is_some() {
+        return Err(DateTaken.into());
+    }
 
     let valuation_id = Uuid::new_v4();
     sqlx::query(
@@ -447,6 +583,87 @@ async fn lock_transaction_entry(
             .ok_or_else(|| anyhow::anyhow!("entry {entry_id} has no transaction"))?,
         date: date.ok_or_else(|| anyhow::anyhow!("entry {entry_id} has no date"))?,
     })
+}
+
+/// Sets the notes of a valuation of `family_id`. Notes do not move balances, so no sync is
+/// requested. Returns the account of the valuation, or `None` when `entry_id` is not one of the
+/// family's valuations.
+pub async fn update_valuation_notes(
+    state: &AppState,
+    family_id: Uuid,
+    entry_id: Uuid,
+    notes: Option<String>,
+) -> anyhow::Result<Option<Uuid>> {
+    let row: Option<(Uuid, NaiveDate)> = sqlx::query_as(
+        "SELECT e.account_id, e.date FROM entries e \
+         JOIN accounts a ON a.id = e.account_id \
+         WHERE e.id = $1 AND a.family_id = $2 AND e.entryable_type = 'Valuation'",
+    )
+    .bind(entry_id)
+    .bind(family_id)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some((account_id, date)) = row else {
+        return Ok(None);
+    };
+
+    sqlx::query("UPDATE entries SET notes = $2 WHERE id = $1")
+        .bind(entry_id)
+        .bind(notes)
+        .execute(&state.db)
+        .await?;
+    publish(
+        state,
+        family_id,
+        account_id,
+        entry_id,
+        EntryChange::Updated,
+        date,
+    )
+    .await;
+    Ok(Some(account_id))
+}
+
+/// Deletes a valuation of `family_id` and requests a sync of its account from its date. Returns
+/// the account, or `None` when `entry_id` is not one of the family's valuations.
+pub async fn delete_valuation(
+    state: &AppState,
+    family_id: Uuid,
+    entry_id: Uuid,
+) -> anyhow::Result<Option<Uuid>> {
+    let now = Utc::now().naive_utc();
+    let mut tx = state.db.begin().await?;
+    let row: Option<(Uuid, NaiveDate)> = sqlx::query_as(
+        "SELECT e.account_id, e.date FROM entries e \
+         JOIN accounts a ON a.id = e.account_id \
+         WHERE e.id = $1 AND a.family_id = $2 AND e.entryable_type = 'Valuation' \
+         FOR UPDATE OF e",
+    )
+    .bind(entry_id)
+    .bind(family_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((account_id, date)) = row else {
+        return Ok(None);
+    };
+
+    sqlx::query("DELETE FROM entries WHERE id = $1")
+        .bind(entry_id)
+        .execute(&mut *tx)
+        .await?;
+    sync::request_in(&mut tx, account_id, Some(date), now).await?;
+    tx.commit().await?;
+
+    publish(
+        state,
+        family_id,
+        account_id,
+        entry_id,
+        EntryChange::Deleted,
+        date,
+    )
+    .await;
+    Ok(Some(account_id))
 }
 
 /// Fires `EntryChanged` after a commit. Hook failures are logged, not returned: the write has

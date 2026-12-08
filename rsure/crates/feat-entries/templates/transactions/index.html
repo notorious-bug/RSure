@@ -38,6 +38,33 @@
                 {% endfor %}
               </select>
             </label>
+            <div class="flex flex-col gap-1 text-sm text-secondary">
+              <span>{{ amount_filter_label }}</span>
+              <div class="flex gap-2">
+                <select name="q[amount_operator]" class="select">
+                  {% for option in amount_operators %}
+                  <option value="{{ option.value }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>
+                  {% endfor %}
+                </select>
+                <input type="number" step="0.01" name="q[amount]" value="{{ amount_value }}" class="input">
+              </div>
+            </div>
+            <label class="flex flex-col gap-1 text-sm text-secondary">
+              <span>{{ category_label_filter }}</span>
+              <select name="q[categories][]" multiple class="select">
+                {% for option in category_options %}
+                <option value="{{ option.value }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <label class="flex flex-col gap-1 text-sm text-secondary">
+              <span>{{ merchant_label_filter }}</span>
+              <select name="q[merchants][]" multiple class="select">
+                {% for option in merchant_options %}
+                <option value="{{ option.value }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>
+                {% endfor %}
+              </select>
+            </label>
           </div>
           <div class="flex justify-between items-center gap-2 pt-2">
             {% if has_filters %}
@@ -69,8 +96,11 @@
     </div>
 
     {% if count > 0 %}
+    <form id="transactions-bulk" method="post" action="/transactions/bulk_update" data-turbo-frame="_top" data-controller="bulk-select" data-bulk-select-singular-label-value="{{ selection_singular_label }}" data-bulk-select-plural-label-value="{{ selection_plural_label }}" data-bulk-select-selected-label-value="{{ selected_label }}">
+    <input type="hidden" name="authenticity_token" value="{{ csrf_token }}">
     <div class="grid-cols-12 bg-container-inset rounded-xl px-5 py-3 text-xs uppercase font-medium text-secondary items-center mb-4 grid">
       <div class="pl-0.5 col-span-5 flex items-center gap-4">
+        <input type="checkbox" class="checkbox" aria-label="{{ toggle_label }}" data-action="change->bulk-select#togglePageSelection">
         <p>{{ transaction_label }}</p>
       </div>
       <p class="col-span-2 col-start-11 md:col-start-auto justify-self-end md:block">{{ amount_label }}</p>
@@ -78,7 +108,10 @@
     <ul class="space-y-2">
       {% for row in rows %}
       <li id="entry_{{ row.id }}" class="grid grid-cols-12 items-center text-primary text-sm font-medium p-3 lg:p-4">
-        <div class="col-span-7 min-w-0 {% if row.excluded %}opacity-50 text-secondary{% endif %}">
+        <label class="col-span-1 flex items-center">
+          <input type="checkbox" name="entry_ids[]" value="{{ row.id }}" data-id="{{ row.id }}" data-bulk-select-target="row" data-action="change->bulk-select#toggleRowSelection" class="checkbox" aria-label="{{ row.name }}">
+        </label>
+        <div class="col-span-6 min-w-0 {% if row.excluded %}opacity-50 text-secondary{% endif %}">
           <p class="truncate">{{ row.name }}</p>
           <p class="text-xs text-secondary">{{ row.date }} &middot; {{ row.account_name }}{% if !row.category.is_empty() %} &middot; {{ row.category }}{% endif %}{% if !row.merchant.is_empty() %} &middot; {{ row.merchant }}{% endif %}</p>
         </div>
@@ -86,6 +119,34 @@
       </li>
       {% endfor %}
     </ul>
+    <div class="flex flex-wrap items-center gap-2 pt-4 text-sm" data-bulk-select-target="selectionBar">
+      <input type="checkbox" class="checkbox" aria-label="{{ toggle_label }}" data-action="change->bulk-select#togglePageSelection">
+      <span class="text-secondary" data-bulk-select-target="selectionBarText"></span>
+      <select name="category_id" class="select">
+        <option value="">{{ bulk_category_prompt }}</option>
+        {% for category in categories %}
+        <option value="{{ category.value }}">{{ category.label }}</option>
+        {% endfor %}
+      </select>
+      <select name="merchant_id" class="select">
+        <option value="">{{ bulk_merchant_prompt }}</option>
+        {% for merchant in merchants %}
+        <option value="{{ merchant.value }}">{{ merchant.label }}</option>
+        {% endfor %}
+      </select>
+      <label class="flex items-center gap-1 text-secondary">
+        <span class="sr-only">{{ bulk_name_label }}</span>
+        <input type="text" name="name" class="input" placeholder="{{ bulk_name_placeholder }}">
+      </label>
+      <label class="flex items-center gap-1 text-secondary">
+        <span>{{ bulk_date_label }}</span>
+        <input type="date" name="date" class="input">
+      </label>
+      <input type="text" name="notes" class="input" placeholder="{{ bulk_notes_placeholder }}">
+      <button type="submit" class="btn btn--primary">{{ bulk_save_label }}</button>
+      <button type="submit" formaction="/transactions/bulk_deletion" class="btn btn--destructive">{{ delete_label }}</button>
+    </div>
+    </form>
     {% else %}
     <p class="text-sm text-secondary py-8 text-center">{{ empty_label }}</p>
     {% endif %}
