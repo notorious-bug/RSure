@@ -210,3 +210,77 @@ async fn perform_is_a_no_op_when_the_entry_no_longer_exists() {
         .unwrap();
     assert_eq!(syncs, 0);
 }
+
+/// The hook uses the real clock, unlike the fixed `today()` of the other tests.
+fn real_today() -> chrono::NaiveDate {
+    Utc::now().date_naive()
+}
+
+async fn fire(w: &World, entry: Uuid, account: Uuid, change: kernel::hooks::EntryChange) {
+    let mut hooks = kernel::hooks::Hooks::default();
+    engine_balances::register_hooks(&mut hooks);
+    let errors = hooks
+        .fire_entry_changed(
+            &app_state(&w.db),
+            kernel::hooks::EntryChanged {
+                family_id: w.family_id,
+                account_id: account,
+                entry_id: entry,
+                change,
+                date: real_today(),
+            },
+        )
+        .await;
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[tokio::test]
+async fn a_written_future_dated_entry_schedules_its_sync_through_the_hook() {
+    let w = world().await;
+    let account = w.bare_account("Depository", "USD").await;
+    let entry = w
+        .entry(
+            account,
+            "USD",
+            &txn(real_today() + chrono::Duration::days(3), 10),
+        )
+        .await;
+
+    fire(&w, entry, account, kernel::hooks::EntryChange::Created).await;
+
+    assert_eq!(scheduled_jobs(&w).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_written_past_dated_entry_schedules_nothing_through_the_hook() {
+    let w = world().await;
+    let account = w.bare_account("Depository", "USD").await;
+    let entry = w
+        .entry(
+            account,
+            "USD",
+            &txn(real_today() - chrono::Duration::days(3), 10),
+        )
+        .await;
+
+    fire(&w, entry, account, kernel::hooks::EntryChange::Updated).await;
+
+    assert!(scheduled_jobs(&w).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_deleted_entry_schedules_nothing_through_the_hook() {
+    let w = world().await;
+    let account = w.bare_account("Depository", "USD").await;
+    let entry = w
+        .entry(
+            account,
+            "USD",
+            &txn(real_today() + chrono::Duration::days(3), 10),
+        )
+        .await;
+
+    fire(&w, entry, account, kernel::hooks::EntryChange::Deleted).await;
+
+    assert!(scheduled_jobs(&w).await.is_empty());
+}
