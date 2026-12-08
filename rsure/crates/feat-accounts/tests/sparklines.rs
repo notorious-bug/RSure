@@ -106,3 +106,35 @@ async fn an_unknown_accountable_type_has_no_sparkline() {
 
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn showing_a_sparkline_does_not_start_a_sync() {
+    let app = SignedIn::new().await;
+    let syncs = || async {
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM syncs")
+            .fetch_one(&*app.db)
+            .await
+            .unwrap()
+    };
+    let before = syncs().await;
+
+    let response = app.get("/accountable_sparklines/depository").await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    assert_eq!(syncs().await, before);
+}
+
+#[tokio::test]
+async fn an_empty_group_renders_an_empty_frame_without_a_trend() {
+    let app = SignedIn::with_empty_family().await;
+
+    let response = app.get("/accountable_sparklines/depository").await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body(response).await;
+    assert!(
+        html.contains(r#"turbo-frame id="depository_sparkline""#),
+        "{html}"
+    );
+    assert!(!html.contains("<p "), "no trend text for an empty group: {html}");
+}
