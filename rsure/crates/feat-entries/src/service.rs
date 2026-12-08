@@ -302,6 +302,106 @@ pub async fn delete_transaction(
     Ok(())
 }
 
+/// A balance update: the account's balance on `date`.
+#[derive(Debug, Clone)]
+pub struct NewValuation {
+    pub account_id: Uuid,
+    pub date: NaiveDate,
+    pub amount: Decimal,
+    pub currency: String,
+}
+
+/// The persisted English name of a reconciliation valuation, which depends on the account's type
+/// (Sure's `Valuation::Name#recon_name`). The display text is looked up through the translation
+/// key of the same name (`valuations.names.*`).
+pub fn reconciliation_name(accountable_type: Option<&str>) -> &'static str {
+    match accountable_type {
+        Some("Property" | "Investment" | "Vehicle" | "Crypto" | "OtherAsset") => {
+            "Manual value update"
+        }
+        Some("Loan") => "Manual principal update",
+        _ => "Manual balance update",
+    }
+}
+
+/// Creates a reconciliation valuation and returns the entry id. An account can hold one valuation
+/// per date (Sure's entry validation). The amount is the balance itself, not a flow, so it is
+/// stored as given.
+pub async fn create_valuation(
+    state: &AppState,
+    family_id: Uuid,
+    input: NewValuation,
+) -> anyhow::Result<Uuid> {
+    let now = Utc::now().naive_utc();
+    let mut tx = state.db.begin().await?;
+
+    let owner: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT accountable_type FROM accounts WHERE id = $1 AND family_id = $2",
+    )
+    .bind(input.account_id)
+    .bind(family_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let accountable_type = owner.ok_or_else(|| {
+        anyhow::anyhow!("account {} is not in family {family_id}", input.account_id)
+    })?;
+
+    let taken: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM entries WHERE account_id = $1 AND date = $2 AND entryable_type = 'Valuation'",
+    )
+    .bind(input.account_id)
+    .bind(input.date)
+    .fetch_optional(&mut *tx)
+    .await?;
+    anyhow::ensure!(
+        taken.is_none(),
+        "account {} already has a valuation on {}",
+        input.account_id,
+        input.date
+    );
+
+    let valuation_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO valuations (id, kind, locked_attributes, created_at, updated_at) \
+         VALUES ($1, 'reconciliation', '{}', $2, $2)",
+    )
+    .bind(valuation_id)
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+
+    let entry_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO entries (id, account_id, amount, currency, date, name, excluded, \
+           entryable_type, entryable_id, locked_attributes, user_modified, created_at, updated_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, FALSE, 'Valuation', $7, '{}', FALSE, $8, $8)",
+    )
+    .bind(entry_id)
+    .bind(input.account_id)
+    .bind(input.amount)
+    .bind(&input.currency)
+    .bind(input.date)
+    .bind(reconciliation_name(accountable_type.as_deref()))
+    .bind(valuation_id)
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+
+    sync::request_in(&mut tx, input.account_id, Some(input.date), now).await?;
+    tx.commit().await?;
+
+    publish(
+        state,
+        family_id,
+        input.account_id,
+        entry_id,
+        EntryChange::Created,
+        input.date,
+    )
+    .await;
+    Ok(entry_id)
+}
+
 /// Sure's `lock_saved_attributes!`: each attribute the save changed gets a lock timestamp, and
 /// the locks already on the row stay.
 fn lock_attributes(existing: Value, changed: &[&str], at: NaiveDateTime) -> Value {
