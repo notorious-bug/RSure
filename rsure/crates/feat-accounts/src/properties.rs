@@ -159,7 +159,7 @@ pub async fn update_balances(
         property: None,
     };
     let today = current.family.local_date(Utc::now());
-    if !update::update_account(&state.db, current.family.id, id, KIND, today, edit_values).await? {
+    if !update::update_account(&state, current.family.id, id, KIND, today, edit_values).await? {
         return Ok(StatusCode::NOT_FOUND.into_response());
     }
     let notice = Flash::notice(forms::type_message("accounts.update.success", KIND));

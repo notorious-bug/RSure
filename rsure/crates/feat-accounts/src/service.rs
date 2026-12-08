@@ -95,24 +95,27 @@ pub async fn create_account(
     sync::request_in(&mut tx, account_id, None, now).await?;
     tx.commit().await?;
 
-    let errors = state
-        .hooks
-        .fire_entry_changed(
-            state,
-            EntryChanged {
-                family_id: family.id,
-                account_id,
-                entry_id,
-                change: EntryChange::Created,
-                date: anchor_date,
-            },
-        )
-        .await;
-    for error in errors {
-        tracing::error!(%error, "an entry-changed hook failed");
-    }
+    fire_entry_changed(
+        state,
+        EntryChanged {
+            family_id: family.id,
+            account_id,
+            entry_id,
+            change: EntryChange::Created,
+            date: anchor_date,
+        },
+    )
+    .await;
 
     Ok(account_id)
+}
+
+/// Fires an entry-changed event after its write has committed. A failing handler is logged, not
+/// returned: the write it reports has already happened.
+pub(crate) async fn fire_entry_changed(state: &AppState, event: EntryChanged) {
+    for error in state.hooks.fire_entry_changed(state, event).await {
+        tracing::error!(%error, "an entry-changed hook failed");
+    }
 }
 
 /// Two years before `today`: the default opening day when the form gives none.

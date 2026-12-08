@@ -266,7 +266,7 @@ pub(crate) async fn update_of(
         property: (kind == AccountableType::Property).then(|| property_columns(&fields)),
     };
     let today = current.family.local_date(Utc::now());
-    if !update::update_account(&state.db, current.family.id, id, kind, today, edit).await? {
+    if !update::update_account(&state, current.family.id, id, kind, today, edit).await? {
         return Ok(StatusCode::NOT_FOUND.into_response());
     }
     let notice = Flash::notice(forms::type_message("accounts.update.success", kind));
