@@ -8,7 +8,10 @@ use kernel::models::{AccountableType, Family};
 use kernel::sync;
 use rust_decimal::Decimal;
 
-use crate::update::{PropertyColumns, write_property_columns};
+use crate::update::{
+    CreditCardColumns, PropertyColumns, VehicleColumns, write_credit_card_columns,
+    write_property_columns, write_vehicle_columns,
+};
 use uuid::Uuid;
 
 /// What a new account of a simple type needs from the form.
@@ -26,6 +29,10 @@ pub struct NewAccount {
     pub exclude_from_reports: bool,
     /// A property's own columns. Only properties set it.
     pub property: Option<PropertyColumns>,
+    /// A vehicle's own columns. Only vehicles set it.
+    pub vehicle: Option<VehicleColumns>,
+    /// A credit card's own columns. Only credit cards set it.
+    pub credit_card: Option<CreditCardColumns>,
 }
 
 /// Why an account could not be created from the submitted fields.
@@ -33,6 +40,10 @@ pub struct NewAccount {
 pub enum Invalid {
     NameBlank,
     BalanceMissing,
+    /// A statement close or due day outside the month.
+    StatementDay,
+    /// A purchase date the opening balance refuses, with the reason.
+    PurchaseDate(String),
 }
 
 /// Creates an account of `kind` owned by `owner_id`, with its opening anchor and a sync requested.
@@ -64,6 +75,12 @@ pub async fn create_account(
     .await?;
     if let Some(columns) = &input.property {
         write_property_columns(&mut tx, accountable_id, columns, now).await?;
+    }
+    if let Some(columns) = &input.vehicle {
+        write_vehicle_columns(&mut tx, accountable_id, columns, now).await?;
+    }
+    if let Some(columns) = &input.credit_card {
+        write_credit_card_columns(&mut tx, accountable_id, columns, now).await?;
     }
 
     let account_id = Uuid::new_v4();

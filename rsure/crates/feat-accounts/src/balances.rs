@@ -257,13 +257,13 @@ async fn has_reconciliation(conn: &mut PgConnection, account_id: Uuid) -> anyhow
     Ok(count > 0)
 }
 
-struct Anchor {
-    entry_id: Uuid,
-    amount: Decimal,
-    date: NaiveDate,
+pub(crate) struct Anchor {
+    pub(crate) entry_id: Uuid,
+    pub(crate) amount: Decimal,
+    pub(crate) date: NaiveDate,
 }
 
-async fn opening_anchor(
+pub(crate) async fn opening_anchor(
     conn: &mut PgConnection,
     account_id: Uuid,
 ) -> anyhow::Result<Option<Anchor>> {
