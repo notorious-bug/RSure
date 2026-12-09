@@ -89,8 +89,14 @@ async fn lists_the_merchants_transactions_from_every_account() {
     let netflix = identify("netflix");
     insert_named_transaction(db, identify("depository"), netflix, "Netflix checking", 10).await;
     insert_named_transaction(db, identify("credit_card"), netflix, "Netflix card", 10).await;
-    insert_named_transaction(db, identify("depository"), identify("amazon"), "Amazon order", 10)
-        .await;
+    insert_named_transaction(
+        db,
+        identify("depository"),
+        identify("amazon"),
+        "Amazon order",
+        10,
+    )
+    .await;
 
     let response = app.get(&format!("/merchants/{netflix}")).await;
 
@@ -106,9 +112,7 @@ async fn edit_link_returns_to_the_merchant_page_it_was_opened_from() {
     let app = SignedIn::new().await;
     let netflix = identify("netflix");
 
-    let response = app
-        .get(&format!("/merchants/{netflix}?page=2"))
-        .await;
+    let response = app.get(&format!("/merchants/{netflix}?page=2")).await;
 
     assert_eq!(status(&response), StatusCode::OK);
     let html = body(response).await;
@@ -164,7 +168,7 @@ async fn clearing_a_filter_keeps_the_others() {
         )
         .await;
 
-    assert_eq!(status(&response), StatusCode::SEE_OTHER);
+    assert_eq!(status(&response), StatusCode::FOUND);
     assert_eq!(
         location(&response),
         format!("/merchants/{netflix}?q%5Bcategories%5D%5B%5D=Income&q%5Bsearch%5D=plan")

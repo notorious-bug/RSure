@@ -59,11 +59,7 @@ impl SignedIn {
         let set_cookie = set_cookie.headers()[header::SET_COOKIE]
             .to_str()
             .expect("cookie is text");
-        let cookie = set_cookie
-            .split(';')
-            .next()
-            .unwrap_or_default()
-            .to_string();
+        let cookie = set_cookie.split(';').next().unwrap_or_default().to_string();
         let token = csrf::token(&state.config.secret_key_base, session.id);
         SignedIn {
             router: kernel::auth::protect(

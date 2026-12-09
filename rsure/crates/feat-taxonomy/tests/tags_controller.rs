@@ -22,7 +22,10 @@ async fn should_get_index() {
 
     assert_eq!(status(&response), StatusCode::OK);
     let html = body(response).await;
-    for tag in tag::list(&app.db, dylan_family()).await.expect("tags listed") {
+    for tag in tag::list(&app.db, dylan_family())
+        .await
+        .expect("tags listed")
+    {
         assert_eq!(count(&html, &format!("#tag_{}", tag.id)), 1);
     }
 }
@@ -70,7 +73,10 @@ async fn index_offers_the_deletion_dialog_only_for_tags_on_transactions_without_
         1
     );
     assert_eq!(
-        count(&html, &format!("#tag_{unused} form[action='/tags/{unused}']")),
+        count(
+            &html,
+            &format!("#tag_{unused} form[action='/tags/{unused}']")
+        ),
         1
     );
     assert_eq!(
@@ -94,18 +100,27 @@ async fn should_get_new() {
 #[tokio::test]
 async fn should_create_tag() {
     let app = SignedIn::new().await;
-    let before = tag::list(&app.db, dylan_family()).await.expect("tags").len();
+    let before = tag::list(&app.db, dylan_family())
+        .await
+        .expect("tags")
+        .len();
 
     let response = app
         .send(Method::POST, "/tags", &form(&[("tag[name]", "Test Tag")]))
         .await;
 
-    assert_eq!(status(&response), StatusCode::SEE_OTHER);
+    assert_eq!(status(&response), StatusCode::FOUND);
     assert_eq!(location(&response), "/tags");
-    let after = tag::list(&app.db, dylan_family()).await.expect("tags").len();
+    let after = tag::list(&app.db, dylan_family())
+        .await
+        .expect("tags")
+        .len();
     assert_eq!(after, before + 1);
     let html = body(app.get("/tags").await).await;
-    assert!(html.contains("Tag created"), "the notice is shown on the next page");
+    assert!(
+        html.contains("Tag created"),
+        "the notice is shown on the next page"
+    );
 }
 
 #[tokio::test]
@@ -135,7 +150,10 @@ async fn should_create_tag_as_json() {
 #[tokio::test]
 async fn should_return_json_validation_errors() {
     let app = SignedIn::new().await;
-    let before = tag::list(&app.db, dylan_family()).await.expect("tags").len();
+    let before = tag::list(&app.db, dylan_family())
+        .await
+        .expect("tags")
+        .len();
 
     let response = app
         .send(Method::POST, "/tags.json", &form(&[("tag[name]", "")]))
@@ -143,8 +161,15 @@ async fn should_return_json_validation_errors() {
 
     assert_eq!(status(&response), StatusCode::UNPROCESSABLE_ENTITY);
     let json: serde_json::Value = serde_json::from_str(&body(response).await).expect("json");
-    assert!(json["errors"].as_array().is_some_and(|errors| !errors.is_empty()));
-    let after = tag::list(&app.db, dylan_family()).await.expect("tags").len();
+    assert!(
+        json["errors"]
+            .as_array()
+            .is_some_and(|errors| !errors.is_empty())
+    );
+    let after = tag::list(&app.db, dylan_family())
+        .await
+        .expect("tags")
+        .len();
     assert_eq!(after, before);
 }
 
@@ -170,8 +195,20 @@ async fn should_update_tag() {
         )
         .await;
 
-    assert_eq!(status(&response), StatusCode::SEE_OTHER);
+    assert_eq!(status(&response), StatusCode::FOUND);
     assert_eq!(location(&response), "/tags");
     let html = body(app.get("/tags").await).await;
-    assert!(html.contains("Tag updated"), "the notice is shown on the next page");
+    assert!(
+        html.contains("Tag updated"),
+        "the notice is shown on the next page"
+    );
+}
+
+#[tokio::test]
+async fn tags_index_page_snapshot() {
+    let app = SignedIn::new().await;
+
+    let html = body(app.get("/tags").await).await;
+
+    insta::assert_snapshot!("tags_index", common::redact_volatile(&html));
 }

@@ -199,3 +199,36 @@ pub fn is_unique_violation(error: &sqlx::Error) -> bool {
         .and_then(|database| database.code())
         .is_some_and(|code| code == "23505")
 }
+
+/// Masks the values a page renders per run (CSRF tokens, random element ids, signed stream
+/// sources), so snapshots of a page stay stable between runs.
+pub fn redact_volatile(html: &str) -> String {
+    [
+        ("csrf-token\" content=\"", "CSRF_TOKEN"),
+        ("authenticity_token\" value=\"", "CSRF_TOKEN"),
+        ("turbo-stream-source src=\"", "STREAM_SRC"),
+        ("dialog-title-", "DIALOG_TITLE"),
+        ("menu-", "MENU"),
+    ]
+    .into_iter()
+    .fold(html.to_string(), |page, (marker, placeholder)| {
+        mask_after(&page, marker, placeholder)
+    })
+}
+
+/// Replaces what follows each `marker` up to the next quote with `placeholder`.
+fn mask_after(html: &str, marker: &str, placeholder: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(pos) = rest.find(marker) {
+        let (head, tail) = rest.split_at(pos + marker.len());
+        out.push_str(head);
+        out.push_str(placeholder);
+        rest = match tail.find('"') {
+            Some(end) => &tail[end..],
+            None => "",
+        };
+    }
+    out.push_str(rest);
+    out
+}

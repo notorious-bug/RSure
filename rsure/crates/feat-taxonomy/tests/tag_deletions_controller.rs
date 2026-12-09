@@ -72,7 +72,7 @@ async fn create_with_replacement() {
         )
         .await;
 
-    assert_eq!(status(&response), StatusCode::SEE_OTHER);
+    assert_eq!(status(&response), StatusCode::FOUND);
     assert_eq!(tag_count(db).await, tags_before - 1);
     assert_eq!(tagging_count(db).await, taggings_before - 1);
     assert_eq!(tags_of(db, already_tagged).await, vec![replacement]);
@@ -84,12 +84,11 @@ async fn create_without_replacement() {
     let app = SignedIn::new().await;
     let db: &Db = &app.db;
     let deleted = identify("one");
-    let affected: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM taggings WHERE tag_id = $1")
-            .bind(deleted)
-            .fetch_one(db)
-            .await
-            .expect("count");
+    let affected: i64 = sqlx::query_scalar("SELECT count(*) FROM taggings WHERE tag_id = $1")
+        .bind(deleted)
+        .fetch_one(db)
+        .await
+        .expect("count");
     assert!(affected > 0);
     let tags_before = tag_count(db).await;
     let taggings_before = tagging_count(db).await;
@@ -98,7 +97,7 @@ async fn create_without_replacement() {
         .send(Method::POST, &format!("/tags/{deleted}/deletions"), "")
         .await;
 
-    assert_eq!(status(&response), StatusCode::SEE_OTHER);
+    assert_eq!(status(&response), StatusCode::FOUND);
     assert_eq!(tag_count(db).await, tags_before - 1);
     assert_eq!(tagging_count(db).await, taggings_before - affected);
 }

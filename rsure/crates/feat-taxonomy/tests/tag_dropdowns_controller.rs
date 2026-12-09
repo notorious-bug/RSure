@@ -38,19 +38,23 @@ async fn lists_the_familys_tags_and_marks_applied_ones() {
     let entry_id = identify("transaction");
     tag_only_one(&app.db, entry_id).await;
 
-    let response = app
-        .get(&format!("/tag/dropdown?entry_id={entry_id}"))
-        .await;
+    let response = app.get(&format!("/tag/dropdown?entry_id={entry_id}")).await;
 
     assert_eq!(status(&response), StatusCode::OK);
     let html = body(response).await;
     let option = format!("tag_option_entry_{entry_id}");
     assert_eq!(
-        count(&html, &format!("#{option}_{}[aria-selected=true]", identify("one"))),
+        count(
+            &html,
+            &format!("#{option}_{}[aria-selected=true]", identify("one"))
+        ),
         1
     );
     assert_eq!(
-        count(&html, &format!("#{option}_{}[aria-selected=false]", identify("two"))),
+        count(
+            &html,
+            &format!("#{option}_{}[aria-selected=false]", identify("two"))
+        ),
         1
     );
 }

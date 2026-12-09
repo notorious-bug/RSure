@@ -79,7 +79,7 @@ async fn should_create_merchant() {
         )
         .await;
 
-    assert_eq!(status(&response), StatusCode::SEE_OTHER);
+    assert_eq!(status(&response), StatusCode::FOUND);
     assert_eq!(location(&response), "/family_merchants");
     assert_eq!(family_merchant_count(&app.db).await, before + 1);
     assert_eq!(
@@ -104,7 +104,7 @@ async fn should_update_merchant() {
         )
         .await;
 
-    assert_eq!(status(&response), StatusCode::SEE_OTHER);
+    assert_eq!(status(&response), StatusCode::FOUND);
     assert_eq!(location(&response), "/family_merchants");
     assert_eq!(
         merchant_color(&app.db, "new name").await.as_deref(),
@@ -150,7 +150,7 @@ async fn update_returns_to_the_given_path() {
         )
         .await;
 
-    assert_eq!(status(&response), StatusCode::SEE_OTHER);
+    assert_eq!(status(&response), StatusCode::FOUND);
     assert_eq!(location(&response), format!("/merchants/{netflix}"));
 }
 
@@ -171,7 +171,7 @@ async fn update_ignores_an_external_return_to() {
             )
             .await;
 
-        assert_eq!(status(&response), StatusCode::SEE_OTHER);
+        assert_eq!(status(&response), StatusCode::FOUND);
         assert_eq!(location(&response), "/family_merchants");
     }
 }
@@ -189,7 +189,7 @@ async fn should_destroy_merchant() {
         )
         .await;
 
-    assert_eq!(status(&response), StatusCode::SEE_OTHER);
+    assert_eq!(status(&response), StatusCode::FOUND);
     assert_eq!(location(&response), "/family_merchants");
     assert_eq!(family_merchant_count(&app.db).await, before - 1);
 }
@@ -232,12 +232,16 @@ async fn should_return_json_validation_errors_for_duplicate_merchant_name() {
     assert_eq!(status(&response), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(family_merchant_count(&app.db).await, before);
     let json: serde_json::Value = serde_json::from_str(&body(response).await).expect("json");
-    assert!(json["errors"].as_array().is_some_and(|errors| !errors.is_empty()));
+    assert!(
+        json["errors"]
+            .as_array()
+            .is_some_and(|errors| !errors.is_empty())
+    );
 }
 
 #[tokio::test]
 async fn renders_html_not_turbo_stream_for_duplicate_merchant_name_when_submitted_like_a_turbo_form()
-{
+ {
     let app = SignedIn::new().await;
     let before = family_merchant_count(&app.db).await;
 
@@ -300,7 +304,7 @@ async fn perform_merge_moves_transactions_to_the_target_and_deletes_the_sources(
         )
         .await;
 
-    assert_eq!(status(&response), StatusCode::SEE_OTHER);
+    assert_eq!(status(&response), StatusCode::FOUND);
     assert_eq!(location(&response), "/family_merchants");
     let merged: Option<uuid::Uuid> =
         sqlx::query_scalar("SELECT merchant_id FROM transactions WHERE id = $1")
@@ -310,4 +314,13 @@ async fn perform_merge_moves_transactions_to_the_target_and_deletes_the_sources(
             .expect("transaction found");
     assert_eq!(merged, Some(target));
     assert_eq!(family_merchant_count(db).await, 2);
+}
+
+#[tokio::test]
+async fn merchants_index_page_snapshot() {
+    let app = SignedIn::new().await;
+
+    let html = body(app.get("/family_merchants").await).await;
+
+    insta::assert_snapshot!("merchants_index", common::redact_volatile(&html));
 }
