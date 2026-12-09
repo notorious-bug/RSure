@@ -6,9 +6,15 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+chrono.workspace = true
 kernel.workspace = true
 axum.workspace = true
 ui.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+scraper.workspace = true
 
 [lints]
 workspace = true
