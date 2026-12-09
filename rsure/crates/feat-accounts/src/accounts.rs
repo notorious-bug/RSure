@@ -2,6 +2,7 @@
 //! accounts are listed, as Sure's `Account.visible` does.
 
 use kernel::db::Db;
+use kernel::models::AccountableType;
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
@@ -93,6 +94,8 @@ pub struct AccountDetail {
     pub currency: String,
     pub status: String,
     pub exclude_from_reports: bool,
+    /// The accountable's subtype (`depositories.subtype` and its siblings), if it has one.
+    pub subtype: Option<String>,
 }
 
 /// What an edit form shows: the account's own columns and its type's subtype.
@@ -243,17 +246,29 @@ pub async fn find_for_family(
     .bind(id)
     .fetch_optional(db)
     .await?;
-    Ok(row.map(
-        |(id, name, accountable_type, balance, currency, status, exclude_from_reports)| {
-            AccountDetail {
-                id,
-                name,
-                accountable_type,
-                balance,
-                currency,
-                status,
-                exclude_from_reports,
-            }
-        },
-    ))
+    let Some((id, name, accountable_type, balance, currency, status, exclude_from_reports)) = row
+    else {
+        return Ok(None);
+    };
+    let subtype = match AccountableType::parse(&accountable_type) {
+        Some(kind) => sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT subtype FROM {} WHERE id = (SELECT accountable_id FROM accounts WHERE id = $1)",
+            kind.table()
+        )))
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+        .flatten(),
+        None => None,
+    };
+    Ok(Some(AccountDetail {
+        id,
+        name,
+        accountable_type,
+        balance,
+        currency,
+        status,
+        exclude_from_reports,
+        subtype,
+    }))
 }
