@@ -171,7 +171,7 @@ async fn the_page_is_one_turbo_frame_named_for_the_account_and_subscribes_to_its
 }
 
 #[tokio::test]
-async fn the_chart_frame_shows_no_data_until_the_balance_series_lands() {
+async fn the_chart_frame_mounts_the_balance_series() {
     let app = SignedIn::new().await;
 
     let html = body(app.get(&account_path(depository())).await).await;
@@ -181,7 +181,9 @@ async fn the_chart_frame_shows_no_data_until_the_balance_series_lands() {
         "{html}"
     );
     assert!(html.contains(">Balance</p>"), "{html}");
-    assert!(html.contains("No data available"), "{html}");
+    // The depository fixture has balances, so its series mounts the time-series chart.
+    assert!(html.contains("id=\"lineChart\""), "{html}");
+    assert!(!html.contains("No data available"), "{html}");
 }
 
 #[tokio::test]

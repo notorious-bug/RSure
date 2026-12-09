@@ -13,7 +13,7 @@ use kernel::auth::CurrentUser;
 use kernel::auth::flash;
 use kernel::hooks::{AccountContext, AccountTab};
 use kernel::models::AccountableType;
-use kernel::money::Money;
+use kernel::periodable::RequestPeriod;
 use rust_decimal::Decimal;
 use ui::ds::alert::Alert;
 use ui::ds::controls::{Tabs, Tooltip};
@@ -28,7 +28,6 @@ use uuid::Uuid;
 
 use crate::accounts::{self, AccountDetail};
 use crate::address::{AddressParts, format_address};
-use crate::cards::{ScheduledBalance, scheduled_balance_tooltip};
 use crate::chart;
 use crate::handlers::cookies;
 use crate::health;
@@ -41,6 +40,7 @@ pub async fn show(
     Path(id): Path<Uuid>,
     RawQuery(raw_query): RawQuery,
     Query(params): Query<Vec<(String, String)>>,
+    RequestPeriod(requested_period): RequestPeriod,
 ) -> Result<Response, kernel::AppError> {
     let Some(account) = accounts::find_for_family(&state.db, current.family.id, id).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
@@ -105,19 +105,24 @@ pub async fn show(
         }
     };
 
-    let balance = balance_text(account.balance, &account.currency);
-    let scheduled_tooltip = (!scheduled.round().is_zero()).then(|| {
-        let signed = if scheduled > Decimal::ZERO {
-            format!("+{}", balance_text(scheduled, &account.currency))
-        } else {
-            balance_text(scheduled, &account.currency)
-        };
-        scheduled_balance_tooltip(&ScheduledBalance {
-            current: &balance,
-            scheduled: &signed,
-            projected: &balance_text(account.balance + scheduled, &account.currency),
-        })
-    });
+    let chart_view = params
+        .iter()
+        .rev()
+        .find(|(key, _)| key == "chart_view")
+        .map_or("balance", |(_, value)| value.as_str());
+    let chart = chart::build(
+        &state.db,
+        chart::Request {
+            account: &account,
+            requested_period,
+            view: chart_view,
+            filters: chart::ActivityFilters::from_query(&params),
+            scheduled,
+            today,
+            family_currency: current.family.currency.as_deref(),
+        },
+    )
+    .await?;
 
     let view = ShowView {
         stream: kernel::events::turbo_stream_source(
@@ -134,13 +139,7 @@ pub async fn show(
         })
         .0,
         health: health::render(&issues).0,
-        chart: chart::render(chart::Frame {
-            account_id: id,
-            accountable_type: &account.accountable_type,
-            balance: &balance,
-            scheduled_tooltip,
-        })
-        .0,
+        chart: chart.render().0,
         fx: fx_start
             .map(fx_warning)
             .map(|html| html.0)
@@ -413,13 +412,6 @@ async fn property_address(
         postal_code: postal_code.as_deref().unwrap_or_default(),
     });
     Ok((!text.is_empty()).then_some(text))
-}
-
-/// An amount in an account's currency, or nothing when the currency is unknown.
-fn balance_text(amount: Decimal, currency: &str) -> String {
-    Money::try_new(amount, currency)
-        .map(|money| money.format())
-        .unwrap_or_default()
 }
 
 /// The account's menu (Sure's `accounts/show/_menu`): edit, exclude from reports. Delete and the

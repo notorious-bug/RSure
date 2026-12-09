@@ -31,6 +31,8 @@ use kernel::AppState;
 pub use address::{AddressParts, format_address};
 /// The balance card a list links to (Sure's `accounts/_balance_card`).
 pub use cards::{BalanceCard, balance_card};
+/// Sure's `Account#history_start_date` for an account that is not provider-linked.
+pub use chart::history_start_date;
 pub use service::opening_anchor_name;
 
 /// The sidebar account list as it reads at a given instant (the layout's hook renders it at the
