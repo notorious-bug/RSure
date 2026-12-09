@@ -9,6 +9,8 @@ mod bulk_reconcile;
 mod cards;
 mod chart;
 pub mod credit_card_cycle;
+pub mod credit_card_overview;
+pub mod credit_card_statement;
 mod decimal_input;
 mod forms;
 mod handlers;
@@ -113,4 +115,5 @@ pub fn register_jobs(_registry: &mut kernel::jobs::Registry) {}
 
 pub fn register_hooks(hooks: &mut kernel::hooks::Hooks) {
     hooks.set_sidebar_accounts(sidebar::render);
+    credit_card_overview::register(hooks);
 }
