@@ -84,6 +84,9 @@ pub struct SyncCache {
     /// Holdings counted at 1:1 for the same reason.
     pub unconvertible_holding_count: usize,
     pub newest_holding_date: Option<NaiveDate>,
+    /// Warnings the load found, not yet written: [`SyncCache::load`] writes them at once, and
+    /// [`SyncCache::load_deferred`] leaves them for a caller that holds an account lock.
+    pub diagnostics: Vec<DebugLog>,
 }
 
 type RateCache = HashMap<(String, NaiveDate), Option<Decimal>>;
@@ -140,7 +143,21 @@ async fn rate(
 }
 
 impl SyncCache {
+    /// Loads the cache and writes its diagnostics (when the options ask for them).
     pub async fn load(
+        db: &Db,
+        account: &AccountFacts,
+        today: NaiveDate,
+        options: SyncCacheOptions,
+    ) -> sqlx::Result<Self> {
+        let mut cache = Self::load_deferred(db, account, today, options).await?;
+        diagnostics::capture_all(db, std::mem::take(&mut cache.diagnostics)).await;
+        Ok(cache)
+    }
+
+    /// Like [`SyncCache::load`], but returns the diagnostics in `cache.diagnostics` instead of
+    /// writing them, for a caller that holds the account row lock and writes them after commit.
+    pub async fn load_deferred(
         db: &Db,
         account: &AccountFacts,
         today: NaiveDate,
@@ -258,8 +275,7 @@ impl SyncCache {
         if options.report_missing_rates {
             if cache.unconvertible_entry_count > 0 {
                 let count = cache.unconvertible_entry_count;
-                report(
-                    db,
+                cache.diagnostics.push(report(
                     account,
                     format!(
                         "Excluded {count} {} from balance calculation: no exchange rate available",
@@ -267,13 +283,11 @@ impl SyncCache {
                     ),
                     json!({ "unconvertible_entry_count": count }),
                     &missing_entry_pairs,
-                )
-                .await;
+                ));
             }
             if cache.unconvertible_holding_count > 0 {
                 let count = cache.unconvertible_holding_count;
-                report(
-                    db,
+                cache.diagnostics.push(report(
                     account,
                     format!(
                         "Valued {count} {} at a 1:1 rate: no exchange rate available",
@@ -281,8 +295,7 @@ impl SyncCache {
                     ),
                     json!({ "unconvertible_holding_count": count }),
                     &missing_holding_pairs,
-                )
-                .await;
+                ));
             }
         }
 
@@ -328,13 +341,12 @@ fn pluralize(singular: &'static str, plural: &'static str, count: usize) -> &'st
     if count == 1 { singular } else { plural }
 }
 
-async fn report(
-    db: &Db,
+fn report(
     account: &AccountFacts,
     message: String,
     counts: Value,
     pairs: &BTreeSet<String>,
-) {
+) -> DebugLog {
     let mut metadata = json!({
         "account_currency": account.currency,
         "missing_rate_pairs": pairs.iter().collect::<Vec<_>>(),
@@ -342,18 +354,14 @@ async fn report(
     if let (Some(target), Some(extra)) = (metadata.as_object_mut(), counts.as_object()) {
         target.extend(extra.clone());
     }
-    diagnostics::capture(
-        db,
-        DebugLog {
-            category: "sync",
-            level: "warn",
-            source: "Balance::SyncCache",
-            message,
-            account_id: Some(account.id),
-            family_id: Some(account.family_id),
-            provider_key: None,
-            metadata,
-        },
-    )
-    .await;
+    DebugLog {
+        category: "sync",
+        level: "warn",
+        source: "Balance::SyncCache",
+        message,
+        account_id: Some(account.id),
+        family_id: Some(account.family_id),
+        provider_key: None,
+        metadata,
+    }
 }

@@ -50,6 +50,8 @@ impl Materializer {
 
     /// Runs inside one transaction that first locks the account row, so two materializations of
     /// an account serialise in one lock order instead of deadlocking on each other's rows.
+    /// Diagnostics found on the way are written after the commit: their rows reference the
+    /// locked account row, so inserting them from another connection would wait on the lock.
     pub async fn materialize_balances(self, db: &Db) -> Result<(), CalcError> {
         let mut tx = db.begin().await?;
         sqlx::query("SELECT id FROM accounts WHERE id = $1 FOR UPDATE")
@@ -58,7 +60,7 @@ impl Materializer {
             .await?;
 
         let account = AccountFacts::load(db, self.account_id, self.today).await?;
-        let calculation = match self.strategy {
+        let mut calculation = match self.strategy {
             Strategy::Reverse => {
                 calculate_reverse_for(db, &account, self.today, self.holdings.clone()).await?
             }
@@ -88,6 +90,7 @@ impl Materializer {
             update_account_info(&mut tx, &account, self.today).await?;
         }
         tx.commit().await?;
+        calculation.flush_diagnostics(db).await;
         Ok(())
     }
 }
