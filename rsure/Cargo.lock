@@ -967,6 +967,7 @@ dependencies = [
  "http-body-util",
  "kernel",
  "rust_decimal",
+ "scraper",
  "serde",
  "serde_json",
  "sha2 0.11.3",

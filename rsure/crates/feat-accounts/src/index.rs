@@ -10,10 +10,11 @@ use kernel::AppState;
 use kernel::auth::CurrentUser;
 use kernel::models::AccountableType;
 use kernel::money::Money;
+use ui::ds::controls::Tooltip;
 use ui::html::{Html, escape};
 use ui::i18n::t;
+use ui::icons::icon;
 use ui::layouts::{Layout, Page};
-use ui::partials::color_avatar;
 
 use crate::account_order::{self, AccountOrder};
 use crate::accounts::{self, AccountSummary};
@@ -40,7 +41,7 @@ pub async fn index(
         .get("order")
         .and_then(|key| AccountOrder::parse(key))
         .unwrap_or(saved);
-    let mut rows = accounts::visible_for_family(&state.db, current.family.id).await?;
+    let mut rows = accounts::listable_for_family(&state.db, current.family.id).await?;
     account_order::sort(&mut rows, order, &manual);
     let title = t("accounts.index.accounts");
     let body = index_body(&rows, order);
@@ -98,28 +99,96 @@ fn index_body(rows: &[AccountSummary], order: AccountOrder) -> Html {
         if group.is_empty() {
             continue;
         }
+        // Sure's `_account_groups`: a header with the count and the total, which hides nothing
+        // from the privacy mode, then the rows separated by rulers.
         html.push_str(&format!(
-            "<section class=\"space-y-2\"><h2 class=\"text-sm text-secondary\">{}</h2><ul>",
-            escape(&t(heading))
+            "<div class=\"bg-container-inset p-1 rounded-xl\">\
+             <div class=\"flex items-center px-4 py-2 text-xs font-medium text-secondary\">\
+             <p>{}</p><span class=\"text-subdued mx-2\">&middot;</span><p>{}</p>\
+             <p class=\"ml-auto privacy-sensitive\">{}</p></div>\
+             <div class=\"bg-container rounded-lg shadow-border-xs overflow-hidden\">",
+            escape(&t(heading)),
+            group.len(),
+            escape(&group_total(&group)),
         ));
-        for account in group {
-            let balance = Money::try_new(account.balance, &account.currency)
-                .map(|money| money.format())
-                .unwrap_or_default();
-            let color = AccountableType::parse(&account.accountable_type)
-                .map_or("#737373", accounts::color_of);
-            let avatar = color_avatar(Some(&account.name), color).0;
-            html.push_str(&format!(
-                "<li><a class=\"flex justify-between p-3 text-primary\" href=\"/accounts/{}\">\
-                 <span class=\"flex items-center gap-3\">{avatar}<span>{}</span></span><span>{}</span></a></li>",
-                account.id,
-                escape(&account.name),
-                escape(&balance)
-            ));
+        for (index, account) in group.iter().enumerate() {
+            html.push_str(&account_row(account));
+            if index + 1 < group.len() {
+                html.push_str("<hr class=\"border-tertiary\">");
+            }
         }
-        html.push_str("</ul></section>");
+        html.push_str("</div></div>");
     }
     Html::raw(html)
+}
+
+/// The group's balances summed per currency, each formatted and joined, as Sure's
+/// `totals_by_currency` shows them.
+fn group_total(group: &[&AccountSummary]) -> String {
+    let mut totals: Vec<(&str, rust_decimal::Decimal)> = Vec::new();
+    for account in group {
+        match totals
+            .iter_mut()
+            .find(|(currency, _)| *currency == account.currency)
+        {
+            Some((_, sum)) => *sum += account.balance,
+            None => totals.push((&account.currency, account.balance)),
+        }
+    }
+    totals
+        .into_iter()
+        .filter_map(|(currency, sum)| Money::try_new(sum, currency).ok())
+        .map(|money| money.format())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Sure's `accounts/_account`: a turbo frame holding a row whose whole body is clickable through
+/// its name link, with the excluded-from-reports indicator and the balance.
+fn account_row(account: &AccountSummary) -> String {
+    let color =
+        AccountableType::parse(&account.accountable_type).map_or("#737373", accounts::color_of);
+    let avatar = crate::logo::logo(&account.name, color, "md", None).0;
+    let active = account.status == "active";
+    let name_class = if active {
+        "text-primary"
+    } else {
+        "text-subdued"
+    };
+    let indicator = if account.exclude_from_reports {
+        Tooltip::new()
+            .text(&t("accounts.account.excluded_from_reports_indicator"))
+            .trigger_content(icon("eye-off"))
+            .render()
+            .0
+    } else {
+        String::new()
+    };
+    let balance = if account.status == "draft" {
+        String::new()
+    } else {
+        let formatted = Money::try_new(account.balance, &account.currency)
+            .map(|money| money.format())
+            .unwrap_or_default();
+        format!(
+            "<p class=\"text-sm font-medium privacy-sensitive {name_class}\">{}</p>",
+            escape(&formatted)
+        )
+    };
+    format!(
+        "<turbo-frame id=\"account_{id}\">\
+         <div class=\"relative p-4 flex items-center justify-between gap-3 group/account hover:bg-surface-hover\" \
+              data-controller=\"clickable-row\" data-action=\"click->clickable-row#open\">\
+         <div class=\"flex items-center gap-3\">{avatar}\
+         <div><div class=\"flex items-center gap-1.5\">\
+         <a href=\"/accounts/{id}\" class=\"{name_class} text-sm font-medium hover:underline\" \
+            data-turbo-frame=\"_top\" data-clickable-row-target=\"link\">{name}</a>{indicator}\
+         </div></div></div>\
+         <div class=\"flex items-center gap-4\">{balance}</div>\
+         </div></turbo-frame>",
+        id = account.id,
+        name = escape(&account.name),
+    )
 }
 
 pub async fn new_account(

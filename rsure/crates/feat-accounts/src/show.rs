@@ -14,7 +14,6 @@ use kernel::auth::flash;
 use kernel::hooks::{AccountContext, AccountTab};
 use kernel::models::AccountableType;
 use kernel::periodable::RequestPeriod;
-use rust_decimal::Decimal;
 use ui::ds::alert::Alert;
 use ui::ds::controls::{Tabs, Tooltip};
 use ui::ds::link::Link;
@@ -84,7 +83,8 @@ pub async fn show(
         None
     };
 
-    let scheduled = scheduled_total(&state, &account, today).await?;
+    let scheduled =
+        crate::projection::scheduled_entries_total(&state.db, account.id, today, None).await?;
     let fx_start = fx_coverage_start(&state, &account, current.family.currency.as_deref()).await?;
     let subtitle = property_address(&state, &account).await?;
 
@@ -340,40 +340,6 @@ async fn fx_coverage_start(
             .fetch_one(&state.db)
             .await?;
     Ok(oldest.filter(|oldest| *oldest < first).map(|_| first))
-}
-
-/// Accounts whose balance is not a cash balance take no scheduled flows (Sure's
-/// `scheduled_entry_flows`; a loan is the one non-cash type that keeps them).
-const NON_CASH_TYPES: [&str; 4] = ["Property", "Vehicle", "OtherAsset", "OtherLiability"];
-
-/// Sure's `Account#scheduled_entries_total_money` in the account's currency: the transactions
-/// dated after today, signed as they move the balance (money out lowers an asset and raises a
-/// liability). Trades, pending entries and other currencies are not converted yet.
-async fn scheduled_total(
-    state: &AppState,
-    account: &AccountDetail,
-    today: NaiveDate,
-) -> sqlx::Result<Decimal> {
-    if NON_CASH_TYPES.contains(&account.accountable_type.as_str()) {
-        return Ok(Decimal::ZERO);
-    }
-    let amounts: Vec<Decimal> = sqlx::query_scalar(
-        "SELECT amount FROM entries \
-          WHERE account_id = $1 AND entryable_type = 'Transaction' AND date > $2 AND currency = $3",
-    )
-    .bind(account.id)
-    .bind(today)
-    .bind(&account.currency)
-    .fetch_all(&state.db)
-    .await?;
-    let liability = matches!(
-        account.accountable_type.as_str(),
-        "CreditCard" | "Loan" | "OtherLiability"
-    );
-    Ok(amounts
-        .into_iter()
-        .map(|amount| if liability { amount } else { -amount })
-        .sum())
 }
 
 /// The property's address, for the header's subtitle. Only properties have one.

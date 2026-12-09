@@ -24,6 +24,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
+scraper.workspace = true
 tokio.workspace = true
 tower.workspace = true
 
