@@ -16,6 +16,7 @@ mod forms;
 mod handlers;
 mod health;
 mod index;
+pub mod logo;
 mod properties;
 mod reconciliation;
 mod service;

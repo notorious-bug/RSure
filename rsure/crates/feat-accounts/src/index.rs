@@ -15,7 +15,6 @@ use ui::html::{Html, escape};
 use ui::i18n::t;
 use ui::icons::icon;
 use ui::layouts::{Layout, Page};
-use ui::partials::color_avatar;
 
 use crate::account_order::{self, AccountOrder};
 use crate::accounts::{self, AccountSummary};
@@ -149,7 +148,7 @@ fn group_total(group: &[&AccountSummary]) -> String {
 fn account_row(account: &AccountSummary) -> String {
     let color =
         AccountableType::parse(&account.accountable_type).map_or("#737373", accounts::color_of);
-    let avatar = color_avatar(Some(&account.name), color).0;
+    let avatar = crate::logo::logo(&account.name, color, "md", None).0;
     let active = account.status == "active";
     let name_class = if active {
         "text-primary"
