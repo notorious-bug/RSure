@@ -79,3 +79,25 @@ _Generated from Sure `main` on 2026-12-07. Sizes are estimates (bytes ÷ 42)._
 ### Translations
 - (none)
 <!-- SOURCE-MAP:END -->
+
+## Port status (WS-15 delivered on branch ws15-analytics)
+
+Deliberately skipped Sure tests, with the reason.
+
+**Waiting for WS-24 (trade-history cost replay, Holding materializer) or WS-30 (price importer):** all in `test/models/investment_statement_test.rb`.
+- "investment statement figures on the two-parcel fixture"
+- "investment statement figures on the two-parcel fixture with the first parcel transferred in"
+- "unrealized gains read the trade-history cost of every holding in one query"
+- "holdings_table_rows reads the trade-history cost of every holding in one query"
+- "top_holdings and allocation keep their figures on a mixed portfolio"
+- "data_quality_issues flags missing cost basis, stale prices and unhealthy providers"
+- "data_quality_issues flags a position that went below zero, with its account"
+- "data_quality_issues still flags a negative position that later recovered"
+- "data_quality_issues flags a negative position with no holding left today"
+- "data_quality_issues does not count old carried-forward prices as quotes" (needs the price importer and a provider mock, WS-30)
+- "the totals query is planned below jit_above_cost" (needs a 4,500-row bulk insert plus EXPLAIN; can be ported later)
+- Four Trade Republic settlement tests: "Trade Republic buys and sales settled on its Cash account are neither contributions nor withdrawals", "a bank deposit into Trade Republic Cash counts once, not again when it buys shares", "a Trade Republic settlement whose amounts were negated together is still internal", "credit card and loan payments from Trade Republic Cash are not withdrawals" (need the Trade Republic sync; the settlement SQL is ported).
+
+**Rails.cache or Mocha only (report caching is out of scope):** "totals cache invalidates when family currency changes", "totals cache invalidates when an exchange rate is stored", "the security grouping computes no trends", the cache and stub tests of `income_statement_test.rb` and of the stats group, one `cash_flow_test` freshness test, XIRR "a series neither method solves" and the classifier "scope_account_ids is required" (no seam in compiled Rust).
+
+`CashFlowGraph` is ported without a model-level test: only controller tests reference it (WS-20 and the API).

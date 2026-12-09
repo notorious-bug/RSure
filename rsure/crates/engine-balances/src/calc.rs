@@ -11,6 +11,7 @@ use rust_decimal::Decimal;
 use uuid::Uuid;
 
 use crate::cache::{EntryKind, HoldingsSource, SyncCache, SyncCacheOptions};
+use crate::diagnostics::{self, DebugLog};
 use crate::facts::{AccountFacts, BalanceType, FactsError};
 
 const ZERO: Decimal = Decimal::ZERO;
@@ -468,6 +469,16 @@ pub struct Calculation {
     /// Whether a forward calculation really ran from the window start.
     pub incremental: bool,
     pub calculation_start_date: NaiveDate,
+    /// Warnings found while calculating, not yet written: `debug_log_entries` references the
+    /// account row, so a caller holding its lock writes them only after it commits.
+    pub diagnostics: Vec<DebugLog>,
+}
+
+impl Calculation {
+    /// Writes the pending diagnostics; call it with no account row lock held.
+    pub async fn flush_diagnostics(&mut self, db: &Db) {
+        diagnostics::capture_all(db, std::mem::take(&mut self.diagnostics)).await;
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -487,7 +498,10 @@ pub async fn calculate_forward(
     holdings: HoldingsSource,
 ) -> Result<Calculation, CalcError> {
     let account = AccountFacts::load(db, account_id, today).await?;
-    calculate_forward_for(db, &account, today, window_start, holdings).await
+    let mut calculation =
+        calculate_forward_for(db, &account, today, window_start, holdings).await?;
+    calculation.flush_diagnostics(db).await;
+    Ok(calculation)
 }
 
 pub async fn calculate_forward_for(
@@ -525,7 +539,7 @@ pub async fn calculate_forward_for(
 
     let incremental = seed.is_some();
     let cache_start = if incremental { window_start } else { None };
-    let cache = SyncCache::load(
+    let mut cache = SyncCache::load_deferred(
         db,
         account,
         today,
@@ -556,6 +570,7 @@ pub async fn calculate_forward_for(
         balances,
         incremental,
         calculation_start_date,
+        diagnostics: std::mem::take(&mut cache.diagnostics),
     })
 }
 
@@ -588,7 +603,9 @@ pub async fn calculate_reverse(
     holdings: HoldingsSource,
 ) -> Result<Calculation, CalcError> {
     let account = AccountFacts::load(db, account_id, today).await?;
-    calculate_reverse_for(db, &account, today, holdings).await
+    let mut calculation = calculate_reverse_for(db, &account, today, holdings).await?;
+    calculation.flush_diagnostics(db).await;
+    Ok(calculation)
 }
 
 pub async fn calculate_reverse_for(
@@ -597,7 +614,7 @@ pub async fn calculate_reverse_for(
     today: NaiveDate,
     holdings: HoldingsSource,
 ) -> Result<Calculation, CalcError> {
-    let cache = SyncCache::load(
+    let mut cache = SyncCache::load_deferred(
         db,
         account,
         today,
@@ -611,5 +628,6 @@ pub async fn calculate_reverse_for(
         balances: reverse(account, &cache, today),
         incremental: false,
         calculation_start_date: account.calculation_start_date(today),
+        diagnostics: std::mem::take(&mut cache.diagnostics),
     })
 }

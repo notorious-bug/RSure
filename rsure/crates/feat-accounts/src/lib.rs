@@ -9,6 +9,8 @@ mod bulk_reconcile;
 mod cards;
 mod chart;
 pub mod credit_card_cycle;
+pub mod credit_card_overview;
+pub mod credit_card_statement;
 mod decimal_input;
 mod forms;
 mod handlers;
@@ -31,6 +33,8 @@ use kernel::AppState;
 pub use address::{AddressParts, format_address};
 /// The balance card a list links to (Sure's `accounts/_balance_card`).
 pub use cards::{BalanceCard, balance_card};
+/// Sure's `Account#history_start_date` for an account that is not provider-linked.
+pub use chart::history_start_date;
 pub use service::opening_anchor_name;
 
 /// The sidebar account list as it reads at a given instant (the layout's hook renders it at the
@@ -111,4 +115,5 @@ pub fn register_jobs(_registry: &mut kernel::jobs::Registry) {}
 
 pub fn register_hooks(hooks: &mut kernel::hooks::Hooks) {
     hooks.set_sidebar_accounts(sidebar::render);
+    credit_card_overview::register(hooks);
 }

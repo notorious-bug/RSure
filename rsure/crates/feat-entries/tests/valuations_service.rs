@@ -11,7 +11,7 @@ use kernel::test_support::{self, TestDb, identify};
 use rust_decimal::Decimal;
 
 fn date() -> NaiveDate {
-    NaiveDate::from_ymd_opt(2026, 12, 5).unwrap()
+    chrono::Utc::now().date_naive()
 }
 
 async fn fixture_db() -> TestDb {
