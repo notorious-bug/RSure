@@ -402,7 +402,6 @@ async fn pending_entries_and_split_parents_stay_out_of_the_statement_as_they_do_
 }
 
 #[tokio::test]
-#[ignore = "ignored: materializing a foreign-currency entry deadlocks in engine-balances (the materializer holds the account row lock in a transaction while its debug-log insert waits on it); see the WS-10 report"]
 async fn a_balance_update_after_an_unknown_closed_balance_does_not_invent_an_adjustment_from_mixed_currencies()
  {
     let as_of = date(2026, 10, 16);
@@ -421,7 +420,6 @@ async fn a_balance_update_after_an_unknown_closed_balance_does_not_invent_an_adj
 }
 
 #[tokio::test]
-#[ignore = "ignored: materializing a foreign-currency entry deadlocks in engine-balances (the materializer holds the account row lock in a transaction while its debug-log insert waits on it); see the WS-10 report"]
 async fn a_card_with_entries_in_another_currency_reports_no_statement_rather_than_a_wrong_one() {
     let as_of = date(2026, 10, 16);
     let book = Book::new(25, 5, Some("100"), "USD", as_of).await;
@@ -763,7 +761,6 @@ async fn the_statement_summary_has_no_interest_estimate_without_an_apr() {
 }
 
 #[tokio::test]
-#[ignore = "ignored: materializing a foreign-currency entry deadlocks in engine-balances (the materializer holds the account row lock in a transaction while its debug-log insert waits on it); see the WS-10 report"]
 async fn the_statement_summary_refuses_a_remaining_amount_it_cannot_total() {
     let as_of = date(2026, 10, 16);
     let book = Book::new(10, 26, Some("100"), "USD", as_of).await;
