@@ -58,7 +58,8 @@ pub async fn create(db: &Db, family_id: Uuid, form: MerchantForm<'_>) -> Result<
         .map_err(|error| TaxonomyError::Rejected(error.to_string()))
 }
 
-/// Updates a family merchant. A malformed color keeps the stored one.
+/// Updates a family merchant. A malformed color keeps the stored one. The website is written as
+/// given (`None` clears it), so a caller that means "leave it alone" passes the stored value.
 pub async fn update(
     db: &Db,
     family_id: Uuid,

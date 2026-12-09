@@ -14,8 +14,8 @@ use ui::i18n::{t, t_with};
 use ui::layouts::Page;
 use uuid::Uuid;
 
-use super::http::{self, Fields, Shell, field, non_blank};
 use super::{find_tag, views};
+use crate::http::{self, Fields, Shell, field, non_blank};
 use crate::models::TaxonomyError;
 use crate::models::tag;
 
@@ -134,11 +134,11 @@ pub async fn create(
     match tag::replace_and_destroy(&state.db, family, id, replacement).await {
         Ok(()) => {
             let back = http::back_or(&headers, "/tags");
-            let jar = http::cookies(&headers, &state);
-            Ok(http::redirect(
-                jar,
-                &Flash::notice(t("tag.deletions.create.deleted")),
+            Ok(http::redirect_with(
+                &headers,
+                &state,
                 &back,
+                &Flash::notice(t("tag.deletions.create.deleted")),
             ))
         }
         Err(TaxonomyError::NotFound) => Ok(StatusCode::NOT_FOUND.into_response()),

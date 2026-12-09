@@ -18,8 +18,8 @@ use ui::layouts::Page;
 use ui::shared::ruler;
 use uuid::Uuid;
 
-use super::http::{self, Shell};
 use super::views;
+use crate::http::{self, Shell};
 use crate::models::tag as tag_model;
 
 /// `Tag::DropdownsController#show`: the dropdown of the transaction behind the entry in
