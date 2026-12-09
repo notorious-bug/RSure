@@ -1,11 +1,25 @@
 //! Fixtures and raw-SQL helpers shared by the taxonomy tests. Each test binary uses a part of it.
 #![allow(dead_code)]
 
-use chrono::{NaiveDate, NaiveDateTime};
+use std::sync::Mutex;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Method, Request, header};
+use axum::response::{IntoResponse, Response};
+use axum_extra::extract::cookie::SignedCookieJar;
+use chrono::{NaiveDate, NaiveDateTime, Utc};
+use kernel::AppState;
+use kernel::auth::{cookie_key, csrf, session_cookie};
 use kernel::db::Db;
+use kernel::models::Session;
 use kernel::test_support::{self, TestDb, identify};
 use rust_decimal::Decimal;
+use tower::ServiceExt;
 use uuid::Uuid;
+
+/// The flash cookie's name, as `kernel::auth::flash` writes it (`name=` is what a cleared one sends).
+const FLASH_COOKIE: &str = "_rsure_flash=";
 
 /// The clock the fixtures' ERB dates are computed from.
 pub fn now() -> NaiveDateTime {
@@ -170,6 +184,189 @@ pub async fn budget_category_spending(db: &Db, id: Uuid) -> Decimal {
         .fetch_one(db)
         .await
         .expect("budget category found")
+}
+
+/// The fixture label of the user a browser is signed in as (`users(:family_admin)`).
+pub const ADMIN: &str = "family_admin";
+/// `users(:family_member)`: a member of the Dylan family.
+pub const MEMBER: &str = "family_member";
+/// `users(:intro_user)`: a guest of the empty family (Sure's `family_guest`).
+pub const GUEST: &str = "intro_user";
+
+/// A browser signed in as a fixture user: the session cookie, the CSRF token and the flash cookie
+/// the last response left travel with every request, as a browser's cookie jar would send them.
+/// The app's routes are mounted the way `app` mounts them (protected, with the render context).
+pub struct SignedIn {
+    pub db: TestDb,
+    pub state: AppState,
+    router: Router,
+    cookie: String,
+    token: String,
+    flash: Mutex<Option<String>>,
+}
+
+impl SignedIn {
+    /// Signed in as `family_admin` on a fresh database with Sure's fixtures.
+    pub async fn admin() -> Self {
+        Self::as_user(ADMIN).await
+    }
+
+    /// Signed in as the fixture user `label` on a fresh database with Sure's fixtures.
+    pub async fn as_user(label: &str) -> Self {
+        let db = fixture_db().await;
+        let state = test_support::app_state(&db);
+        let session = Session::create(&db, identify(label), None, None, Utc::now().naive_utc())
+            .await
+            .expect("session created");
+        let jar = SignedCookieJar::new(cookie_key(&state.config.secret_key_base))
+            .add(session_cookie(session.id));
+        let set_cookie = jar.into_response();
+        let set_cookie = set_cookie.headers()[header::SET_COOKIE]
+            .to_str()
+            .expect("cookie header");
+        let cookie = set_cookie.split(';').next().unwrap_or_default().to_string();
+        let token = csrf::token(&state.config.secret_key_base, session.id);
+        SignedIn {
+            router: kernel::auth::protect(
+                ui::context::layer(feat_taxonomy::routes(), &state),
+                &state,
+            )
+            .with_state(state.clone()),
+            db,
+            state,
+            cookie,
+            token,
+            flash: Mutex::new(None),
+        }
+    }
+
+    /// The Cookie header: the session cookie, plus the flash cookie the last response left.
+    fn cookie_header(&self) -> String {
+        match self.flash.lock().expect("flash lock").as_deref() {
+            Some(flash) => format!("{}; {flash}", self.cookie),
+            None => self.cookie.clone(),
+        }
+    }
+
+    /// Keeps the flash cookie a response sets, or drops it when the response clears it.
+    fn remember_flash(&self, response: &Response) {
+        for value in response.headers().get_all(header::SET_COOKIE) {
+            let Ok(value) = value.to_str() else { continue };
+            if !value.starts_with(FLASH_COOKIE) {
+                continue;
+            }
+            let pair = value.split(';').next().unwrap_or_default();
+            let cleared = pair == FLASH_COOKIE;
+            *self.flash.lock().expect("flash lock") = (!cleared).then(|| pair.to_string());
+        }
+    }
+
+    async fn run(&self, request: Request<Body>) -> Response {
+        let response = self
+            .router
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("the router answers");
+        self.remember_flash(&response);
+        response
+    }
+
+    pub async fn get(&self, path: &str) -> Response {
+        self.get_with(path, &[]).await
+    }
+
+    /// A GET with extra request headers, such as `Turbo-Frame` or `Accept`.
+    pub async fn get_with(&self, path: &str, headers: &[(&str, &str)]) -> Response {
+        let mut request = Request::get(path).header(header::COOKIE, self.cookie_header());
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        self.run(request.body(Body::empty()).expect("request built"))
+            .await
+    }
+
+    /// Sends `method` with `form` (URL-encoded pairs such as `category[name]=Food`) and the
+    /// authenticity token, as a browser's form submission does.
+    pub async fn send(&self, method: Method, path: &str, form: &str) -> Response {
+        let body = if form.is_empty() {
+            format!("authenticity_token={}", self.token)
+        } else {
+            format!("authenticity_token={}&{form}", self.token)
+        };
+        self.run(
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::COOKIE, self.cookie_header())
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(body))
+                .expect("request built"),
+        )
+        .await
+    }
+
+    /// Sends `method` with a JSON body, the way `fetch` sends the category quick-create request.
+    pub async fn send_json(&self, method: Method, path: &str, json: &str) -> Response {
+        self.run(
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::COOKIE, self.cookie_header())
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ACCEPT, "application/json")
+                .header(csrf::HEADER, &self.token)
+                .body(Body::from(json.to_string()))
+                .expect("request built"),
+        )
+        .await
+    }
+}
+
+/// The response body as text.
+pub async fn body(response: Response) -> String {
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body read");
+    String::from_utf8(bytes.to_vec()).expect("utf-8 body")
+}
+
+/// The `Location` header of a redirect.
+pub fn location(response: &Response) -> String {
+    response.headers()[header::LOCATION]
+        .to_str()
+        .expect("location header")
+        .to_string()
+}
+
+/// A parsed HTML document, queried the way Rails' `assert_select` queries it.
+pub fn document(html: &str) -> scraper::Html {
+    scraper::Html::parse_document(html)
+}
+
+/// The number of elements matching `selector`.
+pub fn select_count(document: &scraper::Html, selector: &str) -> usize {
+    document
+        .select(&scraper::Selector::parse(selector).expect("valid selector"))
+        .count()
+}
+
+/// The text of every element matching `selector`, whitespace collapsed.
+pub fn select_texts(document: &scraper::Html, selector: &str) -> Vec<String> {
+    document
+        .select(&scraper::Selector::parse(selector).expect("valid selector"))
+        .map(|element| element.text().collect::<Vec<_>>().join(" "))
+        .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect()
+}
+
+/// The value of attribute `name` of the first element matching `selector`.
+pub fn select_attr(document: &scraper::Html, selector: &str, name: &str) -> Option<String> {
+    document
+        .select(&scraper::Selector::parse(selector).expect("valid selector"))
+        .next()
+        .and_then(|element| element.value().attr(name))
+        .map(str::to_string)
 }
 
 /// Whether an error is a unique-constraint violation.

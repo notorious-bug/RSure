@@ -16,9 +16,12 @@ ui.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+axum-extra.workspace = true
 insta.workspace = true
 scraper.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
+tower.workspace = true
 
 [lints]
 workspace = true
