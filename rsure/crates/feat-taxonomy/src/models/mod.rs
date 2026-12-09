@@ -18,9 +18,7 @@ pub use error::{Result, TaxonomyError, ValidationError};
 
 /// Sure's `/\A#[0-9A-Fa-f]{6}\z/` color format.
 pub(crate) fn is_hex_color(color: &str) -> bool {
-    color.len() == 7
-        && color.starts_with('#')
-        && color[1..].chars().all(|c| c.is_ascii_hexdigit())
+    color.len() == 7 && color.starts_with('#') && color[1..].chars().all(|c| c.is_ascii_hexdigit())
 }
 
 /// SQL selecting the ids of the transactions that belong to a family, through their entry and

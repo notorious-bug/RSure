@@ -12,5 +12,13 @@ pub async fn create(
     taggable_type: &str,
     taggable_id: Uuid,
 ) -> sqlx::Result<Tagging> {
-    todo!()
+    sqlx::query_as(
+        "INSERT INTO taggings (tag_id, taggable_type, taggable_id, created_at, updated_at) \
+         VALUES ($1, $2, $3, (now() AT TIME ZONE 'utc'), (now() AT TIME ZONE 'utc')) RETURNING *",
+    )
+    .bind(tag_id)
+    .bind(taggable_type)
+    .bind(taggable_id)
+    .fetch_one(db)
+    .await
 }

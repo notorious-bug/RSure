@@ -42,7 +42,12 @@ async fn tag_count(db: &Db) -> i64 {
 }
 
 /// Inserts a tagging whose `taggable_type` is NULL (or ''), as the unique index sees them.
-async fn insert_untyped_tagging(db: &Db, tag_id: Uuid, taggable_id: Uuid, taggable_type: Option<&str>) {
+async fn insert_untyped_tagging(
+    db: &Db,
+    tag_id: Uuid,
+    taggable_id: Uuid,
+    taggable_type: Option<&str>,
+) {
     sqlx::query(
         "INSERT INTO taggings (tag_id, taggable_id, taggable_type, created_at, updated_at) \
          VALUES ($1, $2, $3, (now() AT TIME ZONE 'utc'), (now() AT TIME ZONE 'utc'))",
@@ -95,11 +100,12 @@ async fn replace_and_destroy_skips_a_row_with_no_taggable_type_that_the_replacem
         .await
         .expect("replaced");
 
-    let remaining: Vec<Uuid> = sqlx::query_scalar("SELECT tag_id FROM taggings WHERE taggable_id = $1")
-        .bind(taggable)
-        .fetch_all(&*db)
-        .await
-        .expect("taggings listed");
+    let remaining: Vec<Uuid> =
+        sqlx::query_scalar("SELECT tag_id FROM taggings WHERE taggable_id = $1")
+            .bind(taggable)
+            .fetch_all(&*db)
+            .await
+            .expect("taggings listed");
     assert_eq!(remaining, vec![new_tag]);
 }
 
@@ -143,11 +149,12 @@ async fn replace_and_destroy_treats_a_missing_and_an_empty_taggable_type_as_the_
         .await
         .expect("replaced");
 
-    let remaining: Vec<Uuid> = sqlx::query_scalar("SELECT tag_id FROM taggings WHERE taggable_id = $1")
-        .bind(taggable)
-        .fetch_all(&*db)
-        .await
-        .expect("taggings listed");
+    let remaining: Vec<Uuid> =
+        sqlx::query_scalar("SELECT tag_id FROM taggings WHERE taggable_id = $1")
+            .bind(taggable)
+            .fetch_all(&*db)
+            .await
+            .expect("taggings listed");
     assert_eq!(remaining, vec![new_tag]);
 }
 
@@ -166,11 +173,16 @@ async fn rejects_the_reserved_untagged_filter_sentinel_as_a_name() {
     .await
     .expect_err("the sentinel is reserved");
 
-    assert!(error.full_messages().contains(&"Name is reserved".to_string()));
+    assert!(
+        error
+            .full_messages()
+            .contains(&"Name is reserved".to_string())
+    );
 }
 
 #[tokio::test]
-async fn filter_value_returns_the_sentinel_for_the_synthetic_untagged_tag_and_the_name_for_real_tags() {
+async fn filter_value_returns_the_sentinel_for_the_synthetic_untagged_tag_and_the_name_for_real_tags()
+ {
     let db = fixture_db().await;
     let trips = Tag::find(&db, dylan_family(), label("one"))
         .await
@@ -178,5 +190,8 @@ async fn filter_value_returns_the_sentinel_for_the_synthetic_untagged_tag_and_th
         .expect("tag exists");
 
     assert_eq!(tag::untagged_filter_value(), "__untagged__");
-    assert_eq!(tag::filter_value(&trips), trips.name.as_deref().expect("named"));
+    assert_eq!(
+        tag::filter_value(&trips),
+        trips.name.as_deref().expect("named")
+    );
 }

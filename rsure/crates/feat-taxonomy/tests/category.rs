@@ -84,7 +84,9 @@ async fn replacing_with_nil_should_nullify_the_category() {
 async fn replacing_and_destroying_invalidates_entries_cache_version() {
     let db = fixture_db().await;
     let family = dylan_family();
-    let before = category::categories_version(&db, family).await.expect("version");
+    let before = category::categories_version(&db, family)
+        .await
+        .expect("version");
 
     category::replace_and_destroy(&db, family, label("food_and_drink"), Some(label("income")))
         .await
@@ -92,7 +94,9 @@ async fn replacing_and_destroying_invalidates_entries_cache_version() {
 
     assert_ne!(
         before,
-        category::categories_version(&db, family).await.expect("version")
+        category::categories_version(&db, family)
+            .await
+            .expect("version")
     );
 }
 
@@ -100,7 +104,9 @@ async fn replacing_and_destroying_invalidates_entries_cache_version() {
 async fn replacing_with_nil_invalidates_entries_cache_version() {
     let db = fixture_db().await;
     let family = dylan_family();
-    let before = category::categories_version(&db, family).await.expect("version");
+    let before = category::categories_version(&db, family)
+        .await
+        .expect("version");
 
     category::replace_and_destroy(&db, family, label("food_and_drink"), None)
         .await
@@ -108,7 +114,9 @@ async fn replacing_with_nil_invalidates_entries_cache_version() {
 
     assert_ne!(
         before,
-        category::categories_version(&db, family).await.expect("version")
+        category::categories_version(&db, family)
+            .await
+            .expect("version")
     );
 }
 
@@ -117,7 +125,9 @@ async fn destroy_nullifies_transaction_categories_and_bumps_entries_cache_versio
     let db = fixture_db().await;
     let family = dylan_family();
     let transaction = label("one");
-    let before = category::categories_version(&db, family).await.expect("version");
+    let before = category::categories_version(&db, family)
+        .await
+        .expect("version");
 
     category::destroy(&db, family, label("food_and_drink"))
         .await
@@ -126,7 +136,9 @@ async fn destroy_nullifies_transaction_categories_and_bumps_entries_cache_versio
     assert_eq!(transaction_category(&db, transaction).await, None);
     assert_ne!(
         before,
-        category::categories_version(&db, family).await.expect("version")
+        category::categories_version(&db, family)
+            .await
+            .expect("version")
     );
 }
 
@@ -136,7 +148,8 @@ async fn destroying_parent_category_preserves_subcategory_transaction_assignment
     let family = dylan_family();
     let parent = create_in(&db, family, "Parent With Child Transactions", None).await;
     let subcategory = create_in(&db, family, "Child With Transactions", Some(parent.id)).await;
-    let transaction = insert_transaction(&db, label("depository"), Some(subcategory.id), None).await;
+    let transaction =
+        insert_transaction(&db, label("depository"), Some(subcategory.id), None).await;
     let before = category_count(&db, family).await;
 
     category::destroy(&db, family, parent.id)
@@ -314,7 +327,8 @@ async fn rejects_the_reserved_uncategorized_filter_sentinel_as_a_name() {
 }
 
 #[tokio::test]
-async fn filter_value_returns_the_sentinel_for_the_synthetic_uncategorized_category_and_the_name_for_real_categories() {
+async fn filter_value_returns_the_sentinel_for_the_synthetic_uncategorized_category_and_the_name_for_real_categories()
+ {
     let db = fixture_db().await;
     let food = fetch(&db, dylan_family(), label("food_and_drink")).await;
 
@@ -337,7 +351,8 @@ async fn filter_value_stays_the_sentinel_even_when_read_under_a_different_locale
 async fn display_name_preserves_custom_category_names() {
     kernel::i18n::ensure_loaded();
 
-    let name = kernel::i18n::scope("zh-CN", async { category::display_name("School Supplies") }).await;
+    let name =
+        kernel::i18n::scope("zh-CN", async { category::display_name("School Supplies") }).await;
 
     assert_eq!(name, "School Supplies");
 }
@@ -371,9 +386,13 @@ async fn should_accept_valid_6_digit_hex_colors() {
     let db = fixture_db().await;
 
     for color in ["#FFFFFF", "#000000", "#123456", "#ABCDEF", "#abcdef"] {
-        category::create(&db, dylan_family(), form(&format!("Category {color}"), color, None))
-            .await
-            .unwrap_or_else(|error| panic!("{color} should be valid: {error}"));
+        category::create(
+            &db,
+            dylan_family(),
+            form(&format!("Category {color}"), color, None),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{color} should be valid: {error}"));
     }
 }
 
@@ -381,10 +400,16 @@ async fn should_accept_valid_6_digit_hex_colors() {
 async fn should_reject_invalid_colors() {
     let db = fixture_db().await;
 
-    for color in ["invalid", "#123", "#1234567", "#GGGGGG", "red", "ffffff", "#ffff", ""] {
-        let error = category::create(&db, dylan_family(), form(&format!("Category {color}"), color, None))
-            .await
-            .expect_err("invalid color");
+    for color in [
+        "invalid", "#123", "#1234567", "#GGGGGG", "red", "ffffff", "#ffff", "",
+    ] {
+        let error = category::create(
+            &db,
+            dylan_family(),
+            form(&format!("Category {color}"), color, None),
+        )
+        .await
+        .expect_err("invalid color");
         assert!(
             invalid_messages(&error).contains(&"Color is invalid".to_string()),
             "{color} should be invalid: {error}"
@@ -443,7 +468,10 @@ async fn recently_used_for_orders_by_last_used_at_most_recent_first() {
         .await
         .expect("listed");
 
-    assert_eq!(recent.iter().map(|c| c.id).collect::<Vec<_>>(), vec![newer, older]);
+    assert_eq!(
+        recent.iter().map(|c| c.id).collect::<Vec<_>>(),
+        vec![newer, older]
+    );
 }
 
 #[tokio::test]

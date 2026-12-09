@@ -14,7 +14,12 @@ use kernel::models::Category;
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
-async fn create_category(db: &Db, family_id: Uuid, name: &str, parent_id: Option<Uuid>) -> Category {
+async fn create_category(
+    db: &Db,
+    family_id: Uuid,
+    name: &str,
+    parent_id: Option<Uuid>,
+) -> Category {
     category::create(
         db,
         family_id,
@@ -73,15 +78,18 @@ async fn merge_only_reassigns_and_deletes_categories_inside_the_current_family()
         create_category(&db, family, "Cross Family Merge Child", Some(source.id)).await;
     let transaction = insert_transaction(&db, label("depository"), Some(source.id), None).await;
     let budget = insert_budget(&db, family, next_month()).await;
-    let target_budget_category = insert_budget_category(&db, budget, target.id, Decimal::from(8)).await;
-    let source_budget_category = insert_budget_category(&db, budget, source.id, Decimal::from(12)).await;
+    let target_budget_category =
+        insert_budget_category(&db, budget, target.id, Decimal::from(8)).await;
+    let source_budget_category =
+        insert_budget_category(&db, budget, source.id, Decimal::from(12)).await;
 
     let other_target = create_category(&db, other_family, &target.name, None).await;
     let other_source = create_category(&db, other_family, &source.name, None).await;
     let other_child =
         create_category(&db, other_family, &source_child.name, Some(other_source.id)).await;
     let other_account = insert_account(&db, other_family, "Other Checking").await;
-    let other_transaction = insert_transaction(&db, other_account, Some(other_source.id), None).await;
+    let other_transaction =
+        insert_transaction(&db, other_account, Some(other_source.id), None).await;
     let other_budget = insert_budget(&db, other_family, next_month()).await;
     let other_source_budget_category =
         insert_budget_category(&db, other_budget, other_source.id, Decimal::from(30)).await;
@@ -100,8 +108,14 @@ async fn merge_only_reassigns_and_deletes_categories_inside_the_current_family()
         .expect("merged");
 
     assert_eq!(merged, 1);
-    assert_eq!(other_family_snapshot(&db, other_family, other).await, before);
-    assert_eq!(transaction_category(&db, transaction).await, Some(target.id));
+    assert_eq!(
+        other_family_snapshot(&db, other_family, other).await,
+        before
+    );
+    assert_eq!(
+        transaction_category(&db, transaction).await,
+        Some(target.id)
+    );
     assert_eq!(
         Category::find(&db, family, source_child.id)
             .await
@@ -126,15 +140,22 @@ async fn merging_categories_invalidates_entries_cache_version() {
     let target = create_category(&db, family, "Cache Merge Target", None).await;
     let source = create_category(&db, family, "Cache Merge Source", None).await;
     let transaction = insert_transaction(&db, label("depository"), Some(source.id), None).await;
-    let before = category::categories_version(&db, family).await.expect("version");
+    let before = category::categories_version(&db, family)
+        .await
+        .expect("version");
 
     category_merger::merge(&db, family, target.id, &[source.id])
         .await
         .expect("merged");
 
-    assert_eq!(transaction_category(&db, transaction).await, Some(target.id));
+    assert_eq!(
+        transaction_category(&db, transaction).await,
+        Some(target.id)
+    );
     assert_ne!(
         before,
-        category::categories_version(&db, family).await.expect("version")
+        category::categories_version(&db, family)
+            .await
+            .expect("version")
     );
 }

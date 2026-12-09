@@ -19,7 +19,8 @@ async fn family_categories() -> (kernel::test_support::TestDb, Vec<Category>) {
 }
 
 #[tokio::test]
-async fn for_groups_categories_by_parent_root_categories_without_children_get_an_empty_subcategories_array() {
+async fn for_groups_categories_by_parent_root_categories_without_children_get_an_empty_subcategories_array()
+ {
     let (db, categories) = family_categories().await;
     let food = Category::find(&db, dylan_family(), label("food_and_drink"))
         .await
@@ -55,9 +56,11 @@ async fn for_does_not_include_a_category_as_its_own_root_when_it_is_a_subcategor
 
     let groups = category::group(&categories);
 
-    assert!(!groups
-        .iter()
-        .any(|group| group.category.id == label("subcategory")));
+    assert!(
+        !groups
+            .iter()
+            .any(|group| group.category.id == label("subcategory"))
+    );
 }
 
 #[tokio::test]
@@ -66,14 +69,19 @@ async fn select_options_orders_parent_immediately_followed_by_its_children() {
 
     let options = category::select_options(&categories, true);
 
-    let parent_index = options.iter().position(|(_, id)| *id == label("food_and_drink"));
-    let child_index = options.iter().position(|(_, id)| *id == label("subcategory"));
+    let parent_index = options
+        .iter()
+        .position(|(_, id)| *id == label("food_and_drink"));
+    let child_index = options
+        .iter()
+        .position(|(_, id)| *id == label("subcategory"));
     assert!(parent_index.is_some());
     assert_eq!(parent_index.map(|index| index + 1), child_index);
 }
 
 #[tokio::test]
-async fn select_options_indents_subcategory_labels_so_theyre_visually_distinguishable_from_parents() {
+async fn select_options_indents_subcategory_labels_so_theyre_visually_distinguishable_from_parents()
+{
     let (_db, categories) = family_categories().await;
 
     let options = category::select_options(&categories, true);

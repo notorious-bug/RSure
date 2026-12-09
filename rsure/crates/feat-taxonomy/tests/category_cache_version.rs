@@ -46,7 +46,9 @@ async fn categories_version_changes_when_a_category_below_the_maximum_timestamp_
     let base = common::now();
     set_updated_at(&db, older.id, base - Duration::days(2)).await;
     set_updated_at(&db, newest.id, base + Duration::hours(1)).await;
-    let before = category::categories_version(&db, family).await.expect("version");
+    let before = category::categories_version(&db, family)
+        .await
+        .expect("version");
 
     category::destroy(&db, family, older.id)
         .await
@@ -62,7 +64,9 @@ async fn categories_version_changes_when_a_category_below_the_maximum_timestamp_
     );
     assert_ne!(
         before,
-        category::categories_version(&db, family).await.expect("version")
+        category::categories_version(&db, family)
+            .await
+            .expect("version")
     );
 }
 
@@ -71,7 +75,9 @@ async fn categories_version_changes_for_category_metadata_updates_within_one_sec
     let db = fixture_db().await;
     let family = dylan_family();
     let category = create_category(&db, family, "Category metadata cache", "#0d9488").await;
-    let before = category::categories_version(&db, family).await.expect("version");
+    let before = category::categories_version(&db, family)
+        .await
+        .expect("version");
 
     category::update(
         &db,
@@ -89,7 +95,9 @@ async fn categories_version_changes_for_category_metadata_updates_within_one_sec
 
     assert_ne!(
         before,
-        category::categories_version(&db, family).await.expect("version")
+        category::categories_version(&db, family)
+            .await
+            .expect("version")
     );
 }
 
@@ -97,10 +105,18 @@ async fn categories_version_changes_for_category_metadata_updates_within_one_sec
 async fn another_familys_category_changes_do_not_change_the_categories_version() {
     let db = fixture_db().await;
     let family = dylan_family();
-    let before = category::categories_version(&db, family).await.expect("version");
+    let before = category::categories_version(&db, family)
+        .await
+        .expect("version");
 
-    let unrelated = create_category(&db, empty_family(), "Unrelated cache category", "#0d9488").await;
-    assert_eq!(before, category::categories_version(&db, family).await.expect("version"));
+    let unrelated =
+        create_category(&db, empty_family(), "Unrelated cache category", "#0d9488").await;
+    assert_eq!(
+        before,
+        category::categories_version(&db, family)
+            .await
+            .expect("version")
+    );
 
     category::update(
         &db,
@@ -115,10 +131,20 @@ async fn another_familys_category_changes_do_not_change_the_categories_version()
     )
     .await
     .expect("updated");
-    assert_eq!(before, category::categories_version(&db, family).await.expect("version"));
+    assert_eq!(
+        before,
+        category::categories_version(&db, family)
+            .await
+            .expect("version")
+    );
 
     category::destroy(&db, empty_family(), unrelated.id)
         .await
         .expect("destroyed");
-    assert_eq!(before, category::categories_version(&db, family).await.expect("version"));
+    assert_eq!(
+        before,
+        category::categories_version(&db, family)
+            .await
+            .expect("version")
+    );
 }

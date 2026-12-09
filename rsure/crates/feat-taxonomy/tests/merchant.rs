@@ -4,8 +4,8 @@ mod common;
 
 use common::*;
 use feat_taxonomy::models::merchant::{self, MerchantForm};
-use kernel::models::NO_MERCHANT_FILTER_VALUE;
 use kernel::models::Merchant;
+use kernel::models::NO_MERCHANT_FILTER_VALUE;
 
 #[tokio::test]
 async fn rejects_the_reserved_no_merchant_filter_sentinel_as_a_name() {
@@ -23,11 +23,16 @@ async fn rejects_the_reserved_no_merchant_filter_sentinel_as_a_name() {
     .await
     .expect_err("the sentinel is reserved");
 
-    assert!(error.full_messages().contains(&"Name is reserved".to_string()));
+    assert!(
+        error
+            .full_messages()
+            .contains(&"Name is reserved".to_string())
+    );
 }
 
 #[tokio::test]
-async fn filter_value_returns_the_sentinel_for_the_synthetic_no_merchant_merchant_and_the_name_for_real_merchants() {
+async fn filter_value_returns_the_sentinel_for_the_synthetic_no_merchant_merchant_and_the_name_for_real_merchants()
+ {
     let db = fixture_db().await;
     let netflix = Merchant::find_family_merchant(&db, dylan_family(), label("netflix"))
         .await
