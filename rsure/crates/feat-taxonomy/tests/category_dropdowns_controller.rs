@@ -40,13 +40,20 @@ async fn shows_a_recent_section_for_categories_used_recently() {
     used_a_day_ago(&app, recent).await;
 
     let response = app
-        .get(&format!("/category/dropdown?transaction_id={}", identify("one")))
+        .get(&format!(
+            "/category/dropdown?transaction_id={}",
+            identify("one")
+        ))
         .await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let html = document(&body(response).await);
-    assert_eq!(select_count(&html, "[data-list-filter-target='recentSection']"), 1);
-    let section = common::select_texts(&html, "[data-list-filter-target='recentSection']").join(" ");
+    assert_eq!(
+        select_count(&html, "[data-list-filter-target='recentSection']"),
+        1
+    );
+    let section =
+        common::select_texts(&html, "[data-list-filter-target='recentSection']").join(" ");
     assert!(section.contains("Income"));
 }
 
@@ -57,13 +64,25 @@ async fn recent_and_canonical_rows_for_the_same_category_have_distinct_dom_ids()
     used_a_day_ago(&app, recent).await;
 
     let response = app
-        .get(&format!("/category/dropdown?transaction_id={}", identify("one")))
+        .get(&format!(
+            "/category/dropdown?transaction_id={}",
+            identify("one")
+        ))
         .await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let html = document(&body(response).await);
-    assert_eq!(select_count(&html, &format!("#{}", dom_id("recent_category_option", recent))), 1);
-    assert_eq!(select_count(&html, &format!("#{}", dom_id("category_option", recent))), 1);
+    assert_eq!(
+        select_count(
+            &html,
+            &format!("#{}", dom_id("recent_category_option", recent))
+        ),
+        1
+    );
+    assert_eq!(
+        select_count(&html, &format!("#{}", dom_id("category_option", recent))),
+        1
+    );
 }
 
 #[tokio::test]
@@ -81,7 +100,10 @@ async fn excludes_the_currently_selected_category_from_the_recent_section() {
 
     assert_eq!(response.status(), StatusCode::OK);
     let html = document(&body(response).await);
-    assert_eq!(select_count(&html, "[data-list-filter-target='recentSection']"), 0);
+    assert_eq!(
+        select_count(&html, "[data-list-filter-target='recentSection']"),
+        0
+    );
 }
 
 #[tokio::test]
@@ -89,12 +111,18 @@ async fn omits_the_recent_section_entirely_when_nothing_has_been_used_yet() {
     let app = SignedIn::admin().await;
 
     let response = app
-        .get(&format!("/category/dropdown?transaction_id={}", identify("one")))
+        .get(&format!(
+            "/category/dropdown?transaction_id={}",
+            identify("one")
+        ))
         .await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let html = document(&body(response).await);
-    assert_eq!(select_count(&html, "[data-list-filter-target='recentSection']"), 0);
+    assert_eq!(
+        select_count(&html, "[data-list-filter-target='recentSection']"),
+        0
+    );
 }
 
 #[tokio::test]
@@ -118,7 +146,13 @@ async fn renders_a_hidden_create_option_wired_to_assign_the_new_category_to_this
         .as_deref(),
         Some("/categories.json")
     );
-    assert_eq!(select_count(&html, "button.hidden[data-category-quick-create-target='createButton']"), 1);
+    assert_eq!(
+        select_count(
+            &html,
+            "button.hidden[data-category-quick-create-target='createButton']"
+        ),
+        1
+    );
     let form = format!(
         "form[data-category-quick-create-target='assignForm'][action='/transactions/{entry}/category']"
     );
@@ -135,7 +169,9 @@ async fn renders_a_hidden_create_option_wired_to_assign_the_new_category_to_this
     assert_eq!(
         select_count(
             &html,
-            &format!("{form} input[name='entry[entryable_attributes][category_id]'][data-category-quick-create-target='categoryIdField']")
+            &format!(
+                "{form} input[name='entry[entryable_attributes][category_id]'][data-category-quick-create-target='categoryIdField']"
+            )
         ),
         1
     );
@@ -146,7 +182,10 @@ async fn passes_existing_category_names_so_the_create_option_hides_on_an_exact_m
     let app = SignedIn::admin().await;
 
     let response = app
-        .get(&format!("/category/dropdown?transaction_id={}", identify("one")))
+        .get(&format!(
+            "/category/dropdown?transaction_id={}",
+            identify("one")
+        ))
         .await;
 
     assert_eq!(response.status(), StatusCode::OK);
@@ -166,27 +205,42 @@ async fn offers_only_top_level_categories_as_parents_for_a_new_subcategory() {
     let app = SignedIn::admin().await;
 
     let response = app
-        .get(&format!("/category/dropdown?transaction_id={}", identify("one")))
+        .get(&format!(
+            "/category/dropdown?transaction_id={}",
+            identify("one")
+        ))
         .await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let html = document(&body(response).await);
     assert_eq!(
-        select_count(&html, "button.hidden[data-category-quick-create-target='createAsSubcategory']"),
+        select_count(
+            &html,
+            "button.hidden[data-category-quick-create-target='createAsSubcategory']"
+        ),
         1
     );
-    assert_eq!(select_count(&html, "[data-category-quick-create-target='parentPicker']"), 1);
+    assert_eq!(
+        select_count(&html, "[data-category-quick-create-target='parentPicker']"),
+        1
+    );
     assert_eq!(
         select_count(
             &html,
-            &format!("[data-category-quick-create-target='parentPicker'] button[data-parent-id='{}']", identify("food_and_drink"))
+            &format!(
+                "[data-category-quick-create-target='parentPicker'] button[data-parent-id='{}']",
+                identify("food_and_drink")
+            )
         ),
         1
     );
     assert_eq!(
         select_count(
             &html,
-            &format!("[data-category-quick-create-target='parentPicker'] button[data-parent-id='{}']", identify("subcategory"))
+            &format!(
+                "[data-category-quick-create-target='parentPicker'] button[data-parent-id='{}']",
+                identify("subcategory")
+            )
         ),
         0
     );

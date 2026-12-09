@@ -4,6 +4,7 @@ en:
     bootstrap:
       success: Default categories created successfully
     locked: Categories are locked. Unlock them to add a new category.
+    not_permitted: You are not allowed to do that.
     toggle_lock:
       locked: Categories locked
       unlocked: Categories unlocked
@@ -12,10 +13,13 @@ en:
       edit: Edit category
     create:
       success: Category created successfully
+      locked_admin: Categories are locked. Unlock them to add a new category.
+      locked_member: Category creation is locked. Imports and bank syncs can still add categories.
     destroy:
       success: Category deleted successfully
     edit:
       edit: Edit category
+      edit_category: Edit category
     form:
       placeholder: Category name
       name_label: Name
@@ -42,6 +46,8 @@ en:
       unlock_categories: Unlock category creation
     merge:
       title: Merge categories
+      success: Categories merged successfully
+      failed: Choose a target and source categories that are different from each other.
       description: Select a target category and the categories to merge into it. Matching transactions and budget lines will move to the target.
       target_label: Merge into (target)
       select_target: Select target category...

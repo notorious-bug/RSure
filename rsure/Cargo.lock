@@ -1067,14 +1067,17 @@ name = "feat-taxonomy"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "axum-extra",
  "chrono",
  "insta",
  "kernel",
  "rust_decimal",
  "scraper",
+ "serde_json",
  "sqlx",
  "thiserror",
  "tokio",
+ "tower",
  "ui",
  "uuid",
 ]

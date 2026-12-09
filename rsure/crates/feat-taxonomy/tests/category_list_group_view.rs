@@ -19,11 +19,20 @@ async fn loads_transaction_lookup_in_one_query_when_no_lookup_is_provided() {
     let html = document(&body(response).await);
     let row = format!("#category_{food}");
     assert_eq!(
-        select_count(&html, &format!("{row} a[href='/categories/{food}/deletions/new']")),
+        select_count(
+            &html,
+            &format!("{row} a[href='/categories/{food}/deletions/new']")
+        ),
         1
     );
-    assert_eq!(select_count(&html, &format!("{row} [data-turbo-method='delete']")), 0);
-    assert_eq!(select_attr(&html, &row, "id").as_deref(), Some(format!("category_{food}").as_str()));
+    assert_eq!(
+        select_count(&html, &format!("{row} [data-turbo-method='delete']")),
+        0
+    );
+    assert_eq!(
+        select_attr(&html, &row, "id").as_deref(),
+        Some(format!("category_{food}").as_str())
+    );
 }
 
 #[tokio::test]

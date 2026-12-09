@@ -3,8 +3,8 @@
 
 mod common;
 
-use axum::http::StatusCode;
 use axum::http::Method;
+use axum::http::StatusCode;
 use common::{SignedIn, body, document, location, select_count, select_texts};
 use kernel::test_support::identify;
 use uuid::Uuid;
@@ -64,7 +64,10 @@ async fn create_with_replacement() {
         .await;
 
     assert_eq!(category_count(&app).await, before - 1);
-    assert_eq!(transactions_of(&app, replacement).await, replacement_before + moved);
+    assert_eq!(
+        transactions_of(&app, replacement).await,
+        replacement_before + moved
+    );
     assert_eq!(response.status(), StatusCode::FOUND);
     assert_eq!(location(&response), "/transactions");
 }
@@ -83,7 +86,11 @@ async fn create_without_replacement() {
             .unwrap();
 
     let response = app
-        .send(Method::POST, &format!("/categories/{category}/deletions"), "")
+        .send(
+            Method::POST,
+            &format!("/categories/{category}/deletions"),
+            "",
+        )
         .await;
 
     assert_eq!(category_count(&app).await, before - 1);
