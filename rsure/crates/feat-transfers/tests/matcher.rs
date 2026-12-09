@@ -1,6 +1,6 @@
 //! Port of Sure's `test/models/transfer/matcher_test.rb`.
 //!
-//! Tests marked `#[ignore = "needs model.rs from task A"]` save a transfer through `model.rs`, which
+//! (All tests run; some Sure tests are ignored with a reason.)
 //! is `todo!()` in this worktree; the lead un-ignores them after the merge.
 
 mod common_b;
@@ -33,7 +33,6 @@ async fn code_of<T: std::fmt::Debug>(
 }
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A"]
 async fn matches_an_outflow_with_an_existing_opposite_transaction() {
     let db = fixture_db().await;
     let a = accounts();
@@ -56,7 +55,6 @@ async fn matches_an_outflow_with_an_existing_opposite_transaction() {
 }
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A"]
 async fn matches_from_the_inflow_side_too() {
     let db = fixture_db().await;
     let a = accounts();
@@ -75,7 +73,6 @@ async fn matches_from_the_inflow_side_too() {
 }
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A"]
 async fn creates_the_missing_counterpart_in_a_target_account() {
     let db = fixture_db().await;
     let a = accounts();
@@ -116,7 +113,6 @@ async fn creates_the_missing_counterpart_in_a_target_account() {
 }
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A"]
 async fn sets_the_investment_contributions_category_on_an_uncategorized_outflow() {
     let db = fixture_db().await;
     let a = accounts();
@@ -144,7 +140,6 @@ async fn sets_the_investment_contributions_category_on_an_uncategorized_outflow(
 }
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A"]
 async fn keeps_a_category_the_user_already_set() {
     let db = fixture_db().await;
     let a = accounts();

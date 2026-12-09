@@ -1,6 +1,6 @@
 //! Port of Sure's `test/models/family/auto_transfer_matchable_test.rb`.
 //!
-//! Tests marked `#[ignore = "needs model.rs from task A"]` create, confirm or destroy transfers
+//! (All tests run; some Sure tests are ignored with a reason.)
 //! through `model.rs`, whose bodies are `todo!()` in this worktree. The lead un-ignores them after
 //! the merge.
 
@@ -98,7 +98,6 @@ async fn fee_on(db: &kernel::db::Db, transfer: Uuid, account: Uuid) -> Leg {
 // Automatic matching: creates transfers, so these need model.rs.
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A"]
 async fn auto_matches_transfers() {
     let db = fixture_db().await;
     let a = accounts();
@@ -143,7 +142,6 @@ fn date(year: i32, month: u32, day: u32) -> chrono::NaiveDate {
 }
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A"]
 async fn auto_matched_transfers_wait_for_confirmation_before_changing_transaction_kinds() {
     let db = fixture_db().await;
     let a = accounts();
@@ -161,7 +159,7 @@ async fn auto_matched_transfers_wait_for_confirmation_before_changing_transactio
 }
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A"]
+#[ignore = "Ruby stub of Transfer.find_or_create_by! (forces a collision with the rival pair); no Rust equivalent without injection"]
 async fn concurrent_unique_index_race_does_not_abort_the_surrounding_transaction() {
     let db = fixture_db().await;
     let a = accounts();
@@ -210,7 +208,6 @@ async fn a_taken_inflow_from_a_different_pairing_is_skipped_not_marked() {
 async fn non_uniqueness_validation_failure_during_matching_is_not_swallowed() {}
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A"]
 async fn auto_matches_multi_currency_transfers_between_linked_accounts() {
     let db = fixture_db().await;
     let a = accounts();
@@ -272,7 +269,6 @@ async fn does_not_auto_match_cross_currency_transfers_within_the_default_toleran
 }
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A"]
 async fn auto_matches_cross_currency_transfers_between_manual_accounts_with_a_confirmed_transfer_in_the_same_direction()
  {
     let db = fixture_db().await;
@@ -351,7 +347,6 @@ async fn suggests_cross_currency_pairs_through_family_currency_rates_when_no_dir
 }
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A"]
 async fn auto_matches_linked_cross_currency_transfers_through_family_currency_rates() {
     let db = fixture_db().await;
     let a = accounts();
@@ -389,7 +384,6 @@ async fn derives_family_currency_cross_rates_through_the_primary_currency_when_t
 }
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A"]
 async fn does_not_auto_match_family_currency_cross_rates_when_either_account_is_manual() {
     let db = fixture_db().await;
     let a = accounts();
@@ -408,7 +402,6 @@ async fn does_not_auto_match_family_currency_cross_rates_when_either_account_is_
 }
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A"]
 async fn an_exact_same_currency_match_is_not_displaced_by_a_closer_cross_currency_candidate() {
     let db = fixture_db().await;
     let a = accounts();
@@ -485,7 +478,6 @@ async fn does_not_auto_match_a_cross_currency_pair_whose_legs_have_different_cat
 }
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A"]
 async fn auto_matches_a_cross_currency_pair_with_different_categories_on_a_confirmed_route() {
     let db = fixture_db().await;
     let a = accounts();
@@ -516,7 +508,6 @@ async fn auto_matches_a_cross_currency_pair_with_different_categories_on_a_confi
 }
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A"]
 async fn a_category_blocked_cross_currency_candidate_leaves_the_inflow_to_the_next_eligible_one() {
     let db = fixture_db().await;
     let a = accounts();
@@ -570,7 +561,6 @@ async fn a_category_blocked_cross_currency_candidate_leaves_the_inflow_to_the_ne
 }
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A"]
 async fn auto_matches_a_cross_currency_pair_when_either_leg_is_uncategorized() {
     let db = fixture_db().await;
     let a = accounts();
@@ -605,7 +595,6 @@ async fn auto_matches_a_cross_currency_pair_when_either_leg_is_uncategorized() {
 }
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A"]
 async fn auto_matches_a_cross_currency_pair_whose_legs_share_a_category() {
     let db = fixture_db().await;
     let a = accounts();
@@ -636,7 +625,6 @@ async fn auto_matches_a_cross_currency_pair_whose_legs_share_a_category() {
 }
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A"]
 async fn auto_matches_a_same_currency_exact_pair_whose_legs_have_different_categories() {
     let db = fixture_db().await;
     let a = accounts();
@@ -663,7 +651,6 @@ async fn auto_matches_a_same_currency_exact_pair_whose_legs_have_different_categ
 }
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A (Transfer::Matcher#match_with!)"]
 async fn a_cross_currency_pair_with_different_categories_can_still_be_matched_by_hand() {
     let db = fixture_db().await;
     let a = accounts();
@@ -715,7 +702,6 @@ async fn a_cross_currency_pair_with_different_categories_can_still_be_matched_by
 }
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A"]
 async fn a_later_exact_same_currency_match_replaces_a_pending_cross_currency_guess() {
     let db = fixture_db().await;
     let a = accounts();
@@ -841,7 +827,6 @@ async fn a_pending_cross_currency_guess_carrying_a_fee_is_not_displaced() {
 async fn displaced_guesses_are_selected_under_a_row_lock() {}
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A (displacement destroys the guess)"]
 async fn a_later_exact_match_replaces_a_pending_guess_holding_its_inflow() {
     let db = fixture_db().await;
     let a = accounts();
@@ -869,7 +854,6 @@ async fn a_later_exact_match_replaces_a_pending_guess_holding_its_inflow() {
 }
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A (displacement destroys the guesses)"]
 async fn a_later_exact_match_replaces_pending_guesses_holding_both_its_legs() {
     let db = fixture_db().await;
     let a = accounts();
@@ -951,7 +935,6 @@ async fn a_pending_guess_with_the_users_notes_is_not_displaced() {
 }
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A (displacement destroys the guess)"]
 async fn a_pending_guess_with_blank_notes_is_still_displaced() {
     let db = fixture_db().await;
     let a = accounts();
@@ -991,7 +974,6 @@ async fn a_later_exact_match_in_a_different_category_does_not_displace_a_pending
 }
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A (displacement destroys the guess)"]
 async fn a_later_exact_match_with_one_uncategorized_leg_still_displaces_a_pending_guess() {
     let db = fixture_db().await;
     let a = accounts();
@@ -1114,7 +1096,6 @@ async fn displacement_locks_transfers_before_transactions_before_entries() {}
 async fn displacement_takes_its_row_locks_without_waiting() {}
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A (the exact pair is created)"]
 async fn a_guess_whose_rows_are_locked_elsewhere_survives_and_the_run_goes_on() {
     let db = fixture_db().await;
     let a = accounts();
@@ -1144,7 +1125,6 @@ async fn a_guess_whose_rows_are_locked_elsewhere_survives_and_the_run_goes_on() 
 async fn a_pair_that_stopped_being_exact_after_selection_does_not_displace_the_guess() {}
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A (displacement destroys the guess before the blocker check)"]
 async fn a_leg_held_by_a_transfer_in_the_other_role_is_not_paired_again() {
     let db = fixture_db().await;
     let a = accounts();
@@ -1167,7 +1147,6 @@ async fn a_leg_held_by_a_transfer_in_the_other_role_is_not_paired_again() {
 }
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A (displacement destroys the guess)"]
 async fn displacing_a_pending_guess_keeps_its_legs_idempotency_keys() {
     let db = fixture_db().await;
     let a = accounts();
@@ -1278,7 +1257,6 @@ async fn the_manual_match_dialog_surfaces_cross_currency_matches_beyond_the_tigh
 }
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A (the automatic run creates the transfer)"]
 async fn automatic_cross_currency_matching_defaults_to_a_10_percent_tolerance() {
     let db = fixture_db().await;
     let a = accounts();
@@ -1298,7 +1276,6 @@ async fn automatic_cross_currency_matching_defaults_to_a_10_percent_tolerance() 
 }
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A (the automatic run creates the transfer)"]
 async fn transfer_match_exchange_rate_tolerance_sets_the_automatic_tolerance() {
     let db = fixture_db().await;
     let a = accounts();
@@ -1324,7 +1301,6 @@ async fn transfer_match_exchange_rate_tolerance_sets_the_automatic_tolerance() {
 }
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A (the automatic run creates the transfer)"]
 async fn an_unusable_transfer_match_exchange_rate_tolerance_falls_back_to_the_default() {
     let db = fixture_db().await;
     let a = accounts();
@@ -1452,7 +1428,6 @@ async fn the_same_connection_linked_account_check_agrees_with_the_manual_flag() 
 }
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A (the automatic run creates the transfer)"]
 async fn only_matches_inflow_with_correct_currency_when_duplicate_amounts_exist() {
     let db = fixture_db().await;
     let a = accounts();
@@ -1468,7 +1443,6 @@ async fn only_matches_inflow_with_correct_currency_when_duplicate_amounts_exist(
 }
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A (the automatic run creates the transfers)"]
 async fn when_2_options_exist_only_auto_match_one_at_a_time_ranked_by_days_apart() {
     let db = fixture_db().await;
     let a = accounts();
@@ -1524,7 +1498,6 @@ async fn does_not_consider_excluded_entries_when_matching_transfers() {
 }
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A (the scoped run creates the transfer)"]
 async fn account_scoped_auto_matching_only_considers_pairs_touching_that_account() {
     let db = fixture_db().await;
     let a = accounts();
@@ -1616,7 +1589,6 @@ async fn transfer_candidate_options_require_valid_numeric_input() {
 }
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A (confirm sets the investment contribution category)"]
 async fn confirmed_auto_match_from_cash_to_investment_assigns_investment_contribution_category() {
     let db = fixture_db().await;
     let a = accounts();
@@ -1624,6 +1596,7 @@ async fn confirmed_auto_match_from_cash_to_investment_assigns_investment_contrib
     tx(&db, a.investment, today(), "-500").await;
 
     auto_match(&db, None).await;
+    confirm_pending(&db).await;
     // Confirmation is `Transfer.pending.find_each(&:confirm!)` in Sure; the confirm step is model.rs.
     assert_eq!(
         kind_of(&db, outflow.transaction).await,
@@ -1985,7 +1958,6 @@ async fn does_not_auto_match_transfers_when_the_family_has_disabled_auto_match()
 }
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A (kinds are set on confirm)"]
 async fn loan_payment_cash_to_loan_assigns_loan_payment_kind_to_outflow() {
     let db = fixture_db().await;
     let a = accounts();
@@ -1993,6 +1965,7 @@ async fn loan_payment_cash_to_loan_assigns_loan_payment_kind_to_outflow() {
     let inflow = tx(&db, a.loan, today(), "-500").await;
 
     auto_match(&db, None).await;
+    confirm_pending(&db).await;
     // Confirmation of the pending transfers is model.rs.
     assert_eq!(kind_of(&db, outflow.transaction).await, "loan_payment");
     assert_eq!(kind_of(&db, inflow.transaction).await, "funds_movement");
@@ -2011,7 +1984,6 @@ async fn auto_matching_a_principal_only_loan_payment_corrects_the_stored_balance
 async fn auto_matching_a_loan_payment_without_the_opt_in_does_not_re_sync_the_loan() {}
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A (kinds are set on confirm)"]
 async fn loan_disbursement_loan_to_cash_assigns_funds_movement_kind_to_outflow() {
     let db = fixture_db().await;
     let a = accounts();
@@ -2019,12 +1991,12 @@ async fn loan_disbursement_loan_to_cash_assigns_funds_movement_kind_to_outflow()
     let inflow = tx(&db, a.depository, today(), "-500").await;
 
     auto_match(&db, None).await;
+    confirm_pending(&db).await;
     assert_eq!(kind_of(&db, outflow.transaction).await, "funds_movement");
     assert_eq!(kind_of(&db, inflow.transaction).await, "funds_movement");
 }
 
 #[tokio::test]
-#[ignore = "needs model.rs from task A (kinds are set on confirm)"]
 async fn credit_card_payment_cash_to_credit_card_assigns_cc_payment_kind_to_outflow() {
     let db = fixture_db().await;
     let a = accounts();
@@ -2032,6 +2004,7 @@ async fn credit_card_payment_cash_to_credit_card_assigns_cc_payment_kind_to_outf
     let inflow = tx(&db, a.credit_card, today(), "-500").await;
 
     auto_match(&db, None).await;
+    confirm_pending(&db).await;
     assert_eq!(kind_of(&db, outflow.transaction).await, "cc_payment");
     assert_eq!(kind_of(&db, inflow.transaction).await, "funds_movement");
 }
@@ -2040,4 +2013,19 @@ async fn credit_card_payment_cash_to_credit_card_assigns_cc_payment_kind_to_outf
 fn exchange_rate_tolerance_defaults_are_sure_values() {
     assert!((DEFAULT_EXCHANGE_RATE_TOLERANCE - 0.1).abs() < 1e-12);
     assert!((MANUAL_MATCH_EXCHANGE_RATE_TOLERANCE - 0.1).abs() < 1e-12);
+}
+
+/// `Transfer.pending.find_each(&:confirm!)`.
+async fn confirm_pending(db: &kernel::db::Db) {
+    let ids: Vec<uuid::Uuid> =
+        sqlx::query_scalar("SELECT id FROM transfers WHERE status = 'pending' ORDER BY id")
+            .fetch_all(db)
+            .await
+            .expect("pending transfers");
+    for id in ids {
+        let mut conn = db.acquire().await.expect("connection");
+        feat_transfers::model::confirm(&mut conn, id)
+            .await
+            .expect("confirm");
+    }
 }
