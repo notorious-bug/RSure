@@ -143,7 +143,9 @@ pub async fn create_account(
     let amount = input.purchase_price.unwrap_or(input.balance);
     let entry_id =
         write_opening_anchor(&mut tx, account_id, kind, &input, anchor_date, amount, now).await?;
-    if amount != input.balance {
+    // A reading on the anchor's own day would be matched to it and overwrite it, so the entered
+    // balance is recorded only when the anchor is on an earlier day, as Sure does.
+    if amount != input.balance && anchor_date < today {
         // The balance differs from the purchase price, so it is today's reading, as Sure records it.
         let account = balances::Account {
             id: account_id,

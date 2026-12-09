@@ -100,6 +100,68 @@ async fn create_and_sync_treats_a_zero_initial_balance_as_a_real_opening_balance
     assert_eq!(current, Decimal::from(8000));
 }
 
+/// Sure's `create_and_sync leaves the opening anchor alone when the opening balance date is today`,
+/// on a vehicle: its purchase price and the entered balance both land on today, so only the
+/// opening anchor is written. A reading on the same day would overwrite it.
+#[tokio::test]
+async fn create_and_sync_leaves_the_opening_anchor_alone_when_the_opening_balance_date_is_today() {
+    let app = SignedIn::new().await;
+    let today = chrono::Utc::now().date_naive();
+
+    let response = app
+        .send(
+            Method::POST,
+            "/vehicles",
+            &format!(
+                "account[name]=Bought today&account[balance]=8000&account[currency]=USD\
+                 &account[opening_balance_date]={today}&account[accountable_attributes][initial_balance]=20000"
+            ),
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::FOUND);
+    let (date, amount, _) = opening_anchor(&app, "Bought today").await;
+    assert_eq!((date, amount), (today, Decimal::from(20000)));
+    let on_today: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM entries e JOIN accounts a ON a.id = e.account_id \
+          WHERE a.name = 'Bought today' AND e.date = $1",
+    )
+    .bind(today)
+    .fetch_one(&*app.db)
+    .await
+    .unwrap();
+    assert_eq!(on_today, 1);
+}
+
+/// Sure's `create_and_sync treats a blank initial balance as absent`, on a vehicle: a blank
+/// purchase price is no price, so the opening anchor holds the entered balance and no reading is
+/// written beside it.
+#[tokio::test]
+async fn create_and_sync_treats_a_blank_initial_balance_as_absent() {
+    let app = SignedIn::new().await;
+    let today = chrono::Utc::now().date_naive();
+
+    app.send(
+        Method::POST,
+        "/vehicles",
+        "account[name]=Blank price&account[balance]=8000&account[currency]=USD\
+         &account[opening_balance_date]=2025-01-15&account[accountable_attributes][initial_balance]=",
+    )
+    .await;
+
+    let (_, amount, _) = opening_anchor(&app, "Blank price").await;
+    assert_eq!(amount, Decimal::from(8000));
+    let on_today: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM entries e JOIN accounts a ON a.id = e.account_id \
+          WHERE a.name = 'Blank price' AND e.date = $1",
+    )
+    .bind(today)
+    .fetch_one(&*app.db)
+    .await
+    .unwrap();
+    assert_eq!(on_today, 0);
+}
+
 #[tokio::test]
 async fn create_and_sync_uses_provided_opening_balance_date() {
     let app = SignedIn::new().await;
