@@ -26,3 +26,14 @@ pub(crate) fn is_hex_color(color: &str) -> bool {
 pub(crate) const FAMILY_TRANSACTION_IDS_SQL: &str = "SELECT t.id FROM transactions t \
     JOIN entries e ON e.entryable_type = 'Transaction' AND e.entryable_id = t.id \
     JOIN accounts a ON a.id = e.account_id WHERE a.family_id = $1";
+
+/// The ids to merge from `source_ids`: each once, and never the target itself.
+pub(crate) fn unique_sources(source_ids: &[uuid::Uuid], target_id: uuid::Uuid) -> Vec<uuid::Uuid> {
+    let mut unique = Vec::new();
+    for &id in source_ids {
+        if id != target_id && !unique.contains(&id) {
+            unique.push(id);
+        }
+    }
+    unique
+}

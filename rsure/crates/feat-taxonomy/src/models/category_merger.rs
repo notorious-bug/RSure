@@ -8,6 +8,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::category::{delete_category, reassign_transactions};
+use super::unique_sources;
 use super::{Result, TaxonomyError};
 
 /// Moves the transactions, budget rows and subcategories of each source into `target_id`, then
@@ -26,7 +27,7 @@ pub async fn merge(
             TaxonomyError::Rejected("Target category does not belong to this family".into())
         })?;
     let mut sources = Vec::new();
-    for &source_id in source_ids.iter().filter(|id| **id != target.id) {
+    for &source_id in unique_sources(source_ids, target.id).iter() {
         let source = family_category(&mut tx, family_id, source_id)
             .await?
             .ok_or_else(|| {

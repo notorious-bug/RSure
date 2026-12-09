@@ -6,6 +6,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::merchant::destroy_in;
+use super::unique_sources;
 use super::{FAMILY_TRANSACTION_IDS_SQL, Result, TaxonomyError};
 
 /// Moves the family's transactions of each source to `target_id`, flags the moved entries as
@@ -27,7 +28,7 @@ pub async fn merge(
         ));
     }
     let mut sources = Vec::new();
-    for &source_id in source_ids.iter().filter(|id| **id != target_id) {
+    for &source_id in unique_sources(source_ids, target_id).iter() {
         let source = family_merchant(&mut tx, family_id, source_id)
             .await?
             .ok_or_else(|| {
