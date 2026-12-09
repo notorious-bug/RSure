@@ -4,7 +4,6 @@
 
 mod deletions;
 mod dropdowns;
-pub(crate) mod http;
 pub(crate) mod views;
 
 use axum::Json;
@@ -23,10 +22,10 @@ use ui::layouts::Page;
 use ui::partials::to_sentence;
 use uuid::Uuid;
 
+use crate::http::{self, Fields, Shell, field, non_blank};
 use crate::models::TaxonomyError;
 use crate::models::tag::{self, COLORS, TagForm};
 
-use http::{Fields, Shell, field, non_blank};
 use views::TagFormValues;
 
 pub fn routes() -> Router<AppState> {
@@ -127,7 +126,6 @@ async fn create(
     headers: HeaderMap,
     Form(fields): Form<Fields>,
 ) -> Result<Response, kernel::AppError> {
-    let jar = http::cookies(&headers, &state);
     let flash = match tag::create(&state.db, current.family.id, tag_form(&fields)).await {
         Ok(_) => Flash::notice(t("tags.create.created")),
         Err(TaxonomyError::Database(error)) => return Err(error.into()),
@@ -136,7 +134,7 @@ async fn create(
             &[("error", &to_sentence(&error.full_messages()))],
         )),
     };
-    Ok(http::redirect(jar, &flash, "/tags"))
+    Ok(http::redirect_with(&headers, &state, "/tags", &flash))
 }
 
 /// `TagsController#create` as JSON, for the tag picker's "create tag" action. The Rails `html`
@@ -198,12 +196,12 @@ async fn update(
     Path(id): Path<Uuid>,
     Form(fields): Form<Fields>,
 ) -> Result<Response, kernel::AppError> {
-    let jar = http::cookies(&headers, &state);
     match tag::update(&state.db, current.family.id, id, tag_form(&fields)).await {
-        Ok(_) => Ok(http::redirect(
-            jar,
-            &Flash::notice(t("tags.update.updated")),
+        Ok(_) => Ok(http::redirect_with(
+            &headers,
+            &state,
             "/tags",
+            &Flash::notice(t("tags.update.updated")),
         )),
         Err(TaxonomyError::NotFound) => Ok(not_found()),
         Err(TaxonomyError::Database(error)) => Err(error.into()),
@@ -222,16 +220,15 @@ async fn destroy(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Response, kernel::AppError> {
-    let jar = http::cookies(&headers, &state);
     match tag::destroy(&state.db, current.family.id, id).await {
-        Ok(()) => Ok(http::redirect(
-            jar,
-            &Flash::notice(t("tags.destroy.deleted")),
+        Ok(()) => Ok(http::redirect_with(
+            &headers,
+            &state,
             "/tags",
+            &Flash::notice(t("tags.destroy.deleted")),
         )),
         Err(TaxonomyError::NotFound) => Ok(not_found()),
-        Err(TaxonomyError::Database(error)) => Err(error.into()),
-        Err(error) => Err(into_app_error(error)),
+        Err(error) => Err(kernel::AppError(error.into())),
     }
 }
 
@@ -241,23 +238,17 @@ async fn destroy_all(
     current: CurrentUser,
     headers: HeaderMap,
 ) -> Result<Response, kernel::AppError> {
-    let jar = http::cookies(&headers, &state);
     let family = current.family.id;
-    let tags = tag::list(&state.db, family).await?;
-    for tag in &tags {
+    for tag in tag::list(&state.db, family).await? {
         tag::destroy(&state.db, family, tag.id)
             .await
-            .map_err(into_app_error)?;
+            .map_err(|error| kernel::AppError(error.into()))?;
     }
     let back = http::back_or(&headers, "/tags");
-    Ok(http::redirect(
-        jar,
-        &Flash::notice(t("tags.destroy_all.all_deleted")),
+    Ok(http::redirect_with(
+        &headers,
+        &state,
         &back,
+        &Flash::notice(t("tags.destroy_all.all_deleted")),
     ))
-}
-
-/// Maps a taxonomy error that cannot be shown on the page to a 500.
-fn into_app_error(error: TaxonomyError) -> kernel::AppError {
-    kernel::AppError(error.into())
 }

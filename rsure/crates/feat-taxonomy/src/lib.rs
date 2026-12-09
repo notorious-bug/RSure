@@ -2,6 +2,7 @@
 
 pub mod badges;
 mod categories;
+mod http;
 mod merchants;
 pub mod models;
 pub mod pickers;

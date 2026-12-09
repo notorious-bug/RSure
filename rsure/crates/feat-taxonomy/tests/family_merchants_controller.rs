@@ -113,6 +113,40 @@ async fn should_update_merchant() {
 }
 
 #[tokio::test]
+async fn update_without_a_website_field_keeps_the_stored_website() {
+    let app = SignedIn::new().await;
+    let netflix = identify("netflix");
+    set_website(&app.db, netflix, "netflix.com").await;
+
+    let response = app
+        .send(Method::PATCH, &format!("/family_merchants/{netflix}"), "")
+        .await;
+
+    assert_eq!(status(&response), StatusCode::FOUND);
+    assert_eq!(
+        website_of(&app.db, netflix).await.as_deref(),
+        Some("netflix.com")
+    );
+}
+
+async fn set_website(db: &Db, id: uuid::Uuid, website: &str) {
+    sqlx::query("UPDATE merchants SET website_url = $1 WHERE id = $2")
+        .bind(website)
+        .bind(id)
+        .execute(db)
+        .await
+        .expect("website set");
+}
+
+async fn website_of(db: &Db, id: uuid::Uuid) -> Option<String> {
+    sqlx::query_scalar("SELECT website_url FROM merchants WHERE id = $1")
+        .bind(id)
+        .fetch_one(db)
+        .await
+        .expect("query")
+}
+
+#[tokio::test]
 async fn edit_keeps_return_to_in_the_form() {
     let app = SignedIn::new().await;
     let netflix = identify("netflix");

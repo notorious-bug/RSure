@@ -1,6 +1,7 @@
-//! Request and response helpers that the tags and merchants pages share: the submitted fields, the
-//! flash a redirect carries, Sure's `redirect_back_or_to`, and the layout choice (a Turbo Frame
-//! request renders the bare body, as `turbo_frame_request?` does in Sure).
+//! Request and response helpers shared by the tags and merchants pages: the submitted fields, the
+//! flash a redirect carries, Sure's `redirect_back_or_to` and `safe_return_to`, Turbo Stream
+//! answers, the JSON error body, and the layout choice (a Turbo Frame request renders the bare
+//! body, as `turbo_frame_request?` does in Sure).
 
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html as HtmlResponse, IntoResponse, Response};
@@ -11,48 +12,55 @@ use kernel::auth::{CurrentUser, cookie_key};
 use ui::html::Html;
 use ui::layouts::{Layout, Page};
 
-/// The submitted form, as ordered pairs: nested keys such as `tag[name]` stay as they were sent.
-pub type Fields = Vec<(String, String)>;
+/// A submitted form, as ordered `(name, value)` pairs. Rails' bracketed names (`tag[name]`) and
+/// repeated keys (`source_ids[]`) stay as submitted.
+pub(crate) type Fields = Vec<(String, String)>;
 
-/// The last value submitted for `key`.
-pub fn field<'a>(fields: &'a Fields, key: &str) -> Option<&'a str> {
+/// The last value submitted for `name`, as Rails' params keep the last of a repeated scalar.
+pub(crate) fn field<'a>(fields: &'a Fields, name: &str) -> Option<&'a str> {
     fields
         .iter()
         .rev()
-        .find(|(k, _)| k == key)
-        .map(|(_, v)| v.as_str())
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.as_str())
 }
 
-/// Every value submitted for `key`, in order (`source_ids[]`).
-pub fn values<'a>(fields: &'a Fields, key: &str) -> Vec<&'a str> {
+/// Every value submitted for `name`, in order (`source_ids[]`).
+pub(crate) fn values<'a>(fields: &'a Fields, name: &str) -> Vec<&'a str> {
     fields
         .iter()
-        .filter(|(k, _)| k == key)
-        .map(|(_, v)| v.as_str())
+        .filter(|(key, _)| key == name)
+        .map(|(_, value)| value.as_str())
         .collect()
 }
 
 /// A submitted value that is present once blanks are dropped (Rails' `presence`).
-pub fn non_blank(value: Option<&str>) -> Option<&str> {
-    value.map(str::trim).filter(|v| !v.is_empty())
+pub(crate) fn non_blank(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
 }
 
-/// The flash cookie jar of the request.
-pub fn cookies(headers: &HeaderMap, state: &AppState) -> SignedCookieJar {
+/// The signed cookie jar of the request, which carries the flash.
+fn cookies(headers: &HeaderMap, state: &AppState) -> SignedCookieJar {
     SignedCookieJar::from_headers(headers, cookie_key(&state.config.secret_key_base))
 }
 
-/// `redirect_to path, notice:` (or `alert:`): the redirect carries the flash to the next page.
-pub fn redirect(jar: SignedCookieJar, flash: &Flash, path: &str) -> Response {
-    (
-        flash::set(jar, flash),
-        (StatusCode::FOUND, [(header::LOCATION, path.to_string())]),
-    )
-        .into_response()
+/// `redirect_to path`, a 302.
+pub(crate) fn redirect(path: &str) -> Response {
+    (StatusCode::FOUND, [(header::LOCATION, path.to_string())]).into_response()
+}
+
+/// Redirects to `path` and leaves `flash` for the page it lands on.
+pub(crate) fn redirect_with(
+    headers: &HeaderMap,
+    state: &AppState,
+    path: &str,
+    flash: &Flash,
+) -> Response {
+    (flash::set(cookies(headers, state), flash), redirect(path)).into_response()
 }
 
 /// `redirect_back_or_to path`: back to the page on this host that sent the request.
-pub fn back_or(headers: &HeaderMap, fallback: &str) -> String {
+pub(crate) fn back_or(headers: &HeaderMap, fallback: &str) -> String {
     let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
     let referer = headers.get(header::REFERER).and_then(|v| v.to_str().ok());
     if let (Some(host), Some(referer)) = (host, referer)
@@ -68,7 +76,7 @@ pub fn back_or(headers: &HeaderMap, fallback: &str) -> String {
 }
 
 /// `safe_return_to`: a `return_to` that stays on this site, a path starting with one slash.
-pub fn safe_return_to(return_to: Option<&str>) -> Option<&str> {
+pub(crate) fn safe_return_to(return_to: Option<&str>) -> Option<&str> {
     let path = return_to?;
     let unsafe_char = path.chars().any(|c| c.is_whitespace() || c.is_control());
     (!unsafe_char && path.starts_with('/') && !path.starts_with("//") && !path.contains("://"))
@@ -77,7 +85,7 @@ pub fn safe_return_to(return_to: Option<&str>) -> Option<&str> {
 
 /// Which layout a page renders in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Shell {
+pub(crate) enum Shell {
     /// `layout "application"`.
     Application,
     /// `render layout: "settings"`.
@@ -87,7 +95,7 @@ pub enum Shell {
 /// The response for a page. Inside a Turbo Frame it is the bare body; otherwise the body goes
 /// into the layout. The flash the previous request left is shown and cleared on a full page only,
 /// so a frame never takes the notice meant for the page.
-pub async fn page(
+pub(crate) async fn page(
     state: &AppState,
     current: &CurrentUser,
     headers: &HeaderMap,
@@ -113,7 +121,7 @@ pub async fn page(
 }
 
 /// A Turbo Stream response that redirects the browser (`turbo_stream.action(:redirect, path)`).
-pub fn turbo_stream_redirect(path: &str) -> Response {
+pub(crate) fn turbo_stream_redirect(path: &str) -> Response {
     (
         [(header::CONTENT_TYPE, "text/vnd.turbo-stream.html")],
         format!("<turbo-stream action=\"redirect\" target=\"{path}\"></turbo-stream>"),
@@ -122,15 +130,15 @@ pub fn turbo_stream_redirect(path: &str) -> Response {
 }
 
 /// Whether the request accepts a Turbo Stream answer (Turbo's form submissions do).
-pub fn accepts_turbo_stream(headers: &HeaderMap) -> bool {
+pub(crate) fn accepts_turbo_stream(headers: &HeaderMap) -> bool {
     headers
         .get(header::ACCEPT)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|accept| accept.contains("text/vnd.turbo-stream.html"))
 }
 
-/// A JSON error body with the Rails shape `{ "errors": [...] }`.
-pub fn json_errors(messages: &[String]) -> Response {
+/// A `422 Unprocessable Entity` JSON body with the Rails shape `{ "errors": [...] }`.
+pub(crate) fn json_errors(messages: &[String]) -> Response {
     (
         StatusCode::UNPROCESSABLE_ENTITY,
         axum::Json(serde_json::json!({ "errors": messages })),

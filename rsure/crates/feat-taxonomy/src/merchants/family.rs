@@ -16,12 +16,12 @@ use ui::layouts::Page;
 use uuid::Uuid;
 
 use super::family_views::{self, MerchantFormValues};
+use crate::http::{
+    self, Fields, Shell, accepts_turbo_stream, field, non_blank, safe_return_to, values,
+};
 use crate::models::TaxonomyError;
 use crate::models::merchant::{self, MerchantForm};
 use crate::models::merchant_merger;
-use crate::tags::http::{
-    self, Fields, Shell, accepts_turbo_stream, field, non_blank, safe_return_to, values,
-};
 
 /// `FamilyMerchantsController#index`, with the family's search.
 pub async fn index(
@@ -142,15 +142,15 @@ pub async fn create(
     headers: HeaderMap,
     Form(fields): Form<Fields>,
 ) -> Result<Response, kernel::AppError> {
-    let jar = http::cookies(&headers, &state);
     match merchant::create(&state.db, current.family.id, merchant_form(&fields)).await {
         Ok(_) if accepts_turbo_stream(&headers) => {
             Ok(http::turbo_stream_redirect("/family_merchants"))
         }
-        Ok(_) => Ok(http::redirect(
-            jar,
-            &Flash::notice(t("family_merchants.create.success")),
+        Ok(_) => Ok(http::redirect_with(
+            &headers,
+            &state,
             "/family_merchants",
+            &Flash::notice(t("family_merchants.create.success")),
         )),
         Err(TaxonomyError::Database(error)) => Err(error.into()),
         Err(error) => {
@@ -230,34 +230,29 @@ pub async fn update(
     let Some(stored) = Merchant::find_family_merchant(&state.db, family, id).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
-    // A field the form does not send keeps its stored value, as Rails' partial update does.
-    let submitted_name = field(&fields, "family_merchant[name]");
-    let name = submitted_name.map_or_else(|| stored.name.clone(), str::to_string);
-    let website_url = if fields
-        .iter()
-        .any(|(key, _)| key == "family_merchant[website_url]")
-    {
-        non_blank(field(&fields, "family_merchant[website_url]")).map(str::to_string)
-    } else {
-        stored.website_url.clone()
+    // Sure's `update(merchant_params)` is a partial update: a field the form does not send keeps
+    // its stored value. The model writes the website as it is given, so the stored one is passed
+    // in here when the field is absent.
+    let name = field(&fields, "family_merchant[name]").unwrap_or(stored.name.as_str());
+    let website_url = match field(&fields, "family_merchant[website_url]") {
+        Some(submitted) => non_blank(Some(submitted)),
+        None => stored.website_url.as_deref(),
     };
     let form = MerchantForm {
-        name: &name,
+        name,
         color: non_blank(field(&fields, "family_merchant[color]")),
-        website_url: website_url.as_deref(),
+        website_url,
     };
     let return_to = field(&fields, "return_to");
     let back = safe_return_to(return_to).unwrap_or("/family_merchants");
     match merchant::update(&state.db, family, id, form).await {
         Ok(_) if accepts_turbo_stream(&headers) => Ok(http::turbo_stream_redirect(back)),
-        Ok(_) => {
-            let jar = http::cookies(&headers, &state);
-            Ok(http::redirect(
-                jar,
-                &Flash::notice(t("family_merchants.update.success")),
-                back,
-            ))
-        }
+        Ok(_) => Ok(http::redirect_with(
+            &headers,
+            &state,
+            back,
+            &Flash::notice(t("family_merchants.update.success")),
+        )),
         Err(TaxonomyError::NotFound) => Ok(StatusCode::NOT_FOUND.into_response()),
         Err(TaxonomyError::Database(error)) => Err(error.into()),
         Err(error) => {
@@ -289,12 +284,12 @@ pub async fn destroy(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Response, kernel::AppError> {
-    let jar = http::cookies(&headers, &state);
     match merchant::destroy(&state.db, current.family.id, id).await {
-        Ok(()) => Ok(http::redirect(
-            jar,
-            &Flash::notice(t("family_merchants.destroy.success")),
+        Ok(()) => Ok(http::redirect_with(
+            &headers,
+            &state,
             "/family_merchants",
+            &Flash::notice(t("family_merchants.destroy.success")),
         )),
         Err(TaxonomyError::NotFound) => Ok(StatusCode::NOT_FOUND.into_response()),
         Err(error) => Err(kernel::AppError(error.into())),
@@ -330,8 +325,8 @@ pub async fn perform_merge(
     Form(fields): Form<Fields>,
 ) -> Result<Response, kernel::AppError> {
     let family = current.family.id;
-    let jar = http::cookies(&headers, &state);
     let merge_path = "/family_merchants/merge";
+    let back_to_merge = |flash: &Flash| http::redirect_with(&headers, &state, merge_path, flash);
     let owned: Vec<Uuid> = merchant::list(&state.db, family)
         .await?
         .into_iter()
@@ -342,11 +337,9 @@ pub async fn perform_merge(
         .and_then(|raw| Uuid::parse_str(raw).ok())
         .filter(|id| owned.contains(id));
     let Some(target) = target else {
-        return Ok(http::redirect(
-            jar,
-            &Flash::alert(t("family_merchants.perform_merge.target_not_found")),
-            merge_path,
-        ));
+        return Ok(back_to_merge(&Flash::alert(t(
+            "family_merchants.perform_merge.target_not_found",
+        ))));
     };
     let sources: Vec<Uuid> = values(&fields, "source_ids[]")
         .into_iter()
@@ -354,33 +347,28 @@ pub async fn perform_merge(
         .filter(|id| owned.contains(id))
         .collect();
     if sources.is_empty() {
-        return Ok(http::redirect(
-            jar,
-            &Flash::alert(t("family_merchants.perform_merge.invalid_merchants")),
-            merge_path,
-        ));
+        return Ok(back_to_merge(&Flash::alert(t(
+            "family_merchants.perform_merge.invalid_merchants",
+        ))));
     }
 
     match merchant_merger::merge(&state.db, family, target, &sources).await {
-        Ok(0) => Ok(http::redirect(
-            jar,
-            &Flash::alert(t("family_merchants.perform_merge.no_merchants_selected")),
-            merge_path,
-        )),
+        Ok(0) => Ok(back_to_merge(&Flash::alert(t(
+            "family_merchants.perform_merge.no_merchants_selected",
+        )))),
         Ok(count) => {
             let message = t_with(
                 "family_merchants.perform_merge.success",
                 &[("count", &count)],
             );
-            Ok(http::redirect(
-                jar,
-                &Flash::notice(message),
+            Ok(http::redirect_with(
+                &headers,
+                &state,
                 "/family_merchants",
+                &Flash::notice(message),
             ))
         }
-        Err(TaxonomyError::Rejected(message)) => {
-            Ok(http::redirect(jar, &Flash::alert(message), merge_path))
-        }
+        Err(TaxonomyError::Rejected(message)) => Ok(back_to_merge(&Flash::alert(message))),
         Err(error) => Err(kernel::AppError(error.into())),
     }
 }

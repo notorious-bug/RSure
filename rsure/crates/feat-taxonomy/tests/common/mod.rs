@@ -397,7 +397,8 @@ pub fn is_unique_violation(error: &sqlx::Error) -> bool {
 }
 
 /// Masks the values a page renders per run (CSRF tokens, random element ids, signed stream
-/// sources), so snapshots of a page stay stable between runs.
+/// sources, the content digest of the compiled stylesheet, which changes with every class the
+/// templates use), so snapshots of a page stay stable between runs.
 pub fn redact_volatile(html: &str) -> String {
     [
         ("csrf-token\" content=\"", "CSRF_TOKEN"),
@@ -405,6 +406,7 @@ pub fn redact_volatile(html: &str) -> String {
         ("turbo-stream-source src=\"", "STREAM_SRC"),
         ("dialog-title-", "DIALOG_TITLE"),
         ("menu-", "MENU"),
+        ("/assets/tailwind-", "DIGEST.css"),
     ]
     .into_iter()
     .fold(html.to_string(), |page, (marker, placeholder)| {

@@ -24,7 +24,7 @@ use ui::i18n::t;
 use ui::layouts::Page;
 use uuid::Uuid;
 
-use crate::tags::http::{self, Shell};
+use crate::http::{self, Shell};
 
 /// The search parameters a merchant page carries (`params.fetch(:q).permit(...)`).
 const PERMITTED_Q: [&str; 10] = [
