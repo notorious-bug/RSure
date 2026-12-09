@@ -1,0 +1,139 @@
+//! Request and response helpers that the tags and merchants pages share: the submitted fields, the
+//! flash a redirect carries, Sure's `redirect_back_or_to`, and the layout choice (a Turbo Frame
+//! request renders the bare body, as `turbo_frame_request?` does in Sure).
+
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{Html as HtmlResponse, IntoResponse, Response};
+use axum_extra::extract::cookie::SignedCookieJar;
+use kernel::AppState;
+use kernel::auth::flash::{self, Flash};
+use kernel::auth::{CurrentUser, cookie_key};
+use ui::html::Html;
+use ui::layouts::{Layout, Page};
+
+/// The submitted form, as ordered pairs: nested keys such as `tag[name]` stay as they were sent.
+pub type Fields = Vec<(String, String)>;
+
+/// The last value submitted for `key`.
+pub fn field<'a>(fields: &'a Fields, key: &str) -> Option<&'a str> {
+    fields
+        .iter()
+        .rev()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.as_str())
+}
+
+/// Every value submitted for `key`, in order (`source_ids[]`).
+pub fn values<'a>(fields: &'a Fields, key: &str) -> Vec<&'a str> {
+    fields
+        .iter()
+        .filter(|(k, _)| k == key)
+        .map(|(_, v)| v.as_str())
+        .collect()
+}
+
+/// A submitted value that is present once blanks are dropped (Rails' `presence`).
+pub fn non_blank(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|v| !v.is_empty())
+}
+
+/// The flash cookie jar of the request.
+pub fn cookies(headers: &HeaderMap, state: &AppState) -> SignedCookieJar {
+    SignedCookieJar::from_headers(headers, cookie_key(&state.config.secret_key_base))
+}
+
+/// `redirect_to path, notice:` (or `alert:`): the redirect carries the flash to the next page.
+pub fn redirect(jar: SignedCookieJar, flash: &Flash, path: &str) -> Response {
+    (
+        flash::set(jar, flash),
+        (StatusCode::FOUND, [(header::LOCATION, path.to_string())]),
+    )
+        .into_response()
+}
+
+/// `redirect_back_or_to path`: back to the page on this host that sent the request.
+pub fn back_or(headers: &HeaderMap, fallback: &str) -> String {
+    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
+    let referer = headers.get(header::REFERER).and_then(|v| v.to_str().ok());
+    if let (Some(host), Some(referer)) = (host, referer)
+        && let Some(rest) = referer
+            .strip_prefix("http://")
+            .or_else(|| referer.strip_prefix("https://"))
+        && let Some(path) = rest.strip_prefix(host)
+        && path.starts_with('/')
+    {
+        return path.to_string();
+    }
+    fallback.to_string()
+}
+
+/// `safe_return_to`: a `return_to` that stays on this site, a path starting with one slash.
+pub fn safe_return_to(return_to: Option<&str>) -> Option<&str> {
+    let path = return_to?;
+    let unsafe_char = path.chars().any(|c| c.is_whitespace() || c.is_control());
+    (!unsafe_char && path.starts_with('/') && !path.starts_with("//") && !path.contains("://"))
+        .then_some(path)
+}
+
+/// Which layout a page renders in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shell {
+    /// `layout "application"`.
+    Application,
+    /// `render layout: "settings"`.
+    Settings,
+}
+
+/// The response for a page. Inside a Turbo Frame it is the bare body; otherwise the body goes
+/// into the layout. The flash the previous request left is shown and cleared on a full page only,
+/// so a frame never takes the notice meant for the page.
+pub async fn page(
+    state: &AppState,
+    current: &CurrentUser,
+    headers: &HeaderMap,
+    path: &str,
+    shell: Shell,
+    page: Page,
+    status: StatusCode,
+) -> Response {
+    if ui::context::turbo_frame_request_id().is_some() {
+        return (status, HtmlResponse(page.body.0)).into_response();
+    }
+    let jar = cookies(headers, state);
+    let (jar, notice) = flash::take(jar);
+    let layout = Layout::for_request(state, current)
+        .await
+        .path(path)
+        .flash(&notice);
+    let html: Html = match shell {
+        Shell::Application => layout.application(&page),
+        Shell::Settings => layout.settings(&page),
+    };
+    (jar, (status, HtmlResponse(html.0))).into_response()
+}
+
+/// A Turbo Stream response that redirects the browser (`turbo_stream.action(:redirect, path)`).
+pub fn turbo_stream_redirect(path: &str) -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/vnd.turbo-stream.html")],
+        format!("<turbo-stream action=\"redirect\" target=\"{path}\"></turbo-stream>"),
+    )
+        .into_response()
+}
+
+/// Whether the request accepts a Turbo Stream answer (Turbo's form submissions do).
+pub fn accepts_turbo_stream(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|accept| accept.contains("text/vnd.turbo-stream.html"))
+}
+
+/// A JSON error body with the Rails shape `{ "errors": [...] }`.
+pub fn json_errors(messages: &[String]) -> Response {
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        axum::Json(serde_json::json!({ "errors": messages })),
+    )
+        .into_response()
+}
