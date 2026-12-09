@@ -72,6 +72,20 @@ impl PeriodPicker {
         self
     }
 
+    /// Replaces the extra params on every preset link with owned pairs (nested params such as
+    /// `q[categories][]` are built at run time).
+    pub fn extra_params_owned(mut self, params: Params) -> Self {
+        self.extra_params = params;
+        self
+    }
+
+    /// Replaces the extra params on the custom row with owned pairs, as
+    /// [`custom_extra_params`](Self::custom_extra_params) does with static ones.
+    pub fn custom_extra_params_owned(mut self, params: Params) -> Self {
+        self.custom_extra_params = Some(params);
+        self
+    }
+
     /// Replaces the extra params on the custom row only.
     pub fn custom_extra_params(mut self, params: &[(&str, &str)]) -> Self {
         self.custom_extra_params = Some(
