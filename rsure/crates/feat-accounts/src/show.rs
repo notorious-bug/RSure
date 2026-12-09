@@ -182,6 +182,8 @@ async fn render_tab(
         family_id: current.family.id,
         account_id,
         query: params.to_vec(),
+        user_id: Some(current.user.id),
+        session_id: Some(current.session.id),
     };
     match tab.render(state.clone(), context).await {
         Ok(html) => Html::raw(html),

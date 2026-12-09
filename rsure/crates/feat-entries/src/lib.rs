@@ -1,17 +1,24 @@
 //! WS-11: transactions, valuations and the activity feed. See `rsure/plan/workstreams/` for the scope and the Sure files it ports.
 
+pub mod account_search;
 pub mod activity;
 pub mod bulk;
 pub mod form;
 pub mod index;
+pub mod per_page;
 pub mod service;
 pub mod valuation;
 
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use kernel::AppState;
 
 pub fn routes() -> axum::Router<AppState> {
     axum::Router::new()
+        .route(
+            "/accounts/{id}/activity_filters",
+            get(account_search::activity_filters_frame),
+        )
+        .route("/accounts/{id}/clear_filter", delete(account_search::clear_filter))
         .route("/valuations/new", get(valuation::new))
         .route("/valuations", post(valuation::create))
         .route(
