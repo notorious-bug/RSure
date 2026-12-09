@@ -1067,8 +1067,12 @@ name = "feat-taxonomy"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "chrono",
+ "insta",
  "kernel",
+ "scraper",
  "ui",
+ "uuid",
 ]
 
 [[package]]

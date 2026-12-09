@@ -89,7 +89,8 @@ fn count(html: &Html, selector: &str) -> usize {
 
 #[track_caller]
 fn one<'a>(dom: &'a Dom, selector: &str) -> ElementRef<'a> {
-    let mut found = dom.select(&sel(selector));
+    let parsed = sel(selector);
+    let mut found = dom.select(&parsed);
     let first = found.next().unwrap_or_else(|| panic!("no `{selector}`"));
     assert!(found.next().is_none(), "more than one `{selector}`");
     first
@@ -110,6 +111,10 @@ fn has_attr(el: ElementRef<'_>, name: &str) -> bool {
     el.value().attr(name).is_some()
 }
 
+fn has_class(el: ElementRef<'_>, class: &str) -> bool {
+    class_of(el).split_whitespace().any(|token| token == class)
+}
+
 fn class_of<'a>(el: ElementRef<'a>) -> &'a str {
     el.value().attr("class").unwrap_or("")
 }
@@ -121,7 +126,13 @@ fn category_fixture() -> Vec<Category> {
         category(1, "Shopping", None, "#4da568", "shopping-cart"),
         category(2, "food", None, "#db5a54", "utensils"),
         category(3, "Zebra", None, "#6471eb", "shopping-bag"),
-        category(4, "Groceries", Some(Uuid::from_u128(2)), "#db5a54", "shopping-bag"),
+        category(
+            4,
+            "Groceries",
+            Some(Uuid::from_u128(2)),
+            "#db5a54",
+            "shopping-bag",
+        ),
         category(5, "Coffee", Some(Uuid::from_u128(2)), "#db5a54", "coffee"),
         category(6, "Clothes", Some(Uuid::from_u128(1)), "#4da568", "shirt"),
     ]
@@ -134,16 +145,25 @@ fn category_select_trigger_is_labelled_and_controls_the_menu() {
     let trigger = one(&dom, "button#category_id_trigger");
 
     assert_eq!(attr(trigger, "data-category-select-target"), "button");
-    assert_eq!(attr(trigger, "data-action"), "click->category-select#toggle");
+    assert_eq!(
+        attr(trigger, "data-action"),
+        "click->category-select#toggle"
+    );
     assert_eq!(attr(trigger, "aria-haspopup"), "listbox");
     assert_eq!(attr(trigger, "aria-expanded"), "false");
-    assert_eq!(attr(trigger, "aria-controls"), "transaction_category_id_menu");
+    assert_eq!(
+        attr(trigger, "aria-controls"),
+        "transaction_category_id_menu"
+    );
     assert!(!has_attr(trigger, "disabled"));
 
     let menu = one(&dom, "div#transaction_category_id_menu");
     assert_eq!(attr(menu, "role"), "listbox");
     assert_eq!(attr(menu, "data-category-select-target"), "list");
-    assert_eq!(text_of(one(&dom, "label[for=transaction_category_id]")), "Category");
+    assert_eq!(
+        text_of(one(&dom, "label[for=transaction_category_id]")),
+        "Category"
+    );
 }
 
 #[test]
@@ -155,8 +175,14 @@ fn category_select_root_carries_the_controller_urls_and_flags() {
     let dom = dom(&html);
     let root = one(&dom, "div[data-controller=category-select]");
 
-    assert_eq!(attr(root, "data-category-select-create-url-value"), "/categories.json");
-    assert_eq!(attr(root, "data-category-select-default-color-value"), "#e99537");
+    assert_eq!(
+        attr(root, "data-category-select-create-url-value"),
+        "/categories.json"
+    );
+    assert_eq!(
+        attr(root, "data-category-select-default-color-value"),
+        "#e99537"
+    );
     assert_eq!(attr(root, "data-category-select-disabled-value"), "false");
     assert_eq!(attr(root, "data-category-select-auto-submit-value"), "true");
     assert_eq!(attr(root, "data-category-select-locked-value"), "true");
@@ -184,11 +210,17 @@ fn category_select_hidden_input_carries_the_selected_id() {
         .selected_id(Some(Uuid::from_u128(4)))
         .render();
     let dom = dom(&html);
-    let input = one(&dom, "input[type=hidden][data-category-select-target=hiddenInput]");
+    let input = one(
+        &dom,
+        "input[type=hidden][data-category-select-target=hiddenInput]",
+    );
 
     assert_eq!(attr(input, "name"), "transaction[category_id]");
     assert_eq!(attr(input, "value"), uuid_str(4));
-    assert_eq!(attr(input, "data-action"), "change->transaction-name-preview#update");
+    assert_eq!(
+        attr(input, "data-action"),
+        "change->transaction-name-preview#update"
+    );
 }
 
 #[test]
@@ -198,7 +230,13 @@ fn category_select_unselected_trigger_shows_the_prompt() {
     let container = one(&dom, "span[data-category-select-target=selectionContainer]");
 
     assert_eq!(text_of(container), "Select a Category");
-    assert_eq!(count(&html, "[data-testid=category-name]"), 0);
+    assert_eq!(
+        count(
+            &html,
+            "span[data-category-select-target=selectionContainer] [data-testid=category-name]"
+        ),
+        0
+    );
 }
 
 #[test]
@@ -229,7 +267,14 @@ fn category_select_groups_each_parent_before_its_subcategories_sorted_by_name() 
     // Parents sorted case-insensitively (food, Shopping, Zebra); children follow their parent.
     assert_eq!(
         names,
-        vec!["food", "Coffee", "Groceries", "Shopping", "Clothes", "Zebra"]
+        vec![
+            "food",
+            "Coffee",
+            "Groceries",
+            "Shopping",
+            "Clothes",
+            "Zebra"
+        ]
     );
 }
 
@@ -244,12 +289,15 @@ fn category_select_marks_subcategories_and_the_selected_option() {
     assert_eq!(attr(groceries, "role"), "option");
     assert_eq!(attr(groceries, "aria-selected"), "true");
     assert_eq!(attr(groceries, "data-value"), uuid_str(4));
-    assert!(class_of(groceries).contains("bg-container-inset"));
-    assert_eq!(count(&html, "[data-testid=category-select-subcategory-indicator]"), 3);
+    assert!(has_class(groceries, "bg-container-inset"));
+    assert_eq!(
+        count(&html, "[data-testid=category-select-subcategory-indicator]"),
+        3
+    );
 
     let food = one(&dom, &format!("button[data-category-id='{}']", uuid_str(2)));
     assert_eq!(attr(food, "aria-selected"), "false");
-    assert!(!class_of(food).contains("bg-container-inset"));
+    assert!(!has_class(food, "bg-container-inset"));
 }
 
 #[test]
@@ -263,7 +311,10 @@ fn category_select_blank_label_adds_an_empty_first_option() {
     assert_eq!(attr(blank, "data-category-name"), "Uncategorized picker");
     assert_eq!(attr(blank, "aria-selected"), "true");
     assert_eq!(
-        text_of(one(&dom, "button[data-category-id=''] [data-testid=category-name]")),
+        text_of(one(
+            &dom,
+            "button[data-category-id=''] [data-testid=category-name]"
+        )),
         "Uncategorized"
     );
 }
@@ -281,9 +332,15 @@ fn category_select_disabled_renders_disabled_controls_and_no_menu() {
         .render();
     let dom = dom(&html);
 
-    assert!(has_attr(one(&dom, "button#category_id_trigger"), "disabled"));
     assert!(has_attr(
-        one(&dom, "input[type=hidden][data-category-select-target=hiddenInput]"),
+        one(&dom, "button#category_id_trigger"),
+        "disabled"
+    ));
+    assert!(has_attr(
+        one(
+            &dom,
+            "input[type=hidden][data-category-select-target=hiddenInput]"
+        ),
         "disabled"
     ));
     assert_eq!(
@@ -323,7 +380,10 @@ fn category_select_parent_picker_lists_only_top_level_categories() {
         .collect();
     assert_eq!(parents, vec!["food", "Shopping", "Zebra"]);
     assert_eq!(
-        count(&html, "template[data-category-select-target=parentOptionTemplate]"),
+        count(
+            &html,
+            "template[data-category-select-target=parentOptionTemplate]"
+        ),
         1
     );
 }
@@ -379,14 +439,20 @@ fn tag_select_trigger_is_the_field_and_shows_the_placeholder() {
     assert_eq!(attr(trigger, "data-tag-select-target"), "button");
     assert!(class_of(trigger).contains("min-h-7"));
     assert_eq!(
-        text_of(one(&dom, "label.form-field__label[for=transaction_tag_ids]")),
+        text_of(one(
+            &dom,
+            "label.form-field__label[for=transaction_tag_ids]"
+        )),
         "Tags"
     );
 
     // The menu is the listbox the trigger controls.
     let menu_id = attr(trigger, "aria-controls");
     assert!(menu_id.starts_with("tag_select_transaction_tag_ids_"));
-    assert_eq!(attr(one(&dom, &format!("[id='{menu_id}']")), "role"), "listbox");
+    assert_eq!(
+        attr(one(&dom, &format!("[id='{menu_id}']")), "role"),
+        "listbox"
+    );
 
     let container = one(&dom, "span[data-tag-select-target=selectionContainer]");
     assert_eq!(attr(container, "data-placeholder"), "(none)");
@@ -397,7 +463,10 @@ fn tag_select_trigger_is_the_field_and_shows_the_placeholder() {
 fn tag_select_keeps_a_blank_hidden_input_for_an_empty_submit() {
     let html = TagSelect::new(&form(), tag_fixture(), vec![]).render();
     let dom = dom(&html);
-    let hidden = one(&dom, "div[data-tag-select-hidden-inputs] > input[type=hidden]");
+    let hidden = one(
+        &dom,
+        "div[data-tag-select-hidden-inputs] > input[type=hidden]",
+    );
 
     assert_eq!(attr(hidden, "name"), "transaction[tag_ids][]");
     assert_eq!(attr(hidden, "value"), "");
@@ -415,7 +484,7 @@ fn tag_select_options_mark_the_selected_tags() {
     assert_eq!(attr(business, "data-tag-color"), "#4da568");
     assert_eq!(attr(business, "data-filter-name"), "Business");
     assert_eq!(attr(business, "data-action"), "click->tag-select#toggleTag");
-    assert!(class_of(business).contains("bg-container-inset"));
+    assert!(has_class(business, "bg-container-inset"));
 
     let vacation = one(&dom, &format!("button[data-tag-id='{}']", uuid_str(1)));
     assert_eq!(attr(vacation, "aria-selected"), "false");
@@ -436,7 +505,10 @@ fn tag_select_has_a_create_row_hidden_until_a_search_matches_nothing() {
     assert_eq!(attr(create, "data-action"), "click->tag-select#createTag");
     assert!(text_of(create).starts_with("Create \""));
     assert_eq!(count(&html, "[data-tag-select-create-name]"), 1);
-    assert_eq!(count(&html, "p[data-tag-select-target=createError][role=alert]"), 0);
+    assert_eq!(
+        count(&html, "p[data-tag-select-target=createError][role=alert]"),
+        0
+    );
 }
 
 #[test]
@@ -447,7 +519,10 @@ fn tag_select_without_label_uses_aria_label_on_the_trigger() {
     let dom = dom(&html);
 
     assert_eq!(count(&html, "label.form-field__label"), 0);
-    assert_eq!(attr(one(&dom, "button#transaction_tag_ids"), "aria-label"), "Tags");
+    assert_eq!(
+        attr(one(&dom, "button#transaction_tag_ids"), "aria-label"),
+        "Tags"
+    );
 }
 
 #[test]
@@ -484,12 +559,15 @@ fn tag_select_disabled_has_no_menu_and_locked_styling() {
 
 #[test]
 fn tag_select_compact_uses_the_dense_trigger_height() {
-    let html = TagSelect::new(&form(), tag_fixture(), vec![]).compact(true).render();
+    let html = TagSelect::new(&form(), tag_fixture(), vec![])
+        .compact(true)
+        .render();
     let dom = dom(&html);
 
     assert!(class_of(one(&dom, "button#transaction_tag_ids")).contains("min-h-5"));
-    assert!(class_of(one(&dom, "span[data-tag-select-target=selectionContainer]"))
-        .contains("-my-0.5"));
+    assert!(
+        class_of(one(&dom, "span[data-tag-select-target=selectionContainer]")).contains("-my-0.5")
+    );
 }
 
 #[test]
@@ -546,8 +624,14 @@ fn merchant_select_root_carries_the_controller_urls() {
         "transaction[merchant_id]"
     );
     assert_eq!(attr(root, "data-merchant-select-disabled-value"), "false");
-    assert_eq!(attr(root, "data-merchant-select-auto-submit-value"), "false");
-    assert_eq!(attr(root, "data-merchant-select-menu-placement-value"), "auto");
+    assert_eq!(
+        attr(root, "data-merchant-select-auto-submit-value"),
+        "false"
+    );
+    assert_eq!(
+        attr(root, "data-merchant-select-menu-placement-value"),
+        "auto"
+    );
     assert_eq!(
         attr(root, "data-merchant-select-error-message-value"),
         "Could not create merchant"
@@ -567,7 +651,10 @@ fn merchant_select_trigger_shows_the_selected_merchant_or_the_blank_label() {
     let trigger = one(&dom, "button#transaction_merchant_id");
     assert_eq!(attr(trigger, "data-merchant-select-target"), "button");
     let menu_id = attr(trigger, "aria-controls");
-    assert_eq!(attr(one(&dom, &format!("[id='{menu_id}']")), "role"), "listbox");
+    assert_eq!(
+        attr(one(&dom, &format!("[id='{menu_id}']")), "role"),
+        "listbox"
+    );
     assert_eq!(
         text_of(one(
             &dom,
@@ -579,9 +666,10 @@ fn merchant_select_trigger_shows_the_selected_merchant_or_the_blank_label() {
     let blank = MerchantSelect::new(&form(), "merchant_id", merchant_fixture(), None)
         .include_blank("No merchant")
         .render();
+    let blank_dom = self::dom(&blank);
     assert_eq!(
         text_of(one(
-            &dom(&blank),
+            &blank_dom,
             "span[data-merchant-select-target=selectionContainer] span.text-secondary"
         )),
         "No merchant"
@@ -598,11 +686,17 @@ fn merchant_select_hidden_input_carries_the_selected_id() {
     )
     .render();
     let dom = dom(&html);
-    let input = one(&dom, "input[type=hidden][data-merchant-select-target=hiddenInput]");
+    let input = one(
+        &dom,
+        "input[type=hidden][data-merchant-select-target=hiddenInput]",
+    );
 
     assert_eq!(attr(input, "name"), "transaction[merchant_id]");
     assert_eq!(attr(input, "value"), uuid_str(1));
-    assert_eq!(attr(input, "data-action"), "change->transaction-name-preview#update");
+    assert_eq!(
+        attr(input, "data-action"),
+        "change->transaction-name-preview#update"
+    );
 }
 
 #[test]
@@ -611,7 +705,10 @@ fn merchant_select_renders_a_label_when_given() {
         .label("Merchant")
         .render();
     assert_eq!(
-        text_of(one(&dom(&with), "label.form-field__label[for=transaction_merchant_id]")),
+        text_of(one(
+            &dom(&with),
+            "label.form-field__label[for=transaction_merchant_id]"
+        )),
         "Merchant"
     );
 
@@ -633,7 +730,10 @@ fn merchant_select_options_mark_the_selected_merchant_and_escape_names() {
 
     let blank = one(&dom, "button[data-merchant-id='']");
     assert_eq!(attr(blank, "aria-selected"), "false");
-    assert_eq!(attr(blank, "data-action"), "click->merchant-select#selectOption");
+    assert_eq!(
+        attr(blank, "data-action"),
+        "click->merchant-select#selectOption"
+    );
     assert_eq!(attr(blank, "data-filter-name"), "None");
 
     let book = one(&dom, &format!("button[data-merchant-id='{}']", uuid_str(2)));
@@ -643,7 +743,10 @@ fn merchant_select_options_mark_the_selected_merchant_and_escape_names() {
     assert_eq!(
         text_of(one(
             &dom,
-            &format!("button[data-merchant-id='{}'] [data-merchant-select-name]", uuid_str(1))
+            &format!(
+                "button[data-merchant-id='{}'] [data-merchant-select-name]",
+                uuid_str(1)
+            )
         )),
         "Coffee Shop"
     );
@@ -657,7 +760,10 @@ fn merchant_select_disabled_has_no_menu() {
         .render();
     let dom = dom(&html);
 
-    assert!(has_attr(one(&dom, "button#transaction_merchant_id"), "disabled"));
+    assert!(has_attr(
+        one(&dom, "button#transaction_merchant_id"),
+        "disabled"
+    ));
     assert_eq!(count(&html, "[data-merchant-select-target=menu]"), 0);
 }
 
@@ -693,7 +799,10 @@ fn icon_picker_renders_one_radio_per_icon_wired_to_the_color_picker() {
     let html = icon_picker(None);
     let dom = dom(&html);
 
-    assert_eq!(count(&html, "input[type=radio][name='category[lucide_icon]']"), 3);
+    assert_eq!(
+        count(&html, "input[type=radio][name='category[lucide_icon]']"),
+        3
+    );
     let radio = one(&dom, "input[type=radio][value=shopping-bag]");
     assert_eq!(attr(radio, "id"), "category_lucide_icon_shopping_bag");
     assert_eq!(attr(radio, "data-color-icon-picker-target"), "icon");
@@ -721,7 +830,12 @@ fn icon_picker_labels_are_filterable_and_wrap_the_icon() {
 
     let label = one(&dom, "label.filterable-item[data-filter-name='plane']");
     assert!(class_of(label).contains("relative"));
-    assert!(label.select(&sel("input[type=radio] + div svg")).next().is_some());
+    assert!(
+        label
+            .select(&sel("input[type=radio] + div svg"))
+            .next()
+            .is_some()
+    );
     assert_eq!(count(&html, "label[data-filter-name]"), 3);
 }
 
@@ -767,7 +881,10 @@ fn category_badge_is_a_truncating_pill_with_the_category_color_and_icon() {
 fn category_badge_translates_the_default_category_names() {
     let groceries = category(1, "Groceries", None, "#407706", "shopping-bag");
     assert_eq!(badges::display_name(&groceries), "Groceries");
-    assert_eq!(badges::display_name(&badges::uncategorized()), "Uncategorized");
+    assert_eq!(
+        badges::display_name(&badges::uncategorized()),
+        "Uncategorized"
+    );
 }
 
 #[test]
@@ -777,9 +894,11 @@ fn category_badge_mobile_shows_the_icon_only_when_there_is_one() {
 
     let without = badges::category_badge_mobile(&category(1, "Coffee", None, "#db5a54", ""));
     assert_eq!(count(&without, "span.lg\\:hidden svg"), 0);
-    assert!(without
-        .as_str()
-        .contains("color-mix(in oklab, #db5a54 10%, transparent)"));
+    assert!(
+        without
+            .as_str()
+            .contains("color-mix(in oklab, #db5a54 10%, transparent)")
+    );
 }
 
 #[test]
@@ -835,9 +954,11 @@ fn tag_summary_has_no_add_affordance_when_read_only_or_mobile() {
 
     let mobile = badges::tag_summary(&[], Uuid::from_u128(77), SummaryVariant::Mobile, true);
     assert_eq!(count(&mobile, "span.sr-only"), 0);
-    assert!(mobile
-        .as_str()
-        .contains(&format!("tag_summary_mobile_transaction_{}", uuid_str(77))));
+    assert!(
+        mobile
+            .as_str()
+            .contains(&format!("tag_summary_mobile_transaction_{}", uuid_str(77)))
+    );
 }
 
 #[test]
@@ -863,9 +984,15 @@ fn tag_summary_with_several_tags_renders_full_pills_and_a_compact_fallback() {
     let dom = dom(&html);
 
     one(&dom, "span[data-controller=tag-fit]");
-    assert!(has_attr(one(&dom, "span[data-tag-fit-target=full]"), "hidden"));
+    assert!(has_attr(
+        one(&dom, "span[data-tag-fit-target=full]"),
+        "hidden"
+    ));
     assert_eq!(
-        count(&html, "span[data-tag-fit-target=compact] [data-tag-summary-tooltip]"),
+        count(
+            &html,
+            "span[data-tag-fit-target=compact] [data-tag-summary-tooltip]"
+        ),
         1
     );
 
@@ -889,7 +1016,10 @@ fn tag_summary_tooltip_shows_letter_badges_and_overflow_count() {
     let dom = dom(&html);
 
     // Beyond three tags only the first two letters show, plus a "+2" count.
-    let initials: Vec<String> = dom.select(&sel("span[data-tag-initial]")).map(text_of).collect();
+    let initials: Vec<String> = dom
+        .select(&sel("span[data-tag-initial]"))
+        .map(text_of)
+        .collect();
     assert_eq!(initials, vec!["A", "B"]);
     assert_eq!(text_of(one(&dom, "span.text-xs.font-medium")), "+2");
     assert_eq!(
