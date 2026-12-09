@@ -111,7 +111,7 @@ async fn valuation(app: &SignedIn, account: Uuid, date: NaiveDate, amount: &str)
     .unwrap()
 }
 
-async fn food_and_drink(app: &SignedIn) -> Uuid {
+async fn food_and_drink(_app: &SignedIn) -> Uuid {
     identify("food_and_drink")
 }
 
