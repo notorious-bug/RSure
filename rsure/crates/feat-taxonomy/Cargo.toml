@@ -12,9 +12,12 @@ chrono.workspace = true
 rust_decimal.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
+ui.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+insta.workspace = true
+scraper.workspace = true
 tokio.workspace = true
 
 [lints]

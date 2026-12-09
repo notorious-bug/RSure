@@ -1068,11 +1068,14 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "chrono",
+ "insta",
  "kernel",
  "rust_decimal",
+ "scraper",
  "sqlx",
  "thiserror",
  "tokio",
+ "ui",
  "uuid",
 ]
 
