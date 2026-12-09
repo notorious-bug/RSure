@@ -621,11 +621,11 @@ pub async fn index(
 ) -> Result<Response, kernel::AppError> {
     // Sure's TransactionsController#store_params!: a visit with no query goes back to the page
     // size the user last chose, here or on an account's activity.
-    if pairs.is_empty() {
-        if let Some(stored) = per_page::remembered(&state, Some(current.session.id)).await? {
-            let location = format!("/transactions?page=1&per_page={stored}");
-            return Ok((StatusCode::FOUND, [(header::LOCATION, location)]).into_response());
-        }
+    if pairs.is_empty()
+        && let Some(stored) = per_page::remembered(&state, Some(current.session.id)).await?
+    {
+        let location = format!("/transactions?page=1&per_page={stored}");
+        return Ok((StatusCode::FOUND, [(header::LOCATION, location)]).into_response());
     }
     if account_search::value(&pairs, "per_page").is_some() {
         let (_, size) = paging(&pairs);
@@ -879,7 +879,11 @@ struct IndexView {
 
 /// The predicates of the list's filters on the entries, transaction joins and aliases as push_scope sets them up:
 /// shared with the account activity feed, which joins the same tables under the same names.
-pub(crate) fn push_filter_predicates(qb: &mut QueryBuilder<Postgres>, family_id: Uuid, filters: &Filters) {
+pub(crate) fn push_filter_predicates(
+    qb: &mut QueryBuilder<Postgres>,
+    family_id: Uuid,
+    filters: &Filters,
+) {
     if !filters.search.is_empty() {
         // Sure's EntrySearch.apply_search_filter: a case-insensitive match on the name or the
         // notes, or on the merchant's name when `search_merchant_names` is on.

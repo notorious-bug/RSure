@@ -33,7 +33,13 @@ pub fn register(hooks: &mut Hooks) {
 
 /// Sure's `Account#balance_type` of `:non_cash`: their feed has no scheduled-flow projection, and
 /// a linked one does not hide their balance updates.
-pub(crate) const NON_CASH_TYPES: [&str; 5] = ["Property", "Vehicle", "OtherAsset", "Loan", "OtherLiability"];
+pub(crate) const NON_CASH_TYPES: [&str; 5] = [
+    "Property",
+    "Vehicle",
+    "OtherAsset",
+    "Loan",
+    "OtherLiability",
+];
 
 /// Liabilities owe more as their balance grows, so a scheduled charge adds to it.
 const LIABILITY_TYPES: [&str; 3] = ["CreditCard", "Loan", "OtherLiability"];
@@ -69,7 +75,6 @@ struct ActivityView {
     popover: Html,
     badges: Html,
     days: Vec<Day>,
-    empty_label: String,
     projected_label: String,
     pagination: Html,
     no_entries_label: String,
@@ -137,7 +142,9 @@ pub async fn render_at(
             .flatten();
     let today = kernel::period::today_in_at(timezone.as_deref().unwrap_or(""), now);
 
-    let Some(account) = account_search::account_row(&state, context.family_id, context.account_id).await? else {
+    let Some(account) =
+        account_search::account_row(&state, context.family_id, context.account_id).await?
+    else {
         return Ok(String::new());
     };
     let AccountRow {
@@ -158,10 +165,10 @@ pub async fn render_at(
     // The page size: the one in the request (remembered), else the one remembered on the session.
     let explicit_per_page = account_search::value(&context.query, "per_page").is_some();
     let mut query = context.query.clone();
-    if !explicit_per_page {
-        if let Some(remembered) = per_page::remembered(&state, context.session_id).await? {
-            query.push(("per_page".to_string(), remembered));
-        }
+    if !explicit_per_page
+        && let Some(remembered) = per_page::remembered(&state, context.session_id).await?
+    {
+        query.push(("per_page".to_string(), remembered));
     }
     let (page, per_page_size) = paging(&query);
     if explicit_per_page {
@@ -243,7 +250,10 @@ pub async fn render_at(
     let mut pagination = Pagination::new(Pagy::new(total as u64, page, per_page_size))
         .path(&format!("/accounts/{}", context.account_id))
         .param("tab", "activity");
-    for (key, value) in query.iter().filter(|(key, _)| key != "page" && key != "tab") {
+    for (key, value) in query
+        .iter()
+        .filter(|(key, _)| key != "page" && key != "tab")
+    {
         pagination = pagination.param(key, value);
     }
 
@@ -251,13 +261,14 @@ pub async fn render_at(
         frame_id: format!("entries_account_{}", context.account_id),
         account_id: context.account_id.to_string(),
         title: t("accounts.show.activity.title"),
-        search: account_search::value(&context.query, "q[search]").unwrap_or_default().to_string(),
+        search: account_search::value(&context.query, "q[search]")
+            .unwrap_or_default()
+            .to_string(),
         search_placeholder: t("accounts.show.activity.search.placeholder"),
         chart_fields: chart_fields(&context.query),
         popover: filter_popover(&context, linked),
         badges: badges_html(&context, linked),
         days,
-        empty_label: t("entries.empty.title"),
         projected_label: t("UI.account.activity_date.projected"),
         pagination: pagination.render(),
         no_entries_label: t("accounts.show.activity.no_entries"),
@@ -291,7 +302,8 @@ fn push_scope(
     .push(" AND e.account_id = ")
     .push_bind(context.account_id)
     .push(" AND e.entryable_type IN ('Transaction', 'Valuation')");
-    if !filters.types.is_empty() || !filters.categories.is_empty() || !filters.merchants.is_empty() {
+    if !filters.types.is_empty() || !filters.categories.is_empty() || !filters.merchants.is_empty()
+    {
         qb.push(" AND e.entryable_type = 'Transaction'");
     }
     index::push_filter_predicates(qb, context.family_id, filters);
@@ -430,7 +442,7 @@ fn filter_popover(context: &AccountContext, linked: bool) -> Html {
         .set("class", "btn btn--outline");
     let trigger = format!(
         "<button {}>{}{}</button>",
-        button.to_string(),
+        button,
         icon("list-filter").0,
         escape(&t("accounts.show.activity.filter"))
     );
@@ -446,7 +458,8 @@ fn filter_popover(context: &AccountContext, linked: bool) -> Html {
 
 /// The query's filters as hidden inputs, the search itself left to the search box.
 fn active_filter_fields(query: &[(String, String)]) -> Vec<(String, String)> {
-    let has_amount = account_search::value(query, "q[amount]").is_some_and(|value| !value.is_empty());
+    let has_amount =
+        account_search::value(query, "q[amount]").is_some_and(|value| !value.is_empty());
     query
         .iter()
         .filter(|(key, value)| {
@@ -458,9 +471,9 @@ fn active_filter_fields(query: &[(String, String)]) -> Vec<(String, String)> {
                 && !value.is_empty()
         })
         .chain(
-            query
-                .iter()
-                .filter(|(key, value)| key == "q[amount_operator]" && has_amount && !value.is_empty()),
+            query.iter().filter(|(key, value)| {
+                key == "q[amount_operator]" && has_amount && !value.is_empty()
+            }),
         )
         .cloned()
         .collect()

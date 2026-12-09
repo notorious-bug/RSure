@@ -6,7 +6,10 @@ use kernel::AppState;
 use uuid::Uuid;
 
 /// The size stored on the session, if the user has chosen one.
-pub async fn remembered(state: &AppState, session_id: Option<Uuid>) -> sqlx::Result<Option<String>> {
+pub async fn remembered(
+    state: &AppState,
+    session_id: Option<Uuid>,
+) -> sqlx::Result<Option<String>> {
     let Some(session_id) = session_id else {
         return Ok(None);
     };
@@ -20,7 +23,11 @@ pub async fn remembered(state: &AppState, session_id: Option<Uuid>) -> sqlx::Res
 }
 
 /// Stores the size the user chose, merging it into the session's stored list parameters.
-pub async fn remember(state: &AppState, session_id: Option<Uuid>, per_page: u32) -> sqlx::Result<()> {
+pub async fn remember(
+    state: &AppState,
+    session_id: Option<Uuid>,
+    per_page: u32,
+) -> sqlx::Result<()> {
     let Some(session_id) = session_id else {
         return Ok(());
     };

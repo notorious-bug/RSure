@@ -22,7 +22,13 @@ pub(crate) const UNCATEGORIZED_VALUE: &str = "__uncategorized__";
 pub(crate) const NO_MERCHANT_VALUE: &str = "__no_merchant__";
 
 /// Filters whose query values are a list (`q[name][]`), and which a clear removes one value of.
-const LIST_KEYS: [&str; 5] = ["categories", "merchants", "types", "tags", "reconcile_status"];
+const LIST_KEYS: [&str; 5] = [
+    "categories",
+    "merchants",
+    "types",
+    "tags",
+    "reconcile_status",
+];
 
 /// The account fields the activity reads: its type, currency, current balance, and whether a bank
 /// link (or a provider row) makes it synced.
@@ -34,7 +40,11 @@ pub struct AccountRow {
 }
 
 /// The account of `family_id` with `account_id`, or None when it is another family's.
-pub async fn account_row(state: &AppState, family_id: Uuid, account_id: Uuid) -> sqlx::Result<Option<AccountRow>> {
+pub async fn account_row(
+    state: &AppState,
+    family_id: Uuid,
+    account_id: Uuid,
+) -> sqlx::Result<Option<AccountRow>> {
     let row: Option<(String, String, Option<Decimal>, bool)> = sqlx::query_as(
         "SELECT a.accountable_type, a.currency, a.balance, \
            (a.plaid_account_id IS NOT NULL OR a.simplefin_account_id IS NOT NULL \
@@ -45,12 +55,14 @@ pub async fn account_row(state: &AppState, family_id: Uuid, account_id: Uuid) ->
     .bind(family_id)
     .fetch_optional(&state.db)
     .await?;
-    Ok(row.map(|(accountable_type, currency, balance, linked)| AccountRow {
-        accountable_type,
-        currency,
-        balance,
-        linked,
-    }))
+    Ok(
+        row.map(|(accountable_type, currency, balance, linked)| AccountRow {
+            accountable_type,
+            currency,
+            balance,
+            linked,
+        }),
+    )
 }
 
 /// The last value of a query key, as the page reads it.
@@ -109,7 +121,10 @@ pub fn badges(account_id: Uuid, request: &[(String, String)], linked: bool) -> V
         badge(
             "start_date",
             start,
-            t_with("transactions.searches.filters.badge.on_or_after", &[("date", &start as &dyn std::fmt::Display)]),
+            t_with(
+                "transactions.searches.filters.badge.on_or_after",
+                &[("date", &start as &dyn std::fmt::Display)],
+            ),
         );
     }
     let end = value(request, "q[end_date]").unwrap_or_default();
@@ -117,7 +132,10 @@ pub fn badges(account_id: Uuid, request: &[(String, String)], linked: bool) -> V
         badge(
             "end_date",
             end,
-            t_with("transactions.searches.filters.badge.on_or_before", &[("date", &end as &dyn std::fmt::Display)]),
+            t_with(
+                "transactions.searches.filters.badge.on_or_before",
+                &[("date", &end as &dyn std::fmt::Display)],
+            ),
         );
     }
     let amount = value(request, "q[amount]").unwrap_or_default();
@@ -153,7 +171,11 @@ pub fn badges(account_id: Uuid, request: &[(String, String)], linked: bool) -> V
     }
     if !linked {
         for status in request_values(request, "q[reconcile_status][]") {
-            badge("reconcile_status", status, t(&format!("transactions.reconcile.statuses.{status}")));
+            badge(
+                "reconcile_status",
+                status,
+                t(&format!("transactions.reconcile.statuses.{status}")),
+            );
         }
     }
     if value(request, "q[balance_updates]") == Some("show") {
@@ -226,7 +248,12 @@ async fn merchant_names(state: &AppState, family_id: Uuid) -> sqlx::Result<Vec<S
 
 /// Whether the account has balance updates to offer as a filter: a linked, cash-based account with
 /// a reconciliation valuation (Sure's `offers_balance_updates_filter?`).
-pub async fn offers_balance_updates(state: &AppState, account_id: Uuid, non_cash: bool, linked: bool) -> sqlx::Result<bool> {
+pub async fn offers_balance_updates(
+    state: &AppState,
+    account_id: Uuid,
+    non_cash: bool,
+    linked: bool,
+) -> sqlx::Result<bool> {
     if !linked || non_cash {
         return Ok(false);
     }
@@ -262,35 +289,74 @@ pub async fn menu(
     always_shown: bool,
 ) -> sqlx::Result<Html> {
     let non_cash = crate::activity::NON_CASH_TYPES.contains(&account.accountable_type.as_str());
-    let balance_updates = offers_balance_updates(state, account_id, non_cash, account.linked).await?;
+    let balance_updates =
+        offers_balance_updates(state, account_id, non_cash, account.linked).await?;
 
     // Sure's filters, minus the account, AI and attachment filters the activity leaves out, and
     // the status filter, which the Rust entries do not carry yet.
     let mut filters: Vec<(&str, &str, &str)> = vec![
-        ("date_filter", "transactions.search.filters.date", "calendar"),
+        (
+            "date_filter",
+            "transactions.search.filters.date",
+            "calendar",
+        ),
         ("type_filter", "transactions.search.filters.type", "tag"),
     ];
     if !account.linked {
-        filters.push(("reconcile_status_filter", "transactions.search.filters.reconcile_status", "check-circle"));
+        filters.push((
+            "reconcile_status_filter",
+            "transactions.search.filters.reconcile_status",
+            "check-circle",
+        ));
     }
     filters.extend([
-        ("amount_filter", "transactions.search.filters.amount", "hash"),
-        ("category_filter", "transactions.search.filters.category", "shapes"),
+        (
+            "amount_filter",
+            "transactions.search.filters.amount",
+            "hash",
+        ),
+        (
+            "category_filter",
+            "transactions.search.filters.category",
+            "shapes",
+        ),
         ("tag_filter", "transactions.search.filters.tag", "tags"),
-        ("merchant_filter", "transactions.search.filters.merchant", "store"),
+        (
+            "merchant_filter",
+            "transactions.search.filters.merchant",
+            "store",
+        ),
     ]);
     if balance_updates {
-        filters.push(("balance_updates_filter", "transactions.search.filters.balance_updates", "scale"));
+        filters.push((
+            "balance_updates_filter",
+            "transactions.search.filters.balance_updates",
+            "scale",
+        ));
     }
 
     let mut tabs = Tabs::new(filters[0].0);
     for (key, label_key, _icon) in &filters {
         let label = t(label_key);
         tabs = tabs
-            .button_with_classes(key, &label, "w-full px-3 py-2 flex gap-2 items-center rounded-md")
+            .button_with_classes(
+                key,
+                &label,
+                "w-full px-3 py-2 flex gap-2 items-center rounded-md",
+            )
             .panel(
                 key,
-                Html::raw(panel(state, family_id, key, account, request, show_balance_updates, always_shown).await?),
+                Html::raw(
+                    panel(
+                        state,
+                        family_id,
+                        key,
+                        request,
+                        show_balance_updates,
+                        always_shown,
+                    )
+                    .await?,
+                ),
             );
     }
 
@@ -322,7 +388,6 @@ async fn panel(
     state: &AppState,
     family_id: Uuid,
     key: &str,
-    account: &AccountRow,
     request: &[(String, String)],
     show_balance_updates: bool,
     always_shown: bool,
@@ -344,28 +409,51 @@ async fn panel(
             .iter()
             .map(|kind| {
                 let label = t(&format!("transactions.searches.filters.type_filter.{kind}"));
-                checkbox("q[types][]", kind, &label, is_selected(request, "q[types][]", kind))
+                checkbox(
+                    "q[types][]",
+                    kind,
+                    &label,
+                    is_selected(request, "q[types][]", kind),
+                )
             })
             .collect(),
         "reconcile_status_filter" => RECONCILE_STATUSES
             .iter()
             .map(|status| {
                 let label = t(&format!("transactions.reconcile.statuses.{status}"));
-                checkbox("q[reconcile_status][]", status, &label, is_selected(request, "q[reconcile_status][]", status))
+                checkbox(
+                    "q[reconcile_status][]",
+                    status,
+                    &label,
+                    is_selected(request, "q[reconcile_status][]", status),
+                )
             })
             .collect(),
         "amount_filter" => {
             let current = value(request, "q[amount_operator]").unwrap_or("equal");
             let options: String = [
-                ("equal", t("transactions.searches.filters.amount_filter.equal_to")),
-                ("greater", t("transactions.searches.filters.amount_filter.greater_than")),
-                ("less", t("transactions.searches.filters.amount_filter.less_than")),
+                (
+                    "equal",
+                    t("transactions.searches.filters.amount_filter.equal_to"),
+                ),
+                (
+                    "greater",
+                    t("transactions.searches.filters.amount_filter.greater_than"),
+                ),
+                (
+                    "less",
+                    t("transactions.searches.filters.amount_filter.less_than"),
+                ),
             ]
             .iter()
             .map(|(operator, label)| {
                 format!(
                     "<option value=\"{operator}\"{}>{}</option>",
-                    if *operator == current { " selected" } else { "" },
+                    if *operator == current {
+                        " selected"
+                    } else {
+                        ""
+                    },
                     escape(label)
                 )
             })
@@ -375,7 +463,9 @@ async fn panel(
                 "<div class=\"p-2 flex gap-2\"><select name=\"q[amount_operator]\" class=\"select\">{options}</select>\
                  <input type=\"number\" step=\"0.01\" name=\"q[amount]\" value=\"{}\" class=\"input\" placeholder=\"{}\"></div>",
                 escape(amount),
-                escape(&t("transactions.searches.filters.amount_filter.placeholder")),
+                escape(&t(
+                    "transactions.searches.filters.amount_filter.placeholder"
+                )),
             )
         }
         "category_filter" => {
@@ -386,7 +476,12 @@ async fn panel(
                 is_selected(request, "q[categories][]", UNCATEGORIZED_VALUE),
             );
             for name in category_names(state, family_id).await? {
-                html.push_str(&checkbox("q[categories][]", &name, &name, is_selected(request, "q[categories][]", &name)));
+                html.push_str(&checkbox(
+                    "q[categories][]",
+                    &name,
+                    &name,
+                    is_selected(request, "q[categories][]", &name),
+                ));
             }
             html
         }
@@ -398,12 +493,19 @@ async fn panel(
                 is_selected(request, "q[merchants][]", NO_MERCHANT_VALUE),
             );
             for name in merchant_names(state, family_id).await? {
-                html.push_str(&checkbox("q[merchants][]", &name, &name, is_selected(request, "q[merchants][]", &name)));
+                html.push_str(&checkbox(
+                    "q[merchants][]",
+                    &name,
+                    &name,
+                    is_selected(request, "q[merchants][]", &name),
+                ));
             }
             html
         }
         "balance_updates_filter" => {
-            let checked = always_shown || show_balance_updates || value(request, "q[balance_updates]") == Some("show");
+            let checked = always_shown
+                || show_balance_updates
+                || value(request, "q[balance_updates]") == Some("show");
             let disabled = if always_shown { " disabled" } else { "" };
             let hint = if always_shown {
                 t("transactions.searches.filters.balance_updates_filter.always_shown")
@@ -414,7 +516,9 @@ async fn panel(
                 "<div class=\"p-2 space-y-3\"><label class=\"flex items-center gap-3 text-sm text-primary\"><input type=\"checkbox\" name=\"q[balance_updates]\" value=\"show\"{}{disabled} class=\"checkbox checkbox--light\"> <span>{}</span></label>\
                  <p class=\"text-secondary text-sm\">{}</p></div>",
                 if checked { " checked" } else { "" },
-                escape(&t("transactions.searches.filters.balance_updates_filter.show")),
+                escape(&t(
+                    "transactions.searches.filters.balance_updates_filter.show"
+                )),
                 escape(&hint),
             )
         }
@@ -433,8 +537,18 @@ pub async fn activity_filters_frame(
     let Some(account) = account_row(&state, current.family.id, id).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
-    let (always_shown, show) = crate::activity::preference(&state, Some(current.user.id), &query).await?;
-    let html = menu(&state, current.family.id, id, &account, &query, show, always_shown).await?;
+    let (always_shown, show) =
+        crate::activity::preference(&state, Some(current.user.id), &query).await?;
+    let html = menu(
+        &state,
+        current.family.id,
+        id,
+        &account,
+        &query,
+        show,
+        always_shown,
+    )
+    .await?;
     Ok(HtmlResponse(html.0).into_response())
 }
 
@@ -491,8 +605,6 @@ fn without_cleared_filter(search: &mut Vec<(String, String)>, key: &str, filter_
         search.retain(|(name, _)| name != "q[amount_operator]");
     }
 }
-
-
 
 /// Whether the query already carries `value` for the list filter `key`.
 fn is_selected(request: &[(String, String)], key: &str, value: &str) -> bool {

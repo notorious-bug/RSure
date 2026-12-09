@@ -18,7 +18,10 @@ pub fn routes() -> axum::Router<AppState> {
             "/accounts/{id}/activity_filters",
             get(account_search::activity_filters_frame),
         )
-        .route("/accounts/{id}/clear_filter", delete(account_search::clear_filter))
+        .route(
+            "/accounts/{id}/clear_filter",
+            delete(account_search::clear_filter),
+        )
         .route("/valuations/new", get(valuation::new))
         .route("/valuations", post(valuation::create))
         .route(
