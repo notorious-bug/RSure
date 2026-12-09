@@ -66,6 +66,40 @@ async fn create_and_sync_keeps_a_depository_accounts_opening_balance_date() {
     assert_eq!(date, opening);
 }
 
+/// Sure's `create_and_sync treats a zero initial balance as a real opening balance`, on the one
+/// manual type that takes an initial balance: a vehicle's purchase price. Zero is a price, so the
+/// opening anchor holds it and today's entered balance is a separate reading.
+#[tokio::test]
+async fn create_and_sync_treats_a_zero_initial_balance_as_a_real_opening_balance() {
+    let app = SignedIn::new().await;
+    let today = chrono::Utc::now().date_naive();
+
+    let response = app
+        .send(
+            Method::POST,
+            "/vehicles",
+            "account[name]=Zero purchase&account[balance]=8000&account[currency]=USD\
+             &account[opening_balance_date]=2025-01-15&account[accountable_attributes][initial_balance]=0",
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::FOUND);
+    let (date, amount, _) = opening_anchor(&app, "Zero purchase").await;
+    assert_eq!(amount, Decimal::ZERO);
+    assert_eq!(date, NaiveDate::from_ymd_opt(2025, 1, 15).unwrap());
+    let current: Decimal = sqlx::query_scalar(
+        "SELECT e.amount FROM entries e \
+           JOIN valuations v ON v.id = e.entryable_id \
+           JOIN accounts a ON a.id = e.account_id \
+          WHERE a.name = 'Zero purchase' AND v.kind = 'reconciliation' AND e.date = $1",
+    )
+    .bind(today)
+    .fetch_one(&*app.db)
+    .await
+    .unwrap();
+    assert_eq!(current, Decimal::from(8000));
+}
+
 #[tokio::test]
 async fn create_and_sync_uses_provided_opening_balance_date() {
     let app = SignedIn::new().await;
