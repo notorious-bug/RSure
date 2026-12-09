@@ -11,7 +11,7 @@ use ui::{
 };
 use uuid::Uuid;
 
-use super::{field_label, menu_id};
+use super::{field_label, menu_id, next_instance};
 
 /// `Tag::COLORS.first`, the color a tag created inline starts with.
 const DEFAULT_COLOR: &str = "#e99537";
@@ -31,6 +31,8 @@ pub struct TagSelect {
     menu_placement: String,
     offset: i32,
     compact: bool,
+    /// Makes this picker's menu id unique (see `menu_id`).
+    instance: u64,
 }
 
 impl TagSelect {
@@ -49,6 +51,7 @@ impl TagSelect {
             menu_placement: "auto".into(),
             offset: 6,
             compact: false,
+            instance: next_instance(),
         }
     }
 
@@ -110,7 +113,7 @@ impl TagSelect {
     pub fn render(&self) -> Html {
         let field_name = format!("{}[]", self.form.field_name(&self.attribute));
         let field_id = self.form.field_id(&self.attribute);
-        let menu_id = menu_id("tag_select_", &field_name);
+        let menu_id = menu_id("tag_select_", &field_name, self.instance);
         let label = self
             .label
             .clone()
@@ -267,8 +270,8 @@ impl TagSelect {
     }
 }
 
-/// One tag in the list, with the check mark and the tag's pill.
-fn option(tag: &Tag, selected: bool) -> Html {
+/// One tag in the list, with the check mark and the tag's pill (`DS::TagSelect`'s option).
+pub fn option(tag: &Tag, selected: bool) -> Html {
     let name = tag.name.clone().unwrap_or_default();
     let class = class_names([
         "filterable-item text-primary text-sm cursor-pointer flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-container-inset-hover",

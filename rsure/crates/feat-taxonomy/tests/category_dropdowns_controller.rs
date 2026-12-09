@@ -3,7 +3,7 @@
 
 mod common;
 
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use common::{SignedIn, body, document, select_attr, select_count};
 use kernel::test_support::identify;
 use uuid::Uuid;
@@ -244,6 +244,55 @@ async fn offers_only_top_level_categories_as_parents_for_a_new_subcategory() {
         ),
         0
     );
+}
+
+#[tokio::test]
+async fn offers_a_transfer_match_only_for_a_transaction_that_is_not_a_transfer() {
+    let app = SignedIn::admin().await;
+    let link = |entry: Uuid| format!("a[href='/transactions/{entry}/transfer_match/new']");
+
+    let entry = entry_of(&app, identify("one")).await;
+    let response = app
+        .get(&format!(
+            "/category/dropdown?transaction_id={}",
+            identify("one")
+        ))
+        .await;
+    let html = document(&body(response).await);
+    assert_eq!(select_count(&html, &link(entry)), 1);
+
+    sqlx::query("UPDATE transactions SET kind = 'funds_movement' WHERE id = $1")
+        .bind(identify("one"))
+        .execute(&*app.db)
+        .await
+        .unwrap();
+    let response = app
+        .get(&format!(
+            "/category/dropdown?transaction_id={}",
+            identify("one")
+        ))
+        .await;
+    let html = document(&body(response).await);
+    assert_eq!(select_count(&html, &link(entry)), 0);
+}
+
+#[tokio::test]
+async fn assigning_a_transaction_of_another_family_is_not_found_and_writes_nothing() {
+    let app = SignedIn::admin().await;
+    let outside = Uuid::from_u128(0x0bad);
+    let category = identify("food_and_drink");
+
+    let response = app
+        .send(
+            Method::PATCH,
+            &format!("/transactions/{outside}/category"),
+            &format!(
+                "entry[entryable_attributes][id]={outside}&entry[entryable_attributes][category_id]={category}"
+            ),
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

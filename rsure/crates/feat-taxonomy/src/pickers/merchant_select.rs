@@ -11,7 +11,7 @@ use ui::{
 };
 use uuid::Uuid;
 
-use super::{field_label, menu_id};
+use super::{field_label, menu_id, next_instance};
 
 const MENU_PLACEMENTS: [&str; 3] = ["auto", "down", "up"];
 
@@ -26,6 +26,8 @@ pub struct MerchantSelect {
     menu_placement: String,
     label: Option<String>,
     include_blank: Option<String>,
+    /// Makes this picker's menu id unique (see `menu_id`).
+    instance: u64,
 }
 
 impl MerchantSelect {
@@ -46,6 +48,7 @@ impl MerchantSelect {
             menu_placement: "auto".into(),
             label: None,
             include_blank: None,
+            instance: next_instance(),
         }
     }
 
@@ -90,7 +93,7 @@ impl MerchantSelect {
     pub fn render(&self) -> Html {
         let field_name = self.form.field_name(&self.method);
         let field_id = self.form.field_id(&self.method);
-        let menu_id = menu_id("merchant_select_", &field_name);
+        let menu_id = menu_id("merchant_select_", &field_name, self.instance);
         let selected_id = self
             .selected_id
             .map(|id| id.to_string())
@@ -287,7 +290,8 @@ fn blank_option(text: &str, selected: bool) -> Html {
     )
 }
 
-fn option(merchant: &Merchant, selected: bool) -> Html {
+/// One merchant in the list (`DS::MerchantSelect`'s option).
+pub fn option(merchant: &Merchant, selected: bool) -> Html {
     let class = class_names([
         "filterable-item text-primary text-sm cursor-pointer flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-container-inset-hover",
         if selected { "bg-container-inset" } else { "" },

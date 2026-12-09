@@ -1,7 +1,8 @@
 //! Categories (Sure's `Category`): validation, the default set, deletion with reassignment,
 //! the family's hierarchy and the names filters show for uncategorized transactions.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 
 use chrono::NaiveDateTime;
 use kernel::db::Db;
@@ -408,19 +409,33 @@ pub fn display_name_with_parent(name: &str, parent_name: Option<&str>) -> String
     }
 }
 
-/// The translation key of a default category, found by its name in any supported locale. Default
-/// categories store their translated name, so an older family may hold a name from any locale.
-fn default_name_key(name: &str) -> Option<&'static str> {
-    let keys = DEFAULT_CATEGORIES
+/// Each translated default name, in any supported locale, mapped to its translation key. Built once;
+/// the first key wins on a clash. Default categories store their translated name, so an older family
+/// may hold a name from any locale.
+static DEFAULT_KEYS_BY_NAME: LazyLock<HashMap<String, &'static str>> = LazyLock::new(|| {
+    i18n::ensure_loaded();
+    let keys: Vec<&'static str> = DEFAULT_CATEGORIES
         .iter()
         .map(|(key, _, _)| *key)
-        .chain([UNCATEGORIZED_NAME_KEY, OTHER_INVESTMENTS_NAME_KEY]);
-    let keys: Vec<&'static str> = keys.collect();
-    SUPPORTED_LOCALES.iter().find_map(|locale| {
-        keys.iter()
-            .copied()
-            .find(|key| i18n::has_key(locale, key) && i18n::t_in(locale, key) == name)
-    })
+        .chain([UNCATEGORIZED_NAME_KEY, OTHER_INVESTMENTS_NAME_KEY])
+        .collect();
+    let mut by_name = HashMap::new();
+    for locale in SUPPORTED_LOCALES {
+        for key in &keys {
+            if i18n::has_key(locale, key) {
+                let translated = i18n::t_in(locale, key);
+                if !translated.is_empty() {
+                    by_name.entry(translated).or_insert(*key);
+                }
+            }
+        }
+    }
+    by_name
+});
+
+/// The translation key of a default category, found by its stored name.
+fn default_name_key(name: &str) -> Option<&'static str> {
+    DEFAULT_KEYS_BY_NAME.get(name).copied()
 }
 
 /// The Lucide icon Sure suggests for a new category with this name.
@@ -520,6 +535,18 @@ pub async fn recently_used_for(
     Ok(categories)
 }
 
+/// The ids among `ids` that are categories of the family; the others are left out.
+pub async fn owned_ids(db: &Db, family_id: Uuid, ids: &[Uuid]) -> Result<Vec<Uuid>> {
+    let owned: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM categories WHERE family_id = $1 AND id = ANY($2) ORDER BY name, id",
+    )
+    .bind(family_id)
+    .bind(ids.to_vec())
+    .fetch_all(db)
+    .await?;
+    Ok(owned)
+}
+
 /// The given categories that at least one of the family's transactions uses.
 pub async fn ids_with_transactions(
     db: &Db,
@@ -556,7 +583,19 @@ pub async fn categories_version(db: &Db, family_id: Uuid) -> Result<String> {
 /// Creates a category. A subcategory takes its parent's color.
 pub async fn create(db: &Db, family_id: Uuid, form: CategoryForm<'_>) -> Result<Category> {
     let mut tx = db.begin().await?;
-    let parent = validate(&mut tx, family_id, None, &form).await?;
+    let category = create_in(&mut tx, family_id, form).await?;
+    tx.commit().await?;
+    Ok(category)
+}
+
+/// [`create`] inside the caller's transaction, so a quick create can assign the category in the same
+/// one.
+pub async fn create_in(
+    conn: &mut PgConnection,
+    family_id: Uuid,
+    form: CategoryForm<'_>,
+) -> Result<Category> {
+    let parent = validate(conn, family_id, None, &form).await?;
     let color = parent
         .as_ref()
         .map_or(form.color, |parent| parent.color.as_str());
@@ -570,9 +609,8 @@ pub async fn create(db: &Db, family_id: Uuid, form: CategoryForm<'_>) -> Result<
     .bind(form.lucide_icon)
     .bind(form.parent_id)
     .bind(family_id)
-    .fetch_one(&mut *tx)
+    .fetch_one(conn)
     .await?;
-    tx.commit().await?;
     Ok(category)
 }
 

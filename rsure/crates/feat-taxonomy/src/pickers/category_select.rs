@@ -383,8 +383,9 @@ fn blank_option(label: &str, selected: bool) -> Html {
     )
 }
 
-/// One category row in the list. Subcategories carry the corner arrow in their parent's color.
-fn option(category: &Category, selected: bool) -> Html {
+/// One category row in the list. Subcategories carry the corner arrow in their parent's color. The
+/// quick create returns the selected row as its `html`, so the pages reuse this markup.
+pub fn option(category: &Category, selected: bool) -> Html {
     let id = category.id.to_string();
     let indicator = if category.parent_id.is_some() {
         content_tag(

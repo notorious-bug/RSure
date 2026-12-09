@@ -7,7 +7,7 @@ use axum::response::{IntoResponse, Response};
 use kernel::models::Category;
 use serde_json::{Value, json};
 
-use super::views;
+use crate::pickers::category_select;
 
 /// `201 Created` with the category and the option the quick create inserts into its list.
 pub(super) fn created(category: &Category) -> Response {
@@ -15,7 +15,7 @@ pub(super) fn created(category: &Category) -> Response {
         "id": category.id,
         "name": category.name,
         "color": category.color,
-        "html": views::select_option(category).0,
+        "html": category_select::option(category, true).0,
     });
     (StatusCode::CREATED, Json(body)).into_response()
 }

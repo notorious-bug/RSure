@@ -1,51 +1,16 @@
 //! Category and tag badges: Sure's `categories/_badge`, `_badge_mobile`, `_color_avatar`,
 //! `tags/_badge`, `tags/_initial`, `tags/_summary` and `tags/_summary_tooltip`.
 
-use std::{collections::HashMap, sync::LazyLock};
-
-use kernel::{
-    localize::SUPPORTED_LOCALES,
-    models::{Category, Tag},
-};
+use kernel::models::{Category, Tag};
 use ui::{
     ds::{controls::Tooltip, pill::Pill},
     html::{Attrs, Html, class_names, content_tag, escape},
-    i18n::{t, t_or, t_with},
+    i18n::{t, t_with},
     icons::Icon,
 };
 use uuid::Uuid;
 
-/// Sure's `Category::UNCATEGORIZED_COLOR`.
-const UNCATEGORIZED_COLOR: &str = "#737373";
-/// Sure's `Category::UNCATEGORIZED_NAME_KEY`.
-const UNCATEGORIZED_NAME_KEY: &str = "models.category.uncategorized";
-/// Translation keys of the names Sure stores translated (`Category::localized_default_name_for`).
-const DEFAULT_NAME_KEYS: [&str; 24] = [
-    "models.category.defaults.income",
-    "models.category.defaults.food_and_drink",
-    "models.category.defaults.groceries",
-    "models.category.defaults.shopping",
-    "models.category.defaults.transportation",
-    "models.category.defaults.travel",
-    "models.category.defaults.entertainment",
-    "models.category.defaults.healthcare",
-    "models.category.defaults.personal_care",
-    "models.category.defaults.home_improvement",
-    "models.category.defaults.mortgage_rent",
-    "models.category.defaults.utilities",
-    "models.category.defaults.subscriptions",
-    "models.category.defaults.insurance",
-    "models.category.defaults.sports_and_fitness",
-    "models.category.defaults.gifts_and_donations",
-    "models.category.defaults.taxes",
-    "models.category.defaults.loan_payments",
-    "models.category.defaults.services",
-    "models.category.defaults.fees",
-    "models.category.defaults.savings_and_investments",
-    UNCATEGORIZED_NAME_KEY,
-    "models.category.other_investments",
-    "models.category.investment_contributions",
-];
+use crate::models::category as model;
 
 /// The size of every pill in the taxonomy badges (`size: :md`).
 const PILL_SIZE: &str = "md";
@@ -73,42 +38,21 @@ pub fn uncategorized() -> Category {
     Category {
         id: Uuid::nil(),
         classification_unused: String::new(),
-        color: UNCATEGORIZED_COLOR.into(),
+        color: model::UNCATEGORIZED_COLOR.into(),
         created_at: epoch,
         family_id: Uuid::nil(),
         last_used_at: None,
         lucide_icon: "circle-dashed".into(),
-        name: t(UNCATEGORIZED_NAME_KEY),
+        name: model::uncategorized_name(),
         parent_id: None,
         updated_at: epoch,
     }
 }
 
-/// Each translated default name (in any supported locale) mapped to its translation key. Built once,
-/// as Sure memoizes `default_category_translation_keys_by_name`; the first key wins on a clash.
-static KEYS_BY_STORED_NAME: LazyLock<HashMap<String, &'static str>> = LazyLock::new(|| {
-    kernel::i18n::ensure_loaded();
-    let mut keys = HashMap::new();
-    for locale in SUPPORTED_LOCALES {
-        for key in DEFAULT_NAME_KEYS {
-            if kernel::i18n::has_key(locale, key) {
-                let translated = kernel::i18n::t_in(locale, key);
-                if !translated.is_empty() {
-                    keys.entry(translated).or_insert(key);
-                }
-            }
-        }
-    }
-    keys
-});
-
-/// `Category#display_name`: a default category whose stored name is a translation in any supported
-/// locale is shown in the current locale; every other name is shown as stored.
+/// `Category#display_name`, the name a category shows in the current locale (see
+/// [`model::display_name`]).
 pub fn display_name(category: &Category) -> String {
-    match KEYS_BY_STORED_NAME.get(&category.name) {
-        Some(key) => t_or(key, &category.name),
-        None => category.name.clone(),
-    }
+    model::display_name(&category.name)
 }
 
 /// `categories/_badge`: the category's display name in a truncating pill tinted with its color.

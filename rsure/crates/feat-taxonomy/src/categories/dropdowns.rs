@@ -4,15 +4,19 @@
 use std::collections::HashMap;
 
 use axum::extract::{Form, Query, State};
+use axum::http::StatusCode;
 use axum::response::{Html as HtmlResponse, IntoResponse, Response};
+use chrono::Utc;
 use kernel::AppState;
 use kernel::auth::CurrentUser;
-use kernel::db::Db;
+use kernel::models::TransactionKind;
 use rust_decimal::Decimal;
+use sqlx::{PgConnection, PgExecutor};
 use uuid::Uuid;
 
-use super::request::{Fields, is_guest, redirect, uuid_field};
+use super::request::{Fields, MalformedUuid, malformed_uuid, redirect, uuid_field};
 use super::views::{self, DropdownTransaction, DropdownView};
+use crate::models::TaxonomyError;
 use crate::models::category as model;
 
 /// The categories the dropdown lists the recently used ones of.
@@ -27,6 +31,7 @@ struct TransactionRow {
     amount: Decimal,
     excluded: bool,
     category_id: Option<Uuid>,
+    kind: TransactionKind,
 }
 
 /// `GET /category/dropdown`: the picker for `transaction_id`, with `category_id` selected.
@@ -59,16 +64,15 @@ pub(super) async fn show(
         income: row.amount.is_sign_negative(),
         excluded: row.excluded,
         has_category: row.category_id.is_some(),
-        is_transfer: false,
+        is_transfer: row.kind.is_transfer(),
     };
     let view = DropdownView {
         selected,
         categories: &categories,
         recent: &recent,
         transaction: &transaction,
-        can_create: !is_guest(&current) && !current.family.categories_locked,
+        can_create: !current.family.categories_locked,
         locked: current.family.categories_locked,
-        guest: is_guest(&current),
     };
     Ok(HtmlResponse(views::dropdown(&view).0).into_response())
 }
@@ -79,70 +83,89 @@ pub(super) async fn assign(
     current: CurrentUser,
     Form(fields): Form<Fields>,
 ) -> Result<Response, kernel::AppError> {
-    if is_guest(&current) {
-        return Ok(redirect("/accounts"));
-    }
-    let Some(transaction) = uuid_field(&fields, "entry[entryable_attributes][id]")
-        .ok()
-        .flatten()
-    else {
-        return Ok(redirect("/transactions"));
+    let transaction = match uuid_field(&fields, "entry[entryable_attributes][id]") {
+        Ok(Some(transaction)) => transaction,
+        Ok(None) => return Ok(redirect("/transactions")),
+        Err(MalformedUuid) => return Ok(malformed_uuid()),
     };
-    let category = uuid_field(&fields, "entry[entryable_attributes][category_id]")
-        .ok()
-        .flatten();
-    assign_category(&state, &current, transaction, category).await?;
-    Ok(redirect("/transactions"))
+    let category = match uuid_field(&fields, "entry[entryable_attributes][category_id]") {
+        Ok(category) => category,
+        Err(MalformedUuid) => return Ok(malformed_uuid()),
+    };
+    match assign_category(&state, &current, transaction, category).await {
+        Ok(()) => Ok(redirect("/transactions")),
+        Err(TaxonomyError::NotFound) => Ok(StatusCode::NOT_FOUND.into_response()),
+        Err(error) => Err(error.into()),
+    }
 }
 
-/// Sets a transaction's category (or clears it), records the category's use and asks the account
-/// to resync the transaction.
+/// Sets a transaction's category (or clears it) in its own transaction. A transaction or category
+/// that is not the family's is `NotFound`, and nothing is written.
 pub(super) async fn assign_category(
     state: &AppState,
     current: &CurrentUser,
     transaction_id: Uuid,
     category: Option<Uuid>,
-) -> Result<(), kernel::AppError> {
-    let Some(row) = transaction_row(&state.db, current.family.id, transaction_id).await? else {
-        return Ok(());
-    };
+) -> Result<(), TaxonomyError> {
+    let mut tx = state.db.begin().await?;
+    assign_in(&mut tx, current.family.id, transaction_id, category).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// [`assign_category`] inside the caller's transaction, so a quick create can commit the new category
+/// and its assignment together. Records the category's use and asks the account to resync, in the
+/// same transaction.
+pub(super) async fn assign_in(
+    conn: &mut PgConnection,
+    family_id: Uuid,
+    transaction_id: Uuid,
+    category: Option<Uuid>,
+) -> Result<(), TaxonomyError> {
+    let row = transaction_row(&mut *conn, family_id, transaction_id)
+        .await?
+        .ok_or(TaxonomyError::NotFound)?;
     if let Some(category) = category {
-        let known: Option<Uuid> =
-            sqlx::query_scalar("SELECT id FROM categories WHERE id = $1 AND family_id = $2")
-                .bind(category)
-                .bind(current.family.id)
-                .fetch_optional(&state.db)
-                .await?;
-        if known.is_none() {
-            return Ok(());
+        let known: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM categories WHERE id = $1 AND family_id = $2)",
+        )
+        .bind(category)
+        .bind(family_id)
+        .fetch_one(&mut *conn)
+        .await?;
+        if !known {
+            return Err(TaxonomyError::NotFound);
         }
     }
-    let mut tx = state.db.begin().await?;
-    sqlx::query("UPDATE transactions SET category_id = $2, updated_at = now() WHERE id = $1")
-        .bind(row.transaction_id)
-        .bind(category)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "UPDATE transactions SET category_id = $2, updated_at = (now() AT TIME ZONE 'utc') \
+         WHERE id = $1",
+    )
+    .bind(row.transaction_id)
+    .bind(category)
+    .execute(&mut *conn)
+    .await?;
     if let Some(category) = category {
-        sqlx::query("UPDATE categories SET last_used_at = now() WHERE id = $1")
-            .bind(category)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "UPDATE categories SET last_used_at = (now() AT TIME ZONE 'utc') WHERE id = $1",
+        )
+        .bind(category)
+        .execute(&mut *conn)
+        .await?;
     }
-    tx.commit().await?;
-    kernel::sync::request(&state.db, row.account_id, None).await?;
+    kernel::sync::request_in(conn, row.account_id, None, Utc::now().naive_utc()).await?;
     Ok(())
 }
 
 /// A family transaction with its entry, or `None` when it is not the family's.
-async fn transaction_row(
-    db: &Db,
+async fn transaction_row<'e>(
+    executor: impl PgExecutor<'e>,
     family_id: Uuid,
     transaction_id: Uuid,
-) -> Result<Option<TransactionRow>, kernel::AppError> {
-    let row = sqlx::query_as(
+) -> sqlx::Result<Option<TransactionRow>> {
+    sqlx::query_as(
         "SELECT t.id AS transaction_id, e.id AS entry_id, e.account_id, e.amount, e.excluded, \
-         t.category_id \
+         t.category_id, t.kind \
          FROM transactions t \
          JOIN entries e ON e.entryable_id = t.id AND e.entryable_type = 'Transaction' \
          JOIN accounts a ON a.id = e.account_id \
@@ -150,7 +173,6 @@ async fn transaction_row(
     )
     .bind(transaction_id)
     .bind(family_id)
-    .fetch_optional(db)
-    .await?;
-    Ok(row)
+    .fetch_optional(executor)
+    .await
 }

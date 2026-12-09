@@ -1,18 +1,22 @@
-//! Request helpers shared by the categories controllers: the flash cookie, redirects, the viewer's
-//! role and the form fields Rails' bracketed names map to.
+//! Request helpers shared by the categories controllers: the flash cookie, redirects and the form
+//! fields Rails' bracketed names map to.
 
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum_extra::extract::SignedCookieJar;
 use kernel::AppState;
+use kernel::auth::cookie_key;
 use kernel::auth::flash::{self, Flash};
-use kernel::auth::{CurrentUser, cookie_key};
-use kernel::models::Role;
 use uuid::Uuid;
 
 /// A submitted form, as ordered `(name, value)` pairs. Rails' bracketed names (`category[name]`)
 /// and repeated keys (`source_ids[]`) stay as submitted.
 pub(super) type Fields = Vec<(String, String)>;
+
+/// A field that is present but does not hold a UUID. Rails would fail to find the record it names,
+/// so the request is refused rather than read as an absent value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct MalformedUuid;
 
 /// The signed cookie jar of the request, for the flash.
 pub(super) fn cookies(headers: &HeaderMap, state: &AppState) -> SignedCookieJar {
@@ -51,29 +55,18 @@ pub(super) fn values<'a>(fields: &'a Fields, name: &str) -> Vec<&'a str> {
         .collect()
 }
 
-/// A UUID field: `None` when absent or blank, an error value when it does not parse.
-pub(super) fn uuid_field(fields: &Fields, name: &str) -> Result<Option<Uuid>, ()> {
+/// A UUID field: `None` when absent or blank, `MalformedUuid` when it does not parse.
+pub(super) fn uuid_field(fields: &Fields, name: &str) -> Result<Option<Uuid>, MalformedUuid> {
     match field(fields, name)
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
         None => Ok(None),
-        Some(value) => Uuid::parse_str(value).map(Some).map_err(|_| ()),
+        Some(value) => Uuid::parse_str(value).map(Some).map_err(|_| MalformedUuid),
     }
 }
 
-/// `Current.user.role` admin or super admin: the roles that may lock the taxonomy.
-pub(super) fn is_admin(current: &CurrentUser) -> bool {
-    matches!(current.user.role, Role::Admin | Role::SuperAdmin)
-}
-
-/// Guests have read-only access to the taxonomy.
-pub(super) fn is_guest(current: &CurrentUser) -> bool {
-    current.user.role == Role::Guest
-}
-
-/// The response to a write a role may not make: back to the accounts page with an alert.
-pub(super) fn not_permitted(headers: &HeaderMap, state: &AppState) -> Response {
-    let alert = Flash::alert(ui::i18n::t("categories.not_permitted"));
-    redirect_with(headers, state, "/accounts", &alert)
+/// The response to a request whose UUID field does not parse.
+pub(super) fn malformed_uuid() -> Response {
+    StatusCode::BAD_REQUEST.into_response()
 }

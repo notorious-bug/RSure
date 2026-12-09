@@ -31,8 +31,8 @@ use crate::{
     pickers::IconPicker,
 };
 
-/// `categories/_category`: one row of the list, with its actions unless the viewer is a guest.
-pub(super) fn category_row(category: &Category, has_transactions: bool, guest: bool) -> Html {
+/// `categories/_category`: one row of the list, with its edit and delete actions.
+pub(super) fn category_row(category: &Category, has_transactions: bool) -> Html {
     let id = category.id;
     let mut row = format!(
         "<div id=\"category_{id}\" class=\"flex items-center gap-3 px-4 pb-4 {} bg-container\">",
@@ -59,31 +59,29 @@ pub(super) fn category_row(category: &Category, has_transactions: bool, guest: b
     }
     row.push_str(&badges::category_badge(category).0);
     row.push_str("</div>");
-    if !guest {
-        let edit = MenuItem::new("link")
-            .text(&t("categories.category.edit"))
-            .icon("pencil")
-            .href(&format!("/categories/{id}/edit"))
-            .frame("modal");
-        let delete = if has_transactions {
-            MenuItem::new("link")
-                .text(&t("categories.category.delete"))
-                .icon("trash-2")
-                .href(&format!("/categories/{id}/deletions/new"))
-                .destructive()
-                .frame("modal")
-        } else {
-            MenuItem::new("button")
-                .text(&t("categories.category.delete"))
-                .icon("trash-2")
-                .href(&format!("/categories/{id}"))
-                .method("delete")
-        };
-        row.push_str(&format!(
-            "<div class=\"shrink-0\" data-testid=\"category-actions\">{}</div>",
-            Menu::new().item(edit).item(delete).render().0
-        ));
-    }
+    let edit = MenuItem::new("link")
+        .text(&t("categories.category.edit"))
+        .icon("pencil")
+        .href(&format!("/categories/{id}/edit"))
+        .frame("modal");
+    let delete = if has_transactions {
+        MenuItem::new("link")
+            .text(&t("categories.category.delete"))
+            .icon("trash-2")
+            .href(&format!("/categories/{id}/deletions/new"))
+            .destructive()
+            .frame("modal")
+    } else {
+        MenuItem::new("button")
+            .text(&t("categories.category.delete"))
+            .icon("trash-2")
+            .href(&format!("/categories/{id}"))
+            .method("delete")
+    };
+    row.push_str(&format!(
+        "<div class=\"shrink-0\" data-testid=\"category-actions\">{}</div>",
+        Menu::new().item(edit).item(delete).render().0
+    ));
     row.push_str("</div>");
     Html(row)
 }
@@ -95,7 +93,6 @@ pub(super) fn category_list_group(
     count: usize,
     groups: &[CategoryNode],
     with_transactions: &HashSet<Uuid>,
-    guest: bool,
 ) -> Html {
     let mut rows = String::new();
     for (idx, node) in groups.iter().enumerate() {
@@ -103,18 +100,12 @@ pub(super) fn category_list_group(
             &category_row(
                 &node.category,
                 with_transactions.contains(&node.category.id),
-                guest,
             )
             .0,
         );
         for subcategory in &node.subcategories {
             rows.push_str(
-                &category_row(
-                    subcategory,
-                    with_transactions.contains(&subcategory.id),
-                    guest,
-                )
-                .0,
+                &category_row(subcategory, with_transactions.contains(&subcategory.id)).0,
             );
         }
         if idx + 1 != groups.len() {
@@ -151,10 +142,12 @@ fn info_alert(message: &str) -> Html {
 }
 
 /// The page actions of the categories index (`content_for :page_actions`).
-pub(super) fn index_actions(locked: bool, admin: bool) -> Html {
-    let mut menu = Menu::new();
-    if admin {
-        menu = menu.item(
+pub(super) fn index_actions(locked: bool) -> Html {
+    let delete_all_confirm = CustomConfirm::for_resource_deletion("all categories", true)
+        .to_data_attribute()
+        .to_string();
+    let menu = Menu::new()
+        .item(
             MenuItem::new("button")
                 .text(&t(if locked {
                     "categories.index.unlock_categories"
@@ -164,12 +157,7 @@ pub(super) fn index_actions(locked: bool, admin: bool) -> Html {
                 .href(&format!("/categories/toggle_lock?locked={}", !locked))
                 .method("patch")
                 .icon(if locked { "lock-open" } else { "lock" }),
-        );
-    }
-    let delete_all_confirm = CustomConfirm::for_resource_deletion("all categories", true)
-        .to_data_attribute()
-        .to_string();
-    menu = menu
+        )
         .item(
             MenuItem::new("link")
                 .text(&t("categories.index.merge"))
@@ -204,7 +192,6 @@ pub(super) fn index_actions(locked: bool, admin: bool) -> Html {
 /// The body of the categories index inside the settings layout.
 pub(super) fn index_body(
     locked: bool,
-    guest: bool,
     groups: &[CategoryNode],
     total: usize,
     with_transactions: &HashSet<Uuid>,
@@ -224,7 +211,6 @@ pub(super) fn index_body(
                 total,
                 groups,
                 with_transactions,
-                guest
             )
             .0
         ));
@@ -237,7 +223,7 @@ pub(super) fn index_body(
             "<p class=\"text-sm text-secondary mb-4\">{}</p>",
             escape(&t("categories.index.empty"))
         ));
-        if !locked && !guest {
+        if !locked {
             out.push_str("<div class=\"flex items-center gap-2\">");
             out.push_str(
                 &Button::new()
@@ -282,7 +268,7 @@ pub(super) struct CategoryForm<'a> {
 pub(super) fn category_form(view: &CategoryForm<'_>) -> Html {
     let category = view.category;
     let form = FormBuilder::new("category");
-    let colors = serde_json::to_string(&COLORS).unwrap_or_else(|_| "[]".into());
+    let colors = serde_json::to_string(&COLORS).expect("a constant array of strings serializes");
     let swatches: String = COLORS
         .iter()
         .map(|color| {
@@ -578,6 +564,23 @@ pub(super) struct DropdownTransaction {
 impl DropdownTransaction {
     /// `transaction_category_path(entry, grouped:, entry: {...})` with the category (or none).
     fn assign_path(&self, category: Option<Uuid>) -> String {
+        with_query(
+            &format!("/transactions/{}/category", self.entry_id),
+            &self.entry_query(category),
+        )
+    }
+
+    /// The `grouped` parameter, when the dropdown was opened grouped.
+    fn grouped_query(&self) -> Vec<(String, String)> {
+        self.grouped
+            .iter()
+            .map(|grouped| ("grouped".to_string(), grouped.clone()))
+            .collect()
+    }
+
+    /// The `grouped` parameter, then the entry fields an assignment submits, with `category` as the
+    /// new category (empty to clear it).
+    fn entry_query(&self, category: Option<Uuid>) -> Vec<(String, String)> {
         let mut query = self.grouped_query();
         query.push(("entry[entryable_type]".into(), "Transaction".into()));
         query.push((
@@ -588,18 +591,16 @@ impl DropdownTransaction {
             "entry[entryable_attributes][category_id]".into(),
             category.map(|id| id.to_string()).unwrap_or_default(),
         ));
-        format!(
-            "/transactions/{}/category?{}",
-            self.entry_id,
-            to_query(&query)
-        )
+        query
     }
+}
 
-    fn grouped_query(&self) -> Vec<(String, String)> {
-        self.grouped
-            .iter()
-            .map(|grouped| ("grouped".to_string(), grouped.clone()))
-            .collect()
+/// `path` with `query` as its query string, when there is one.
+fn with_query(path: &str, query: &[(String, String)]) -> String {
+    if query.is_empty() {
+        path.to_string()
+    } else {
+        format!("{path}?{}", to_query(query))
     }
 }
 
@@ -614,7 +615,6 @@ pub(super) struct DropdownView<'a> {
     /// Creating is offered only when the category can then be assigned.
     pub can_create: bool,
     pub locked: bool,
-    pub guest: bool,
 }
 
 /// `category/dropdowns/show.html.erb`: the `category_dropdown` frame with the picker.
@@ -634,7 +634,7 @@ pub(super) fn dropdown(view: &DropdownView<'_>) -> Html {
             .map(|category| category.name.clone())
             .collect::<Vec<_>>(),
     )
-    .unwrap_or_else(|_| "[]".into());
+    .expect("a list of strings serializes");
 
     let mut list = format!(
         "<div class=\"pb-2 pl-4 mr-2 text-secondary hidden\" data-list-filter-target=\"emptyMessage\">{}</div>",
@@ -762,17 +762,10 @@ pub(super) fn dropdown(view: &DropdownView<'_>) -> Html {
 
 /// The hidden form the quick create submits to assign the new category to the transaction.
 fn create_form(transaction: &DropdownTransaction) -> String {
-    let mut query = transaction.grouped_query();
-    let action = if query.is_empty() {
-        format!("/transactions/{}/category", transaction.entry_id)
-    } else {
-        format!(
-            "/transactions/{}/category?{}",
-            transaction.entry_id,
-            to_query(&query)
-        )
-    };
-    query.clear();
+    let action = with_query(
+        &format!("/transactions/{}/category", transaction.entry_id),
+        &transaction.grouped_query(),
+    );
     FormBuilder::bare()
         .form_with(
             &action,
@@ -792,8 +785,7 @@ fn create_form(transaction: &DropdownTransaction) -> String {
         .0
 }
 
-/// `category/dropdowns/_row`: one category of the dropdown, with its edit and delete menu for
-/// everyone but guests.
+/// `category/dropdowns/_row`: one category of the dropdown, with its edit and delete menu.
 fn dropdown_row(
     category: &Category,
     selected: Option<Uuid>,
@@ -829,28 +821,24 @@ fn dropdown_row(
             .set("class", "flex w-full items-center gap-1.5 cursor-pointer"),
         &Html(inner),
     );
-    let menu = if view.guest {
-        Html::default()
-    } else {
-        Menu::new()
-            .variant("icon_sm")
-            .item(
-                MenuItem::new("link")
-                    .text(&t("category.dropdowns.row.edit"))
-                    .icon("pencil-line")
-                    .href(&format!("/categories/{}/edit", category.id))
-                    .frame("modal"),
-            )
-            .item(
-                MenuItem::new("link")
-                    .text(&t("category.dropdowns.row.delete"))
-                    .icon("trash-2")
-                    .href(&format!("/categories/{}/deletions/new", category.id))
-                    .frame("modal")
-                    .destructive(),
-            )
-            .render()
-    };
+    let menu = Menu::new()
+        .variant("icon_sm")
+        .item(
+            MenuItem::new("link")
+                .text(&t("category.dropdowns.row.edit"))
+                .icon("pencil-line")
+                .href(&format!("/categories/{}/edit", category.id))
+                .frame("modal"),
+        )
+        .item(
+            MenuItem::new("link")
+                .text(&t("category.dropdowns.row.delete"))
+                .icon("trash-2")
+                .href(&format!("/categories/{}/deletions/new", category.id))
+                .frame("modal")
+                .destructive(),
+        )
+        .render();
     let row_attrs = Attrs::new()
         .set("id", format!("{id_prefix}_category_{}", category.id))
         .set("role", "option")
@@ -867,7 +855,7 @@ fn empty_state(view: &DropdownView<'_>) -> String {
          <p class=\"text-sm text-secondary font-normal mb-4\">{}</p>",
         escape(&t("category.dropdowns.show.empty"))
     );
-    if !view.locked && !view.guest {
+    if !view.locked {
         out.push_str(
             &Button::new()
                 .text(&t("category.dropdowns.show.bootstrap"))
@@ -946,69 +934,8 @@ fn dropdown_actions(view: &DropdownView<'_>) -> String {
 
 /// `transaction_path(entry, entry: {... category_id: nil})`: the clear link's target.
 fn transaction_path_with_category(transaction: &DropdownTransaction) -> String {
-    let mut query = transaction.grouped_query();
-    query.push(("entry[entryable_type]".into(), "Transaction".into()));
-    query.push((
-        "entry[entryable_attributes][id]".into(),
-        transaction.transaction_id.to_string(),
-    ));
-    query.push((
-        "entry[entryable_attributes][category_id]".into(),
-        String::new(),
-    ));
-    format!(
-        "/transactions/{}?{}",
-        transaction.entry_id,
-        to_query(&query)
-    )
-}
-
-/// `DS/category_select/_option`, the option the quick create returns as `html`. The category
-/// select renders the same markup for its own rows (`pickers::category_select`).
-pub(super) fn select_option(category: &Category) -> Html {
-    let id = category.id.to_string();
-    let indicator = if category.parent_id.is_some() {
-        content_tag(
-            "span",
-            &Attrs::new()
-                .set("class", "ml-2 shrink-0")
-                .set("data-testid", "category-select-subcategory-indicator")
-                .set("style", format!("color: {}", category.color)),
-            &Icon::new("corner-down-right")
-                .size("sm")
-                .color("current")
-                .render(),
-        )
-        .0
-    } else {
-        String::new()
-    };
-    let gutter = content_tag(
-        "span",
-        &Attrs::new().set("class", "check-icon w-4"),
-        &icon("check"),
-    );
-    let badge = content_tag(
-        "span",
-        &Attrs::new().set("data-category-select-badge", ""),
-        &badges::category_badge(category),
-    );
-    content_tag(
-        "button",
-        &Attrs::new()
-            .set("type", "button")
-            .set("role", "option")
-            .set("aria-selected", "true")
-            .set("data-category-select-target", "option")
-            .set("data-value", &id)
-            .set("data-category-id", &id)
-            .set("data-category-name", &category.name)
-            .set("data-category-display-label", &category.name)
-            .set("data-action", "click->category-select#selectCategory")
-            .set(
-                "class",
-                "flex items-center gap-2 w-full px-3 py-1.5 text-sm rounded-lg hover:bg-container-inset-hover bg-container-inset",
-            ),
-        &Html(format!("{}{indicator}{}", gutter.0, badge.0)),
+    with_query(
+        &format!("/transactions/{}", transaction.entry_id),
+        &transaction.entry_query(None),
     )
 }

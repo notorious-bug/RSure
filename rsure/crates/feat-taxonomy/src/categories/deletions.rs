@@ -11,7 +11,7 @@ use ui::i18n::t;
 use uuid::Uuid;
 
 use super::controller::modal_fragment;
-use super::request::{Fields, is_guest, not_permitted, redirect, redirect_with, uuid_field};
+use super::request::{Fields, MalformedUuid, malformed_uuid, redirect, redirect_with, uuid_field};
 use super::views;
 use crate::models::category as model;
 
@@ -19,12 +19,8 @@ use crate::models::category as model;
 pub(super) async fn new(
     State(state): State<AppState>,
     current: CurrentUser,
-    headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Response, kernel::AppError> {
-    if is_guest(&current) {
-        return Ok(not_permitted(&headers, &state));
-    }
     let categories = model::list_by_hierarchy(&state.db, current.family.id).await?;
     let Some(category) = categories.iter().find(|candidate| candidate.id == id) else {
         return Ok(redirect("/categories"));
@@ -47,12 +43,10 @@ pub(super) async fn create(
     Path(id): Path<Uuid>,
     Form(fields): Form<Fields>,
 ) -> Result<Response, kernel::AppError> {
-    if is_guest(&current) {
-        return Ok(not_permitted(&headers, &state));
-    }
-    let replacement = uuid_field(&fields, "replacement_category_id")
-        .ok()
-        .flatten();
+    let replacement = match uuid_field(&fields, "replacement_category_id") {
+        Ok(replacement) => replacement,
+        Err(MalformedUuid) => return Ok(malformed_uuid()),
+    };
     match model::replace_and_destroy(&state.db, current.family.id, id, replacement).await {
         Ok(()) => {
             let notice = Flash::notice(t("categories.destroy.success"));

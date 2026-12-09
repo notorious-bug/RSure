@@ -29,6 +29,28 @@ fn uuid_str(n: u128) -> String {
     Uuid::from_u128(n).to_string()
 }
 
+/// The markup with the instance number of every tag or merchant menu id replaced by `N`. Each picker
+/// takes the next number of the process, so the number depends on the tests that ran before.
+fn mask_menu_instances(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(pos) = ["tag_select_", "merchant_select_"]
+        .iter()
+        .filter_map(|prefix| rest.find(prefix))
+        .min()
+    {
+        let (head, tail) = rest.split_at(pos);
+        out.push_str(head);
+        let end = tail.find('"').unwrap_or(tail.len());
+        let id = &tail[..end];
+        out.push_str(id.trim_end_matches(|c: char| c.is_ascii_digit()));
+        out.push('N');
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn category(n: u128, name: &str, parent: Option<Uuid>, color: &str, icon: &str) -> Category {
     Category {
         id: Uuid::from_u128(n),
@@ -600,7 +622,7 @@ fn tag_select_renders_a_snapshot() {
     let html = TagSelect::new(&form(), tag_fixture(), vec![Uuid::from_u128(3)])
         .auto_submit(true)
         .render();
-    insta::assert_snapshot!("tag_select", html.as_str());
+    insta::assert_snapshot!("tag_select", mask_menu_instances(html.as_str()));
 }
 
 // ---------------------------------------------------------------- MerchantSelect
@@ -778,7 +800,7 @@ fn merchant_select_renders_a_snapshot() {
     .label("Merchant")
     .include_blank("None")
     .render();
-    insta::assert_snapshot!("merchant_select", html.as_str());
+    insta::assert_snapshot!("merchant_select", mask_menu_instances(html.as_str()));
 }
 
 // ---------------------------------------------------------------- IconPicker

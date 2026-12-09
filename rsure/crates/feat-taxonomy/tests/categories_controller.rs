@@ -385,6 +385,7 @@ async fn update() {
     assert_eq!(color, new_color);
 }
 
+#[ignore = "roles: single-user RSure has no guest role, so the guest is not refused (see brief)"]
 #[tokio::test]
 async fn guest_cannot_create_category() {
     let app = SignedIn::as_user(GUEST).await;
@@ -403,6 +404,7 @@ async fn guest_cannot_create_category() {
     assert_eq!(location(&response), "/accounts");
 }
 
+#[ignore = "roles: single-user RSure has no guest role, so the guest is not refused (see brief)"]
 #[tokio::test]
 async fn guest_cannot_destroy_category() {
     let app = SignedIn::as_user(GUEST).await;
@@ -421,6 +423,7 @@ async fn guest_cannot_destroy_category() {
     assert_eq!(location(&response), "/accounts");
 }
 
+#[ignore = "roles: single-user RSure has one user, always admin; there is no member role to test (see brief)"]
 #[tokio::test]
 async fn member_can_create_category() {
     let app = SignedIn::as_user(MEMBER).await;
@@ -437,6 +440,47 @@ async fn member_can_create_category() {
     assert_eq!(category_count(&app).await, before + 1);
     assert_eq!(response.status(), StatusCode::FOUND);
     assert_eq!(location(&response), "/categories");
+}
+
+#[tokio::test]
+async fn create_refuses_a_parent_that_is_not_an_id() {
+    let app = SignedIn::admin().await;
+    let before = category_count(&app).await;
+
+    let response = app
+        .send(
+            Method::POST,
+            "/categories",
+            &format!(
+                "{}&category[parent_id]=not-an-id",
+                category_form("Odd Parent", COLORS[0])
+            ),
+        )
+        .await;
+
+    assert_eq!(category_count(&app).await, before);
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn create_for_a_transaction_of_another_family_creates_nothing() {
+    let app = SignedIn::admin().await;
+    let before = category_count(&app).await;
+
+    let response = app
+        .send(
+            Method::POST,
+            "/categories",
+            &format!(
+                "{}&transaction_id={}",
+                category_form("Stray", COLORS[0]),
+                Uuid::from_u128(0x0bad)
+            ),
+        )
+        .await;
+
+    assert_eq!(category_count(&app).await, before);
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -793,6 +837,7 @@ async fn create_as_json_reports_the_locked_error() {
     );
 }
 
+#[ignore = "roles: single-user RSure is always admin, so the member lock explanation is not reachable (see brief)"]
 #[tokio::test]
 async fn create_as_json_shows_members_the_lock_explanation_without_the_unlock_instruction() {
     let app = SignedIn::as_user(MEMBER).await;
@@ -892,6 +937,7 @@ async fn toggle_lock_rejects_a_non_boolean_locked_value() {
     assert!(!categories_locked(&app).await);
 }
 
+#[ignore = "roles: single-user RSure is always admin, so no user is refused the lock (see brief)"]
 #[tokio::test]
 async fn non_admin_cannot_toggle_the_category_lock() {
     let app = SignedIn::as_user(MEMBER).await;

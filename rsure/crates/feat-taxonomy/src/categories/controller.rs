@@ -1,5 +1,5 @@
 //! Sure's `CategoriesController`: the categories index, the category dialogs, the merge and the
-//! lock. Guests read the taxonomy; members create and edit it; only admins lock it.
+//! lock. The family's single user is an admin, so every action is open to it.
 
 use std::collections::HashMap;
 
@@ -14,13 +14,14 @@ use kernel::auth::flash::{self, Flash};
 use kernel::db::Db;
 use kernel::models::Category;
 use ui::html::Html;
-use ui::i18n::t;
+use ui::i18n::{t, t_with};
 use ui::layouts::{Layout, Page};
 use uuid::Uuid;
 
+use super::dropdowns;
 use super::json;
 use super::request::{
-    Fields, cookies, field, is_admin, is_guest, not_permitted, redirect, redirect_with, uuid_field,
+    Fields, MalformedUuid, cookies, field, malformed_uuid, redirect, redirect_with, uuid_field,
     values,
 };
 use super::views::{self, CategoryForm};
@@ -28,15 +29,6 @@ use crate::badges;
 use crate::models::TaxonomyError;
 use crate::models::category::{self as model, COLORS, CategoryNode};
 use crate::models::category_merger;
-
-/// The message a locked taxonomy answers a JSON create with. Admins are told how to unlock it.
-fn locked_message(current: &CurrentUser) -> String {
-    t(if is_admin(current) {
-        "categories.create.locked_admin"
-    } else {
-        "categories.create.locked_member"
-    })
-}
 
 /// `GET /categories`: the family's categories grouped under their roots, in the settings layout.
 pub(super) async fn index(
@@ -51,12 +43,11 @@ pub(super) async fn index(
         model::ids_with_transactions(&state.db, current.family.id, &ids).await?;
     let body = views::index_body(
         current.family.categories_locked,
-        is_guest(&current),
         &groups,
         total,
         &with_transactions,
     );
-    let actions = views::index_actions(current.family.categories_locked, is_admin(&current));
+    let actions = views::index_actions(current.family.categories_locked);
     let title = t("categories.index.categories");
     Ok(settings_page(
         &state,
@@ -74,13 +65,9 @@ pub(super) async fn index(
 pub(super) async fn new(
     State(state): State<AppState>,
     current: CurrentUser,
-    headers: HeaderMap,
 ) -> Result<Response, kernel::AppError> {
-    if is_guest(&current) {
-        return Ok(not_permitted(&headers, &state));
-    }
     if current.family.categories_locked {
-        let dialog = views::locked_dialog(&t("categories.create.locked_member"));
+        let dialog = views::locked_dialog(&t("categories.index.locked_message"));
         return Ok(modal_fragment(StatusCode::OK, dialog));
     }
     let categories = model::list_by_hierarchy(&state.db, current.family.id).await?;
@@ -100,32 +87,34 @@ pub(super) async fn new(
     Ok(modal_fragment(StatusCode::OK, dialog))
 }
 
-/// `POST /categories`: adds a category. A category created for a transaction is assigned to it.
+/// `POST /categories`: adds a category. A category created for a transaction is assigned to it,
+/// in the same transaction as the create.
 pub(super) async fn create(
     State(state): State<AppState>,
     current: CurrentUser,
     headers: HeaderMap,
     Form(fields): Form<Fields>,
 ) -> Result<Response, kernel::AppError> {
-    if is_guest(&current) {
-        return Ok(not_permitted(&headers, &state));
-    }
+    let transaction = match uuid_field(&fields, "transaction_id") {
+        Ok(transaction) => transaction,
+        Err(MalformedUuid) => return Ok(malformed_uuid()),
+    };
     if current.family.categories_locked {
-        let alert = Flash::alert(t("categories.create.locked_member"));
+        let alert = Flash::alert(t("categories.locked"));
         return Ok(redirect_with(&headers, &state, "/categories", &alert));
     }
-    let transaction_id = field(&fields, "transaction_id").map(str::to_string);
-    let input = CategoryInput::from_fields(&fields, None);
-    match model::create(&state.db, current.family.id, input.form()).await {
-        Ok(category) => {
-            if let Some(transaction) = transaction_id.as_deref().and_then(parse_uuid) {
-                super::dropdowns::assign_category(&state, &current, transaction, Some(category.id))
-                    .await?;
-            }
+    let input = match CategoryInput::from_fields(&fields, None) {
+        Ok(input) => input,
+        Err(MalformedUuid) => return Ok(malformed_uuid()),
+    };
+    match create_category(&state.db, current.family.id, transaction, input.form()).await {
+        Ok(_) => {
             let notice = Flash::notice(t("categories.create.success"));
             Ok(redirect_with(&headers, &state, "/categories", &notice))
         }
+        Err(TaxonomyError::NotFound) => Ok(StatusCode::NOT_FOUND.into_response()),
         Err(error @ (TaxonomyError::Invalid(_) | TaxonomyError::Rejected(_))) => {
+            let transaction_id = field(&fields, "transaction_id").map(str::to_string);
             new_dialog_with_errors(&state, &current, transaction_id, &error.full_messages()).await
         }
         Err(error) => Err(error.into()),
@@ -138,14 +127,14 @@ pub(super) async fn create_json(
     current: CurrentUser,
     Form(fields): Form<Fields>,
 ) -> Result<Response, kernel::AppError> {
-    if is_guest(&current) {
-        return Ok(StatusCode::FORBIDDEN.into_response());
-    }
     if current.family.categories_locked {
-        return Ok(json::errors(&[locked_message(&current)]));
+        return Ok(json::errors(&[t("categories.locked")]));
     }
-    let input = CategoryInput::from_fields(&fields, None);
-    match model::create(&state.db, current.family.id, input.form()).await {
+    let input = match CategoryInput::from_fields(&fields, None) {
+        Ok(input) => input,
+        Err(MalformedUuid) => return Ok(malformed_uuid()),
+    };
+    match create_category(&state.db, current.family.id, None, input.form()).await {
         Ok(category) => Ok(json::created(&category)),
         Err(error @ (TaxonomyError::Invalid(_) | TaxonomyError::Rejected(_))) => {
             Ok(json::errors(&error.full_messages()))
@@ -158,12 +147,8 @@ pub(super) async fn create_json(
 pub(super) async fn edit(
     State(state): State<AppState>,
     current: CurrentUser,
-    headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Response, kernel::AppError> {
-    if is_guest(&current) {
-        return Ok(not_permitted(&headers, &state));
-    }
     let Some(category) = find(&state.db, current.family.id, id).await? else {
         return Ok(redirect("/categories"));
     };
@@ -180,13 +165,13 @@ pub(super) async fn update(
     Path(id): Path<Uuid>,
     Form(fields): Form<Fields>,
 ) -> Result<Response, kernel::AppError> {
-    if is_guest(&current) {
-        return Ok(not_permitted(&headers, &state));
-    }
     let Some(existing) = find(&state.db, current.family.id, id).await? else {
         return Ok(redirect("/categories"));
     };
-    let input = CategoryInput::from_fields(&fields, Some(&existing.lucide_icon));
+    let input = match CategoryInput::from_fields(&fields, Some(&existing.lucide_icon)) {
+        Ok(input) => input,
+        Err(MalformedUuid) => return Ok(malformed_uuid()),
+    };
     match model::update(&state.db, current.family.id, id, input.form()).await {
         Ok(_) => {
             let notice = Flash::notice(t("categories.update.success"));
@@ -213,9 +198,6 @@ pub(super) async fn destroy(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Response, kernel::AppError> {
-    if is_guest(&current) {
-        return Ok(not_permitted(&headers, &state));
-    }
     model::destroy(&state.db, current.family.id, id).await?;
     let notice = Flash::notice(t("categories.destroy.success"));
     Ok(redirect_with(&headers, &state, "/categories", &notice))
@@ -227,9 +209,6 @@ pub(super) async fn merge(
     current: CurrentUser,
     headers: HeaderMap,
 ) -> Result<Response, kernel::AppError> {
-    if is_guest(&current) {
-        return Ok(not_permitted(&headers, &state));
-    }
     let categories = model::list_by_hierarchy(&state.db, current.family.id).await?;
     let dialog = views::merge_dialog(&categories);
     if headers.contains_key("turbo-frame") {
@@ -249,38 +228,53 @@ pub(super) async fn merge(
 }
 
 /// `POST /categories/perform_merge`: moves the source categories' transactions to the target and
-/// deletes the sources.
+/// deletes the sources. The checks and their messages are Sure's, in its order.
 pub(super) async fn perform_merge(
     State(state): State<AppState>,
     current: CurrentUser,
     headers: HeaderMap,
     Form(fields): Form<Fields>,
 ) -> Result<Response, kernel::AppError> {
-    if is_guest(&current) {
-        return Ok(not_permitted(&headers, &state));
+    let merge_path = "/categories/merge";
+    let target_field = field(&fields, "target_id")
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let source_fields = values(&fields, "source_ids[]");
+    if target_field.is_some_and(|target| source_fields.contains(&target)) {
+        let alert = Flash::alert(t("categories.perform_merge.target_selected_as_source"));
+        return Ok(redirect_with(&headers, &state, merge_path, &alert));
     }
-    let target = uuid_field(&fields, "target_id");
-    let sources: Result<Vec<Uuid>, ()> = values(&fields, "source_ids[]")
-        .into_iter()
-        .map(|value| Uuid::parse_str(value).map_err(|_| ()))
-        .collect();
-    let (Ok(Some(target)), Ok(sources)) = (target, sources) else {
-        let alert = Flash::alert(t("categories.merge.failed"));
-        return Ok(redirect_with(&headers, &state, "/categories/merge", &alert));
+    let target = match target_field.and_then(parse_uuid) {
+        Some(id) => find(&state.db, current.family.id, id).await?,
+        None => None,
     };
-    if sources.contains(&target) {
-        let alert = Flash::alert(t("categories.merge.failed"));
-        return Ok(redirect_with(&headers, &state, "/categories/merge", &alert));
+    let Some(target) = target else {
+        let alert = Flash::alert(t("categories.perform_merge.target_not_found"));
+        return Ok(redirect_with(&headers, &state, merge_path, &alert));
+    };
+    let source_ids: Vec<Uuid> = source_fields.into_iter().filter_map(parse_uuid).collect();
+    let sources = model::owned_ids(&state.db, current.family.id, &source_ids).await?;
+    if sources.is_empty() {
+        let alert = Flash::alert(t("categories.perform_merge.invalid_categories"));
+        return Ok(redirect_with(&headers, &state, merge_path, &alert));
     }
-    match category_merger::merge(&state.db, current.family.id, target, &sources).await {
-        Ok(_) => {
-            let notice = Flash::notice(t("categories.merge.success"));
+    match category_merger::merge(&state.db, current.family.id, target.id, &sources).await {
+        Ok(0) => {
+            let alert = Flash::alert(t("categories.perform_merge.no_categories_selected"));
+            Ok(redirect_with(&headers, &state, merge_path, &alert))
+        }
+        Ok(count) => {
+            let notice = Flash::notice(t_with(
+                "categories.perform_merge.success",
+                &[("count", &count)],
+            ));
             Ok(redirect_with(&headers, &state, "/categories", &notice))
         }
-        Err(error) => {
+        Err(error @ TaxonomyError::Rejected(_)) => {
             let alert = Flash::alert(error.full_messages().join(", "));
-            Ok(redirect_with(&headers, &state, "/categories/merge", &alert))
+            Ok(redirect_with(&headers, &state, merge_path, &alert))
         }
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -290,9 +284,6 @@ pub(super) async fn destroy_all(
     current: CurrentUser,
     headers: HeaderMap,
 ) -> Result<Response, kernel::AppError> {
-    if is_guest(&current) {
-        return Ok(not_permitted(&headers, &state));
-    }
     model::destroy_all(&state.db, current.family.id).await?;
     let notice = Flash::notice(t("categories.destroy_all.success"));
     Ok(redirect_with(&headers, &state, "/categories", &notice))
@@ -304,11 +295,8 @@ pub(super) async fn bootstrap(
     current: CurrentUser,
     headers: HeaderMap,
 ) -> Result<Response, kernel::AppError> {
-    if is_guest(&current) {
-        return Ok(not_permitted(&headers, &state));
-    }
     if current.family.categories_locked {
-        let alert = Flash::alert(t("categories.create.locked_member"));
+        let alert = Flash::alert(t("categories.locked"));
         return Ok(redirect_with(&headers, &state, "/categories", &alert));
     }
     model::bootstrap(&state.db, current.family.id).await?;
@@ -316,8 +304,8 @@ pub(super) async fn bootstrap(
     Ok(redirect_with(&headers, &state, "/categories", &notice))
 }
 
-/// `PATCH /categories/toggle_lock`: locks or unlocks the taxonomy, admins only. `locked` is a JSON
-/// boolean, or `true`/`false` in the query or a form; anything else is a bad request.
+/// `PATCH /categories/toggle_lock`: locks or unlocks the taxonomy. `locked` is a JSON boolean, or
+/// `true`/`false` in the query or a form; anything else is a bad request.
 pub(super) async fn toggle_lock(
     State(state): State<AppState>,
     current: CurrentUser,
@@ -325,9 +313,6 @@ pub(super) async fn toggle_lock(
     Query(query): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Response, kernel::AppError> {
-    if !is_admin(&current) {
-        return Ok(not_permitted(&headers, &state));
-    }
     let wants_json = headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
@@ -372,8 +357,8 @@ struct CategoryInput {
 
 impl CategoryInput {
     /// A blank icon takes `icon_fallback` (the stored icon of an edit), else the icon the name
-    /// suggests, as the picker's default does.
-    fn from_fields(fields: &Fields, icon_fallback: Option<&str>) -> Self {
+    /// suggests, as the picker's default does. A parent that is not a UUID is refused.
+    fn from_fields(fields: &Fields, icon_fallback: Option<&str>) -> Result<Self, MalformedUuid> {
         let name = field(fields, "category[name]")
             .unwrap_or_default()
             .trim()
@@ -386,14 +371,14 @@ impl CategoryInput {
                 Some(icon) => icon.to_string(),
                 None => model::suggested_icon(&name).to_string(),
             });
-        Self {
+        Ok(Self {
             name,
             color: field(fields, "category[color]")
                 .unwrap_or(COLORS[0])
                 .to_string(),
             lucide_icon,
-            parent_id: uuid_field(fields, "category[parent_id]").ok().flatten(),
-        }
+            parent_id: uuid_field(fields, "category[parent_id]")?,
+        })
     }
 
     fn form(&self) -> model::CategoryForm<'_> {
@@ -404,6 +389,23 @@ impl CategoryInput {
             parent_id: self.parent_id,
         }
     }
+}
+
+/// Creates a category. A transaction it was created for is assigned to it in the same transaction,
+/// so either both happen or neither does.
+async fn create_category(
+    db: &Db,
+    family_id: Uuid,
+    transaction: Option<Uuid>,
+    form: model::CategoryForm<'_>,
+) -> Result<Category, TaxonomyError> {
+    let mut tx = db.begin().await?;
+    let category = model::create_in(&mut tx, family_id, form).await?;
+    if let Some(transaction) = transaction {
+        dropdowns::assign_in(&mut tx, family_id, transaction, Some(category.id)).await?;
+    }
+    tx.commit().await?;
+    Ok(category)
 }
 
 /// The new-category dialog with the errors a create did not save with.
@@ -437,7 +439,7 @@ fn edit_dialog(categories: &[Category], category: &Category, messages: &[String]
         .any(|candidate| candidate.parent_id == Some(category.id));
     let url = format!("/categories/{}", category.id);
     views::category_dialog(
-        &t("categories.edit.edit_category"),
+        &t("categories.edit.edit"),
         &CategoryForm {
             category,
             persisted: true,
@@ -510,6 +512,7 @@ fn form_value(body: &Bytes, name: &str) -> Option<String> {
     })
 }
 
+/// A UUID read from a form value, `None` when it does not parse (Rails' `where(id:)` ignores it).
 fn parse_uuid(value: &str) -> Option<Uuid> {
     Uuid::parse_str(value.trim()).ok()
 }
