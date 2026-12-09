@@ -286,3 +286,48 @@ async fn reverse_materialization_persists_opening_boundary_adjustment() {
     let transaction_row = read(transaction_date).await;
     assert_eq!((transaction_row.0, transaction_row.1), (d(1200), d(1000)));
 }
+
+// The debug-log insert references the account row, so it waits on the materializer's `FOR UPDATE`
+// lock; written from inside the lock's transaction it never gets past it. Two pool connections
+// are all a materialization may need.
+#[tokio::test]
+async fn materializing_a_foreign_currency_account_writes_its_debug_log_without_deadlocking() {
+    let w = world().await;
+    let account = w
+        .account(
+            "CreditCard",
+            "USD",
+            Ledger {
+                entries: vec![
+                    opening_anchor(days_ago(2), 0),
+                    txn_in(days_ago(1), 100, "EUR"),
+                ],
+                ..Default::default()
+            },
+        )
+        .await;
+    let small_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with((*w.db).connect_options().as_ref().clone())
+        .await
+        .unwrap();
+
+    let materialized = tokio::time::timeout(
+        Duration::from_secs(10),
+        Materializer::new(account, Strategy::Forward, today()).materialize_balances(&small_pool),
+    )
+    .await;
+
+    materialized
+        .expect("materialization deadlocked on its own debug-log insert")
+        .unwrap();
+    let logs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM debug_log_entries WHERE account_id = $1 AND source = 'Balance::SyncCache'",
+    )
+    .bind(account)
+    .fetch_one(&*w.db)
+    .await
+    .unwrap();
+    assert_eq!(logs, 1);
+    assert_eq!(balance_count(&w, account).await, 2);
+}

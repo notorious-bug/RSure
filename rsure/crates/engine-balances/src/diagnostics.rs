@@ -7,10 +7,10 @@ use uuid::Uuid;
 
 /// A row for `debug_log_entries`.
 #[derive(Debug, Clone)]
-pub struct DebugLog<'a> {
-    pub category: &'a str,
-    pub level: &'a str,
-    pub source: &'a str,
+pub struct DebugLog {
+    pub category: &'static str,
+    pub level: &'static str,
+    pub source: &'static str,
     pub message: String,
     pub account_id: Option<Uuid>,
     pub family_id: Option<Uuid>,
@@ -18,8 +18,17 @@ pub struct DebugLog<'a> {
     pub metadata: Value,
 }
 
-/// Writes the entry; errors are logged and dropped, as in Sure.
-pub async fn capture(db: &Db, entry: DebugLog<'_>) {
+/// Writes the entries one by one.
+pub async fn capture_all(db: &Db, entries: Vec<DebugLog>) {
+    for entry in entries {
+        capture(db, entry).await;
+    }
+}
+
+/// Writes the entry on its own pooled connection, so call it only while no transaction of the
+/// caller holds a lock on the account row: `debug_log_entries.account_id` references that row,
+/// and the insert would wait on the lock forever. Errors are logged and dropped, as in Sure.
+pub async fn capture(db: &Db, entry: DebugLog) {
     let result = sqlx::query(
         "INSERT INTO debug_log_entries \
            (category, level, message, source, metadata, family_id, account_id, provider_key, created_at, updated_at) \
