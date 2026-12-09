@@ -15,7 +15,6 @@
 mod common;
 
 use axum::http::{Method, StatusCode};
-use common::signed_in::{SignedIn, body, encode, location, status};
 use common::*;
 use feat_taxonomy::models::merchant::{self, MerchantForm};
 use kernel::db::Db;
@@ -84,7 +83,7 @@ fn summary_value(html: &str, label: &str) -> Option<String> {
 
 #[tokio::test]
 async fn lists_the_merchants_transactions_from_every_account() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
     let db: &Db = &app.db;
     let netflix = identify("netflix");
     insert_named_transaction(db, identify("depository"), netflix, "Netflix checking", 10).await;
@@ -109,7 +108,7 @@ async fn lists_the_merchants_transactions_from_every_account() {
 
 #[tokio::test]
 async fn edit_link_returns_to_the_merchant_page_it_was_opened_from() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
     let netflix = identify("netflix");
 
     let response = app.get(&format!("/merchants/{netflix}?page=2")).await;
@@ -125,7 +124,7 @@ async fn edit_link_returns_to_the_merchant_page_it_was_opened_from() {
 
 #[tokio::test]
 async fn averages_spending_over_purchases_only() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
     let db: &Db = &app.db;
     let netflix = identify("netflix");
     insert_named_transaction(db, identify("depository"), netflix, "Netflix plan", 100).await;
@@ -143,7 +142,7 @@ async fn averages_spending_over_purchases_only() {
 
 #[tokio::test]
 async fn does_not_show_another_familys_merchant() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
     let other = elsewhere(&app).await;
 
     let response = app.get(&format!("/merchants/{other}")).await;
@@ -153,7 +152,7 @@ async fn does_not_show_another_familys_merchant() {
 
 #[tokio::test]
 async fn clearing_a_filter_keeps_the_others() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
     let netflix = identify("netflix");
 
     let response = app
@@ -177,7 +176,7 @@ async fn clearing_a_filter_keeps_the_others() {
 
 #[tokio::test]
 async fn does_not_clear_filters_on_another_familys_merchant() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
     let other = elsewhere(&app).await;
 
     let response = app

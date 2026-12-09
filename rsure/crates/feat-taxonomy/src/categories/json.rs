@@ -5,7 +5,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use kernel::models::Category;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::pickers::category_select;
 
@@ -18,10 +18,4 @@ pub(super) fn created(category: &Category) -> Response {
         "html": category_select::option(category, true).0,
     });
     (StatusCode::CREATED, Json(body)).into_response()
-}
-
-/// `422 Unprocessable Entity` with the messages the form would show.
-pub(super) fn errors(messages: &[String]) -> Response {
-    let body: Value = json!({ "errors": messages });
-    (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
 }

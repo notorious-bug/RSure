@@ -15,7 +15,7 @@ use ui::i18n::{t, t_with};
 use ui::partials::{color_avatar, form_errors};
 use uuid::Uuid;
 
-use crate::tags::views::{confirm_for_deletion, dialog};
+use crate::views_support::{confirm_for_deletion, dialog};
 
 /// The values the family merchant form shows: the record (for its URL), what was submitted, and
 /// the `return_to` the form carries.

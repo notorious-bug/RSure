@@ -3,7 +3,7 @@
 
 use kernel::models::Tag;
 use ui::{
-    ds::overlays::{Dialog, DialogHeader, Menu, MenuItem},
+    ds::overlays::{Menu, MenuItem},
     forms::{Field, FormBuilder},
     html::{Attrs, Html, content_tag},
     i18n::{t, t_with},
@@ -13,14 +13,7 @@ use ui::{
 use uuid::Uuid;
 
 use crate::models::tag::COLORS;
-
-/// `CustomConfirm.for_resource_deletion(name, high_severity:)` as the `data-turbo-confirm` JSON.
-pub fn confirm_for_deletion(name: &str, high_severity: bool) -> String {
-    serde_json::to_string(
-        &ui::helpers::CustomConfirm::for_resource_deletion(name, high_severity).to_data_attribute(),
-    )
-    .unwrap_or_default()
-}
+use crate::views_support::{confirm_for_deletion, dialog};
 
 /// The tag's name, which Sure keeps as a string (`Tag#name`).
 pub fn name_of(tag: &Tag) -> String {
@@ -214,13 +207,4 @@ impl TagFormValues {
 /// `tags/new.html.erb` and `tags/edit.html.erb`: the tag form in a dialog.
 pub fn tag_dialog(title: &str, values: &TagFormValues) -> Html {
     dialog(title, None, values.render())
-}
-
-/// `DS::Dialog` with a header and a body.
-pub fn dialog(title: &str, subtitle: Option<&str>, body: Html) -> Html {
-    let mut header = DialogHeader::new().title(title);
-    if let Some(subtitle) = subtitle {
-        header = header.subtitle(subtitle);
-    }
-    Dialog::new().header(header).body(body).render()
 }

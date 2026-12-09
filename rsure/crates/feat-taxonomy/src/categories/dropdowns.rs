@@ -14,8 +14,8 @@ use rust_decimal::Decimal;
 use sqlx::{PgConnection, PgExecutor};
 use uuid::Uuid;
 
-use super::request::{Fields, MalformedUuid, malformed_uuid, redirect, uuid_field};
 use super::views::{self, DropdownTransaction, DropdownView};
+use crate::http::{Fields, MalformedUuid, malformed_uuid, redirect, uuid_field};
 use crate::models::TaxonomyError;
 use crate::models::category as model;
 

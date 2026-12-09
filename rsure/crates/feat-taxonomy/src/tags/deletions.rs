@@ -18,6 +18,7 @@ use super::{find_tag, views};
 use crate::http::{self, Fields, Shell, field, non_blank};
 use crate::models::TaxonomyError;
 use crate::models::tag;
+use crate::views_support;
 
 /// `tag/deletions/new.html.erb`: the replacement dialog of one tag.
 pub async fn new(
@@ -93,7 +94,8 @@ pub async fn new(
             Html(format!("{}{}{}", select.0, destructive.0, safe.0))
         },
     );
-    let dialog = views::dialog(&t("tag.deletions.new.delete_tag"), Some(&explanation), body);
+    let dialog =
+        views_support::dialog(&t("tag.deletions.new.delete_tag"), Some(&explanation), body);
     Ok(http::page(
         &state,
         &current,

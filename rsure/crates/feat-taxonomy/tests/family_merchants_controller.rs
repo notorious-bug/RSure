@@ -18,7 +18,6 @@
 mod common;
 
 use axum::http::{Method, StatusCode};
-use common::signed_in::{SignedIn, body, form, location, status};
 use common::*;
 use kernel::db::Db;
 use kernel::test_support::identify;
@@ -47,7 +46,7 @@ async fn merchant_color(db: &Db, name: &str) -> Option<String> {
 
 #[tokio::test]
 async fn index() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
 
     let response = app.get("/family_merchants").await;
 
@@ -56,7 +55,7 @@ async fn index() {
 
 #[tokio::test]
 async fn new() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
 
     let response = app.get("/family_merchants/new").await;
 
@@ -65,7 +64,7 @@ async fn new() {
 
 #[tokio::test]
 async fn should_create_merchant() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
     let before = family_merchant_count(&app.db).await;
 
     let response = app
@@ -90,7 +89,7 @@ async fn should_create_merchant() {
 
 #[tokio::test]
 async fn should_update_merchant() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
     let netflix = identify("netflix");
 
     let response = app
@@ -114,7 +113,7 @@ async fn should_update_merchant() {
 
 #[tokio::test]
 async fn update_without_a_website_field_keeps_the_stored_website() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
     let netflix = identify("netflix");
     set_website(&app.db, netflix, "netflix.com").await;
 
@@ -148,7 +147,7 @@ async fn website_of(db: &Db, id: uuid::Uuid) -> Option<String> {
 
 #[tokio::test]
 async fn edit_keeps_return_to_in_the_form() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
     let netflix = identify("netflix");
 
     let response = app
@@ -170,7 +169,7 @@ async fn edit_keeps_return_to_in_the_form() {
 
 #[tokio::test]
 async fn update_returns_to_the_given_path() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
     let netflix = identify("netflix");
 
     let response = app
@@ -190,7 +189,7 @@ async fn update_returns_to_the_given_path() {
 
 #[tokio::test]
 async fn update_ignores_an_external_return_to() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
     let netflix = identify("netflix");
 
     for return_to in ["//evil.example", "/\t/evil.example"] {
@@ -212,7 +211,7 @@ async fn update_ignores_an_external_return_to() {
 
 #[tokio::test]
 async fn should_destroy_merchant() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
     let before = family_merchant_count(&app.db).await;
 
     let response = app
@@ -229,9 +228,8 @@ async fn should_destroy_merchant() {
 }
 
 #[tokio::test]
-#[ignore = "needs DS::MerchantSelect's option markup for the json html field (pickers are not reachable)"]
 async fn should_create_merchant_as_json() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
 
     let response = app
         .send(
@@ -252,7 +250,7 @@ async fn should_create_merchant_as_json() {
 
 #[tokio::test]
 async fn should_return_json_validation_errors_for_duplicate_merchant_name() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
     let before = family_merchant_count(&app.db).await;
 
     let response = app
@@ -276,7 +274,7 @@ async fn should_return_json_validation_errors_for_duplicate_merchant_name() {
 #[tokio::test]
 async fn renders_html_not_turbo_stream_for_duplicate_merchant_name_when_submitted_like_a_turbo_form()
  {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
     let before = family_merchant_count(&app.db).await;
 
     let response = app
@@ -285,7 +283,7 @@ async fn renders_html_not_turbo_stream_for_duplicate_merchant_name_when_submitte
             "/family_merchants",
             &form(&[("family_merchant[name]", "Netflix")]),
             &[(
-                axum::http::header::ACCEPT,
+                "accept",
                 "text/vnd.turbo-stream.html, text/html, application/xhtml+xml",
             )],
         )
@@ -304,7 +302,7 @@ async fn renders_html_not_turbo_stream_for_duplicate_merchant_name_when_submitte
 
 #[tokio::test]
 async fn merge_renders_the_family_merchants_as_sources() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
 
     let response = app.get("/family_merchants/merge").await;
 
@@ -315,7 +313,7 @@ async fn merge_renders_the_family_merchants_as_sources() {
 
 #[tokio::test]
 async fn perform_merge_moves_transactions_to_the_target_and_deletes_the_sources() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
     let db: &Db = &app.db;
     let target = identify("netflix");
     let source = identify("amazon");
@@ -352,7 +350,7 @@ async fn perform_merge_moves_transactions_to_the_target_and_deletes_the_sources(
 
 #[tokio::test]
 async fn merchants_index_page_snapshot() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
 
     let html = body(app.get("/family_merchants").await).await;
 

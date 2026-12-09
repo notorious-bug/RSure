@@ -5,7 +5,6 @@ mod controller;
 mod deletions;
 mod dropdowns;
 mod json;
-mod request;
 mod views;
 
 use axum::Router;

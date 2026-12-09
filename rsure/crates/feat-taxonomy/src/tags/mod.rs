@@ -25,6 +25,7 @@ use uuid::Uuid;
 use crate::http::{self, Fields, Shell, field, non_blank};
 use crate::models::TaxonomyError;
 use crate::models::tag::{self, COLORS, TagForm};
+use crate::pickers;
 
 use views::TagFormValues;
 
@@ -137,8 +138,8 @@ async fn create(
     Ok(http::redirect_with(&headers, &state, "/tags", &flash))
 }
 
-/// `TagsController#create` as JSON, for the tag picker's "create tag" action. The Rails `html`
-/// field (the picker's option markup) is not part of this response yet.
+/// `TagsController#create` as JSON, for the tag picker's "create tag" action: the tag and the
+/// picker option it inserts (`html`), as Sure's `tag_json` renders it.
 async fn create_json(
     State(state): State<AppState>,
     current: CurrentUser,
@@ -151,6 +152,7 @@ async fn create_json(
                 "id": tag.id,
                 "name": views::name_of(&tag),
                 "color": tag.color,
+                "html": pickers::tag_select::option(&tag, true).0,
             })),
         )
             .into_response()),

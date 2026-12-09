@@ -10,22 +10,22 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html as HtmlResponse, IntoResponse, Response};
 use kernel::AppState;
 use kernel::auth::CurrentUser;
-use kernel::auth::flash::{self, Flash};
+use kernel::auth::flash::Flash;
 use kernel::db::Db;
 use kernel::models::Category;
 use ui::html::Html;
 use ui::i18n::{t, t_with};
-use ui::layouts::{Layout, Page};
+use ui::layouts::Page;
 use uuid::Uuid;
 
 use super::dropdowns;
 use super::json;
-use super::request::{
-    Fields, MalformedUuid, cookies, field, malformed_uuid, redirect, redirect_with, uuid_field,
-    values,
-};
 use super::views::{self, CategoryForm};
 use crate::badges;
+use crate::http::{
+    self, Fields, MalformedUuid, Shell, field, malformed_uuid, redirect, redirect_with, uuid_field,
+    values,
+};
 use crate::models::TaxonomyError;
 use crate::models::category::{self as model, COLORS, CategoryNode};
 use crate::models::category_merger;
@@ -48,13 +48,11 @@ pub(super) async fn index(
         &with_transactions,
     );
     let actions = views::index_actions(current.family.categories_locked);
-    let title = t("categories.index.categories");
     Ok(settings_page(
         &state,
         &current,
         &headers,
         "/categories",
-        &title,
         body,
         Some(actions),
     )
@@ -128,7 +126,7 @@ pub(super) async fn create_json(
     Form(fields): Form<Fields>,
 ) -> Result<Response, kernel::AppError> {
     if current.family.categories_locked {
-        return Ok(json::errors(&[t("categories.locked")]));
+        return Ok(http::json_errors(&[t("categories.locked")]));
     }
     let input = match CategoryInput::from_fields(&fields, None) {
         Ok(input) => input,
@@ -137,7 +135,7 @@ pub(super) async fn create_json(
     match create_category(&state.db, current.family.id, None, input.form()).await {
         Ok(category) => Ok(json::created(&category)),
         Err(error @ (TaxonomyError::Invalid(_) | TaxonomyError::Rejected(_))) => {
-            Ok(json::errors(&error.full_messages()))
+            Ok(http::json_errors(&error.full_messages()))
         }
         Err(error) => Err(error.into()),
     }
@@ -214,13 +212,11 @@ pub(super) async fn merge(
     if headers.contains_key("turbo-frame") {
         return Ok(modal_fragment(StatusCode::OK, dialog));
     }
-    let title = t("categories.index.categories");
     Ok(settings_page(
         &state,
         &current,
         &headers,
         "/categories/merge",
-        &title,
         dialog,
         None,
     )
@@ -517,24 +513,27 @@ fn parse_uuid(value: &str) -> Option<Uuid> {
     Uuid::parse_str(value.trim()).ok()
 }
 
-/// A page in the settings layout, with the flash of the request.
+/// A page of the categories index's settings layout, titled as Sure's `categories/index`.
 async fn settings_page(
     state: &AppState,
     current: &CurrentUser,
     headers: &HeaderMap,
     path: &str,
-    title: &str,
     body: Html,
     actions: Option<Html>,
 ) -> Response {
-    let (jar, notice) = flash::take(cookies(headers, state));
-    let layout = Layout::for_request(state, current)
-        .await
-        .path(path)
-        .flash(&notice);
-    let mut page = Page::new(body).title(title);
+    let mut page = Page::new(body).title(&t("categories.index.categories"));
     page.page_actions = actions;
-    (jar, HtmlResponse(layout.settings(&page).0)).into_response()
+    http::page(
+        state,
+        current,
+        headers,
+        path,
+        Shell::Settings,
+        page,
+        StatusCode::OK,
+    )
+    .await
 }
 
 /// A dialog Turbo loads into the modal frame: the dialog alone, its own `modal` frame included.

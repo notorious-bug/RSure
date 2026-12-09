@@ -7,6 +7,7 @@ mod merchants;
 pub mod models;
 pub mod pickers;
 mod tags;
+mod views_support;
 
 use kernel::AppState;
 

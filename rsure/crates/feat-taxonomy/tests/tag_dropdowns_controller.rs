@@ -6,7 +6,6 @@
 mod common;
 
 use axum::http::StatusCode;
-use common::signed_in::{SignedIn, body, status};
 use common::*;
 use feat_taxonomy::models::tagging;
 use kernel::db::Db;
@@ -34,7 +33,7 @@ async fn tag_only_one(db: &Db, entry_id: Uuid) -> Uuid {
 
 #[tokio::test]
 async fn lists_the_familys_tags_and_marks_applied_ones() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
     let entry_id = identify("transaction");
     tag_only_one(&app.db, entry_id).await;
 
@@ -61,7 +60,7 @@ async fn lists_the_familys_tags_and_marks_applied_ones() {
 
 #[tokio::test]
 async fn does_not_load_another_familys_transaction() {
-    let app = SignedIn::for_user("empty").await;
+    let app = SignedIn::as_user("empty").await;
     let other_entry = identify("transaction");
 
     let response = app

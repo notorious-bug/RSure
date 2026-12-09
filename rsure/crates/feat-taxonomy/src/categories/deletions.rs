@@ -11,8 +11,8 @@ use ui::i18n::t;
 use uuid::Uuid;
 
 use super::controller::modal_fragment;
-use super::request::{Fields, MalformedUuid, malformed_uuid, redirect, redirect_with, uuid_field};
 use super::views;
+use crate::http::{Fields, MalformedUuid, malformed_uuid, redirect, redirect_with, uuid_field};
 use crate::models::category as model;
 
 /// `GET /categories/{id}/deletions/new`: the dialog that asks what to do with the transactions.

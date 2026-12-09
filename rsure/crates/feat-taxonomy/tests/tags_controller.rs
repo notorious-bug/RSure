@@ -9,14 +9,13 @@
 mod common;
 
 use axum::http::{Method, StatusCode};
-use common::signed_in::{SignedIn, body, form, location, status};
 use common::*;
 use feat_taxonomy::models::tag::{self, TagForm};
 use kernel::test_support::{capture_sql, identify};
 
 #[tokio::test]
 async fn should_get_index() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
 
     let response = app.get("/tags").await;
 
@@ -32,7 +31,7 @@ async fn should_get_index() {
 
 #[tokio::test]
 async fn index_offers_the_deletion_dialog_only_for_tags_on_transactions_without_a_query_per_tag() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
     let used = identify("one");
     let unused = identify("three");
 
@@ -90,7 +89,7 @@ async fn index_offers_the_deletion_dialog_only_for_tags_on_transactions_without_
 
 #[tokio::test]
 async fn should_get_new() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
 
     let response = app.get("/tags/new").await;
 
@@ -99,7 +98,7 @@ async fn should_get_new() {
 
 #[tokio::test]
 async fn should_create_tag() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
     let before = tag::list(&app.db, dylan_family())
         .await
         .expect("tags")
@@ -124,9 +123,8 @@ async fn should_create_tag() {
 }
 
 #[tokio::test]
-#[ignore = "needs DS::TagSelect's option markup for the json html field (pickers are not reachable)"]
 async fn should_create_tag_as_json() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
 
     let response = app
         .send(
@@ -149,7 +147,7 @@ async fn should_create_tag_as_json() {
 
 #[tokio::test]
 async fn should_return_json_validation_errors() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
     let before = tag::list(&app.db, dylan_family())
         .await
         .expect("tags")
@@ -175,7 +173,7 @@ async fn should_return_json_validation_errors() {
 
 #[tokio::test]
 async fn should_get_edit() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
 
     let response = app.get(&format!("/tags/{}/edit", identify("one"))).await;
 
@@ -184,7 +182,7 @@ async fn should_get_edit() {
 
 #[tokio::test]
 async fn should_update_tag() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
     let tag_id = identify("one");
 
     let response = app
@@ -206,7 +204,7 @@ async fn should_update_tag() {
 
 #[tokio::test]
 async fn tags_index_page_snapshot() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
 
     let html = body(app.get("/tags").await).await;
 

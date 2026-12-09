@@ -11,6 +11,7 @@ use kernel::auth::flash::{self, Flash};
 use kernel::auth::{CurrentUser, cookie_key};
 use ui::html::Html;
 use ui::layouts::{Layout, Page};
+use uuid::Uuid;
 
 /// A submitted form, as ordered `(name, value)` pairs. Rails' bracketed names (`tag[name]`) and
 /// repeated keys (`source_ids[]`) stay as submitted.
@@ -37,6 +38,24 @@ pub(crate) fn values<'a>(fields: &'a Fields, name: &str) -> Vec<&'a str> {
 /// A submitted value that is present once blanks are dropped (Rails' `presence`).
 pub(crate) fn non_blank(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
+}
+
+/// A field that is present but does not hold a UUID. Rails would fail to find the record it names,
+/// so the request is refused rather than read as an absent value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MalformedUuid;
+
+/// A UUID field: `None` when absent or blank, `MalformedUuid` when it does not parse.
+pub(crate) fn uuid_field(fields: &Fields, name: &str) -> Result<Option<Uuid>, MalformedUuid> {
+    match non_blank(field(fields, name)) {
+        None => Ok(None),
+        Some(value) => Uuid::parse_str(value).map(Some).map_err(|_| MalformedUuid),
+    }
+}
+
+/// The response to a request whose UUID field does not parse.
+pub(crate) fn malformed_uuid() -> Response {
+    StatusCode::BAD_REQUEST.into_response()
 }
 
 /// The signed cookie jar of the request, which carries the flash.

@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Method, Request, header};
+use axum::http::{Method, Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum_extra::extract::cookie::SignedCookieJar;
 use chrono::{NaiveDate, NaiveDateTime, Utc};
@@ -20,7 +20,6 @@ use uuid::Uuid;
 
 /// The flash cookie's name, as `kernel::auth::flash` writes it (`name=` is what a cleared one sends).
 const FLASH_COOKIE: &str = "_rsure_flash=";
-pub mod signed_in;
 
 /// How many elements of `html` match the CSS selector (Rails' `assert_select` count).
 pub fn count(html: &str, selector: &str) -> usize {
@@ -229,7 +228,6 @@ impl SignedIn {
     pub async fn admin() -> Self {
         Self::as_user(ADMIN).await
     }
-
     /// Signed in as the fixture user `label` on a fresh database with Sure's fixtures.
     pub async fn as_user(label: &str) -> Self {
         let db = fixture_db().await;
@@ -308,21 +306,32 @@ impl SignedIn {
     /// Sends `method` with `form` (URL-encoded pairs such as `category[name]=Food`) and the
     /// authenticity token, as a browser's form submission does.
     pub async fn send(&self, method: Method, path: &str, form: &str) -> Response {
+        self.send_with(method, path, form, &[]).await
+    }
+
+    /// Like [`send`](Self::send), with extra request headers such as `Accept`.
+    pub async fn send_with(
+        &self,
+        method: Method,
+        path: &str,
+        form: &str,
+        headers: &[(&str, &str)],
+    ) -> Response {
         let body = if form.is_empty() {
             format!("authenticity_token={}", self.token)
         } else {
             format!("authenticity_token={}&{form}", self.token)
         };
-        self.run(
-            Request::builder()
-                .method(method)
-                .uri(path)
-                .header(header::COOKIE, self.cookie_header())
-                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from(body))
-                .expect("request built"),
-        )
-        .await
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::COOKIE, self.cookie_header())
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        self.run(request.body(Body::from(body)).expect("request built"))
+            .await
     }
 
     /// Sends `method` with a JSON body, the way `fetch` sends the category quick-create request.
@@ -356,6 +365,35 @@ pub fn location(response: &Response) -> String {
         .to_str()
         .expect("location header")
         .to_string()
+}
+
+/// The status of a response.
+pub fn status(response: &Response) -> StatusCode {
+    response.status()
+}
+
+/// Form-encodes `pairs` as a browser submits them (`tag[name]=Test+Tag`).
+pub fn form(pairs: &[(&str, &str)]) -> String {
+    pairs
+        .iter()
+        .map(|(key, value)| format!("{}={}", encode(key), encode(value)))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// Percent-encodes everything but unreserved characters, as CGI.escape does (spaces as `+`).
+pub fn encode(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(byte as char);
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
 }
 
 /// A parsed HTML document, queried the way Rails' `assert_select` queries it.

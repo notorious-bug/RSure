@@ -22,6 +22,7 @@ use crate::http::{
 use crate::models::TaxonomyError;
 use crate::models::merchant::{self, MerchantForm};
 use crate::models::merchant_merger;
+use crate::pickers;
 
 /// `FamilyMerchantsController#index`, with the family's search.
 pub async fn index(
@@ -170,8 +171,8 @@ pub async fn create(
     }
 }
 
-/// `FamilyMerchantsController#create` as JSON, for the merchant picker's "create" action. The Rails
-/// `html` field (the picker's option markup) is not part of this response yet.
+/// `FamilyMerchantsController#create` as JSON, for the merchant picker's "create" action: the
+/// merchant and the picker option it inserts (`html`), as Sure's `merchant_json` renders it.
 pub async fn create_json(
     State(state): State<AppState>,
     current: CurrentUser,
@@ -180,7 +181,11 @@ pub async fn create_json(
     match merchant::create(&state.db, current.family.id, merchant_form(&fields)).await {
         Ok(merchant) => Ok((
             StatusCode::CREATED,
-            Json(serde_json::json!({ "id": merchant.id, "name": merchant.name })),
+            Json(serde_json::json!({
+                "id": merchant.id,
+                "name": merchant.name,
+                "html": pickers::merchant_select::option(&merchant, true).0,
+            })),
         )
             .into_response()),
         Err(TaxonomyError::Database(error)) => Err(error.into()),

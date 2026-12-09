@@ -11,7 +11,7 @@ use ui::{
         button::Button,
         disclosure::Disclosure,
         link::Link,
-        overlays::{Dialog, DialogHeader, Menu, MenuItem},
+        overlays::{Menu, MenuItem},
         select::SelectItem,
         simple::ActionRow,
     },
@@ -29,6 +29,7 @@ use crate::{
     badges,
     models::category::{COLORS, CategoryNode, display_name_with_parent, group, icon_codes},
     pickers::IconPicker,
+    views_support::dialog,
 };
 
 /// `categories/_category`: one row of the list, with its edit and delete actions.
@@ -125,15 +126,6 @@ pub(super) fn category_list_group(
 /// `categories/locked`: the dialog that explains a locked taxonomy, in place of the new form.
 pub(super) fn locked_dialog(message: &str) -> Html {
     dialog(&t("categories.new.new_category"), None, info_alert(message))
-}
-
-/// A `DS::Dialog` with an optional subtitle.
-fn dialog(title: &str, subtitle: Option<&str>, body: Html) -> Html {
-    let mut header = DialogHeader::new().title(title);
-    if let Some(subtitle) = subtitle {
-        header = header.subtitle(subtitle);
-    }
-    Dialog::new().header(header).body(body).render()
 }
 
 /// A `DS::Alert` with the info variant.
@@ -268,7 +260,7 @@ pub(super) struct CategoryForm<'a> {
 pub(super) fn category_form(view: &CategoryForm<'_>) -> Html {
     let category = view.category;
     let form = FormBuilder::new("category");
-    let colors = serde_json::to_string(&COLORS).expect("a constant array of strings serializes");
+    let colors = serde_json::to_string(&COLORS).unwrap_or_default();
     let swatches: String = COLORS
         .iter()
         .map(|color| {
@@ -634,7 +626,7 @@ pub(super) fn dropdown(view: &DropdownView<'_>) -> Html {
             .map(|category| category.name.clone())
             .collect::<Vec<_>>(),
     )
-    .expect("a list of strings serializes");
+    .unwrap_or_default();
 
     let mut list = format!(
         "<div class=\"pb-2 pl-4 mr-2 text-secondary hidden\" data-list-filter-target=\"emptyMessage\">{}</div>",

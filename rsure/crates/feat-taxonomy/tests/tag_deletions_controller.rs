@@ -3,7 +3,6 @@
 mod common;
 
 use axum::http::{Method, StatusCode};
-use common::signed_in::{SignedIn, form, status};
 use common::*;
 use feat_taxonomy::models::tag::{self, TagForm};
 use feat_taxonomy::models::tagging;
@@ -38,7 +37,7 @@ async fn tags_of(db: &Db, transaction_id: Uuid) -> Vec<Uuid> {
 
 #[tokio::test]
 async fn should_get_new() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
 
     let response = app
         .get(&format!("/tags/{}/deletions/new", identify("one")))
@@ -49,7 +48,7 @@ async fn should_get_new() {
 
 #[tokio::test]
 async fn create_with_replacement() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
     let db: &Db = &app.db;
     let deleted = identify("one");
     let replacement = identify("two");
@@ -81,7 +80,7 @@ async fn create_with_replacement() {
 
 #[tokio::test]
 async fn create_without_replacement() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
     let db: &Db = &app.db;
     let deleted = identify("one");
     let affected: i64 = sqlx::query_scalar("SELECT count(*) FROM taggings WHERE tag_id = $1")
@@ -104,7 +103,7 @@ async fn create_without_replacement() {
 
 #[tokio::test]
 async fn create_with_invalid_or_cross_family_tag_id_returns_not_found() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
     let db: &Db = &app.db;
     let other_family_tag = tag::create(
         db,
@@ -132,7 +131,7 @@ async fn create_with_invalid_or_cross_family_tag_id_returns_not_found() {
 
 #[tokio::test]
 async fn create_with_invalid_replacement_tag_id_returns_not_found() {
-    let app = SignedIn::new().await;
+    let app = SignedIn::admin().await;
     let db: &Db = &app.db;
     let deleted = identify("one");
     let tags_before = tag_count(db).await;
