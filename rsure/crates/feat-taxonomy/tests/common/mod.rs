@@ -7,6 +7,26 @@ use kernel::test_support::{self, TestDb, identify};
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
+pub mod signed_in;
+
+/// How many elements of `html` match the CSS selector (Rails' `assert_select` count).
+pub fn count(html: &str, selector: &str) -> usize {
+    let document = scraper::Html::parse_document(html);
+    let selector = scraper::Selector::parse(selector).expect("valid selector");
+    document.select(&selector).count()
+}
+
+/// The text of the first element matching the CSS selector, whitespace-squished.
+pub fn text_of(html: &str, selector: &str) -> Option<String> {
+    let document = scraper::Html::parse_document(html);
+    let selector = scraper::Selector::parse(selector).expect("valid selector");
+    document
+        .select(&selector)
+        .next()
+        .map(|element| element.text().collect::<Vec<_>>().join(" "))
+        .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
 /// The clock the fixtures' ERB dates are computed from.
 pub fn now() -> NaiveDateTime {
     NaiveDate::from_ymd_opt(2026, 12, 7)
