@@ -17,6 +17,7 @@ mod handlers;
 mod health;
 mod index;
 pub mod logo;
+pub mod projection;
 mod properties;
 mod reconciliation;
 mod service;
