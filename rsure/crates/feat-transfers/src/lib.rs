@@ -10,6 +10,7 @@
 pub mod auto_match;
 pub mod candidates;
 pub mod creator;
+pub mod helpers;
 pub mod matcher;
 pub mod model;
 pub mod pending_match;
@@ -17,11 +18,54 @@ pub mod reconciler;
 pub mod search;
 
 use kernel::AppState;
+use uuid::Uuid;
 
 pub fn routes() -> axum::Router<AppState> {
     axum::Router::new()
 }
 
-pub fn register_jobs(_registry: &mut kernel::jobs::Registry) {}
+pub fn register_jobs(registry: &mut kernel::jobs::Registry) {
+    registry.register(
+        auto_match::AUTO_MATCH_TRANSFERS_JOB,
+        |state: AppState, args: serde_json::Value| async move {
+            let family_id: Uuid = args
+                .get("family_id")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| anyhow::anyhow!("AutoMatchTransfersJob needs a family_id"))?
+                .parse()?;
+            auto_match::auto_match_transfers(
+                &state.db,
+                family_id,
+                None,
+                candidates::exchange_rate_tolerance(),
+            )
+            .await?;
+            Ok(())
+        },
+    );
+}
 
-pub fn register_hooks(_hooks: &mut kernel::hooks::Hooks) {}
+/// `Syncable` callbacks: Sure's family syncer matches the whole family after a sync, and its
+/// account syncer matches only that account's pairs.
+pub fn register_hooks(hooks: &mut kernel::hooks::Hooks) {
+    hooks.on_account_synced(|state, event| async move {
+        auto_match::auto_match_transfers(
+            &state.db,
+            event.family_id,
+            Some(event.account_id),
+            candidates::exchange_rate_tolerance(),
+        )
+        .await?;
+        Ok(())
+    });
+    hooks.on_family_synced(|state, event| async move {
+        auto_match::auto_match_transfers(
+            &state.db,
+            event.family_id,
+            None,
+            candidates::exchange_rate_tolerance(),
+        )
+        .await?;
+        Ok(())
+    });
+}
