@@ -16,12 +16,16 @@ pub mod model;
 pub mod pending_match;
 pub mod reconciler;
 pub mod search;
+mod matches;
+mod transfers;
 
 use kernel::AppState;
 use uuid::Uuid;
 
 pub fn routes() -> axum::Router<AppState> {
     axum::Router::new()
+        .merge(transfers::routes())
+        .merge(matches::routes())
 }
 
 pub fn register_jobs(registry: &mut kernel::jobs::Registry) {
