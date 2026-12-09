@@ -231,6 +231,17 @@ impl Period {
         Period::new(None, start_date, end_date)
     }
 
+    /// The same period, keeping its key, starting on `start_date` (Sure's
+    /// `Period.new(key:, start_date:, end_date:)` for an all-time range clamped to an account's
+    /// history). A start after the end is kept as it is: the caller clamps only earlier starts.
+    pub fn starting_at(&self, start_date: NaiveDate) -> Period {
+        Period {
+            key: self.key.clone(),
+            start_date,
+            end_date: self.end_date,
+        }
+    }
+
     fn new(
         key: Option<&str>,
         start_date: NaiveDate,
