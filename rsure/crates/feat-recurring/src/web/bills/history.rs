@@ -2,6 +2,7 @@
 //! one, its twelve-month shape and yearly totals, its upcoming dates, its price changes and notes.
 //! The frame is `history_<series>`, loaded lazily by the drawer. The body is `bills/_detail`.
 
+use super::helper::money_text;
 use chrono::{Datelike, Duration, NaiveDate};
 use kernel::AppError;
 use kernel::auth::CurrentUser;
@@ -10,7 +11,6 @@ use kernel::i18n::{current_locale, l_date, t, t_with};
 use kernel::models::{
     RecurrenceRule, RecurringOccurrence, RecurringPriceChange, RecurringTransaction,
 };
-use kernel::money::Money;
 use rust_decimal::Decimal;
 use ui::ds::disclosure::Disclosure;
 use ui::ds::pill::Pill;
@@ -318,7 +318,7 @@ struct Detail<'a> {
 
 impl Detail<'_> {
     fn money(&self, amount: Decimal) -> String {
-        money(amount, self.currency)
+        money_text(amount, self.currency)
     }
 
     /// `bills/_detail`.
@@ -602,8 +602,11 @@ impl Detail<'_> {
                 let line = t_with(
                     "bills.detail.price_change_line",
                     &[
-                        ("from", &money(change.previous_amount, &change.currency)),
-                        ("to", &money(change.new_amount, &change.currency)),
+                        (
+                            "from",
+                            &money_text(change.previous_amount, &change.currency),
+                        ),
+                        ("to", &money_text(change.new_amount, &change.currency)),
                     ],
                 );
                 format!(
@@ -668,7 +671,7 @@ impl Detail<'_> {
             id = occurrence.id,
             date = escape(&l_date(occurrence.due_on, "long")),
             status = escape(&status),
-            confirmed = escape(&money(cycle.confirmed, &occurrence.currency)),
+            confirmed = escape(&money_text(cycle.confirmed, &occurrence.currency)),
             chevron = ui::icons::Icon::new("chevron-right")
                 .size("sm")
                 .class("text-subdued")
@@ -700,8 +703,4 @@ fn sentence(items: &[String]) -> String {
         [first, last] => format!("{first} and {last}"),
         [init @ .., last] => format!("{}, and {last}", init.join(", ")),
     }
-}
-
-fn money(amount: Decimal, currency: &str) -> String {
-    ui::helpers::format_money(Some(&Money::new(amount, currency))).unwrap_or_default()
 }

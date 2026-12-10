@@ -1,11 +1,10 @@
 //! One bill as a ledger line in the paycheck views (`bills/_paycheck_item.html.erb`): the due date in
 //! a fixed column, the name, the share and, for a reserved line, the whole bill it is a slice of.
 
+use super::helper::money_text;
 use chrono::NaiveDate;
 use kernel::i18n::{l_date, t, t_with};
 use kernel::models::RecurringStatus;
-use kernel::money::Money;
-use rust_decimal::Decimal;
 use ui::html::escape;
 
 use crate::engine::occurrence;
@@ -40,7 +39,7 @@ pub fn render(item: &Item, currency: &str, reserved: bool, today: NaiveDate) -> 
             "<span class=\"text-xs text-subdued privacy-sensitive\">{}</span>",
             escape(&t_with(
                 "bills.paycheck.of_total",
-                &[("amount", &money(item.remaining_total, currency))]
+                &[("amount", &money_text(item.remaining_total, currency))]
             ))
         )
     } else {
@@ -70,10 +69,6 @@ pub fn render(item: &Item, currency: &str, reserved: bool, today: NaiveDate) -> 
             occurrence.occurrence.id
         )),
         name = escape(&occurrence.display_name().unwrap_or_default()),
-        share = escape(&money(item.share, currency)),
+        share = escape(&money_text(item.share, currency)),
     )
-}
-
-fn money(amount: Decimal, currency: &str) -> String {
-    ui::helpers::format_money(Some(&Money::new(amount, currency))).unwrap_or_default()
 }

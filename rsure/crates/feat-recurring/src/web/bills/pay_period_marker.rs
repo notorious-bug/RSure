@@ -2,10 +2,10 @@
 //! overview's section calls [`markers_for`], which places one marker before the first row of each
 //! paycheck period inside the month, and [`render`] writes the marker.
 
+use super::helper::money_text;
 use std::collections::HashMap;
 
 use kernel::i18n::{l_date, t, t_with};
-use kernel::money::Money;
 use rust_decimal::Decimal;
 use ui::html::escape;
 use uuid::Uuid;
@@ -62,7 +62,7 @@ pub fn render(period: &Period, due_total: Decimal, currency: &str) -> String {
                 "bills.pay_period.paycheck_on",
                 &[("date", &l_date(period.starts_on, "short"))]
             )),
-            income = escape(&money(period.income, currency)),
+            income = escape(&money_text(period.income, currency)),
         )
     };
     let due = if due_total > Decimal::ZERO {
@@ -71,7 +71,7 @@ pub fn render(period: &Period, due_total: Decimal, currency: &str) -> String {
             escape(&t_with(
                 "bills.pay_period.due_before_date",
                 &[
-                    ("amount", &money(due_total, currency)),
+                    ("amount", &money_text(due_total, currency)),
                     ("date", &l_date(next_payday, "short")),
                 ]
             )),
@@ -87,8 +87,4 @@ pub fn render(period: &Period, due_total: Decimal, currency: &str) -> String {
            </div>\
          </div>"
     )
-}
-
-fn money(amount: Decimal, currency: &str) -> String {
-    ui::helpers::format_money(Some(&Money::new(amount, currency))).unwrap_or_default()
 }

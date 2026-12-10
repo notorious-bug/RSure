@@ -2,10 +2,9 @@
 //! left of it, the due, reserved and safe split with its allocation bar, the bills due in the window,
 //! and an expandable footer for what is held for later.
 
+use super::helper::money_text;
 use chrono::NaiveDate;
 use kernel::i18n::{l_date, t, t_with};
-use kernel::money::Money;
-use rust_decimal::Decimal;
 use ui::ds::disclosure::Disclosure;
 use ui::html::{Html, escape};
 
@@ -42,7 +41,7 @@ pub fn render(
     } else {
         "text-primary"
     };
-    let safe_amount = money(
+    let safe_amount = money_text(
         if short {
             period.shortfall()
         } else {
@@ -60,13 +59,13 @@ pub fn render(
         (
             Segment::Due,
             t("bills.paycheck.due_this_period"),
-            money(period.due_total, currency),
+            money_text(period.due_total, currency),
             "text-secondary".to_string(),
         ),
         (
             Segment::Reserved,
             t("bills.paycheck.reserved_ahead"),
-            money(period.reserved_total, currency),
+            money_text(period.reserved_total, currency),
             "text-secondary".to_string(),
         ),
         (
@@ -102,7 +101,7 @@ pub fn render(
     } else {
         t_with(
             "bills.paycheck.income_amount",
-            &[("amount", &money(period.income, currency))],
+            &[("amount", &money_text(period.income, currency))],
         )
     };
 
@@ -230,8 +229,4 @@ pub fn render(
         safe_amount = escape(&safe_amount),
         safe_label = escape(&safe_label),
     )
-}
-
-fn money(amount: Decimal, currency: &str) -> String {
-    ui::helpers::format_money(Some(&Money::new(amount, currency))).unwrap_or_default()
 }

@@ -5,6 +5,7 @@
 //! (read from each bill's current cycle), search, bill type and sort. Sharing checks are dropped (single
 //! user); every query keeps `family_id`.
 
+use super::helper::series_name;
 use chrono::{Duration, NaiveDate};
 use kernel::AppError;
 use kernel::auth::CurrentUser;
@@ -189,13 +190,6 @@ async fn has_ended(db: &Db, family: Uuid) -> sqlx::Result<bool> {
     .bind(family)
     .fetch_one(db)
     .await
-}
-
-/// The series' name as the list shows it.
-fn series_name(row: &RecurringTransaction) -> String {
-    series::display_name(row, None)
-        .unwrap_or_default()
-        .to_string()
 }
 
 /// Sort rank of a lifecycle status (`order(status: :asc)`): live bills first.

@@ -1,14 +1,14 @@
 //! The bill drawer (`bills/drawer.html.erb`): one bill's current cycle, what it costs and the verb.
 //! The drawer's sections (Overview, Coming up, History, Notes) load lazily into the history frame.
 
+use super::helper::money_text;
+use super::helper::series_name;
 use chrono::NaiveDate;
 use kernel::AppError;
 use kernel::auth::CurrentUser;
 use kernel::db::Db;
 use kernel::models::{RecurringOccurrence, RecurringTransaction};
-use kernel::money::Money;
 use ui::ds::overlays::{Dialog, DialogHeader, Menu, MenuItem};
-use ui::helpers::format_money;
 use ui::html::{Html, escape};
 use uuid::Uuid;
 
@@ -164,13 +164,6 @@ pub async fn page(
         )));
     let body = format!("<div class=\"space-y-4\">{summary}{history}</div>");
     Ok(dialog.header(header).body(Html::raw(body)).render())
-}
-
-/// `series.display_name`: the bill's name, or its merchant's, as the row shows it.
-fn series_name(series: &RecurringTransaction) -> String {
-    crate::engine::series::display_name(series, None)
-        .unwrap_or_default()
-        .to_string()
 }
 
 /// The drawer's header menu: Edit, Pause or Resume, and Delete.
@@ -366,9 +359,4 @@ fn schedule_row(series: &RecurringTransaction, row: Option<&Row>) -> Row {
 /// Whether the series' amount moves (`series.has_amount_variance?`).
 fn has_amount_variance(series: &RecurringTransaction) -> bool {
     crate::engine::series::has_amount_variance(series)
-}
-
-/// An amount in `currency`, as the drawer prints it.
-fn money_text(amount: rust_decimal::Decimal, currency: &str) -> String {
-    format_money(Some(&Money::new(amount, currency))).unwrap_or_default()
 }

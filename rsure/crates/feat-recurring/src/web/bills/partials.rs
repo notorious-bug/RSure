@@ -3,6 +3,7 @@
 //! the row's verb, the series avatar and menu, the state chips, the cancellation notice and the
 //! review notices. Markup, ids, classes and `data-*` attributes follow the ERB.
 
+use super::helper::money_text;
 use std::collections::HashMap;
 
 use kernel::i18n::{l_date, t, t_with};
@@ -176,14 +177,14 @@ pub fn occurrence_row(row: &Row, suggestion: Option<&Suggestion>, ctx: Ctx) -> H
         "text-secondary"
     };
     let amount = if row.paid() {
-        money(row.confirmed, &row.occurrence.currency)
+        money_text(row.confirmed, &row.occurrence.currency)
     } else if row.partially_paid() {
-        money(row.remaining(), &row.occurrence.currency)
+        money_text(row.remaining(), &row.occurrence.currency)
     } else {
         format!(
             "{}{}",
             if estimated { "~" } else { "" },
-            money(row.expected, &row.occurrence.currency)
+            money_text(row.expected, &row.occurrence.currency)
         )
     };
     let amount_note = if row.paid() {
@@ -211,14 +212,14 @@ pub fn occurrence_row(row: &Row, suggestion: Option<&Suggestion>, ctx: Ctx) -> H
                 &[
                     (
                         "min",
-                        &money(
+                        &money_text(
                             row.series.expected_amount_min.unwrap_or_default(),
                             &row.occurrence.currency
                         )
                     ),
                     (
                         "max",
-                        &money(
+                        &money_text(
                             row.series.expected_amount_max.unwrap_or_default(),
                             &row.occurrence.currency
                         )
@@ -276,11 +277,6 @@ pub fn occurrence_row(row: &Row, suggestion: Option<&Suggestion>, ctx: Ctx) -> H
          </div>",
         action = row_action(row, suggestion, false, ctx.today).unwrap_or_default(),
     ))
-}
-
-fn money(amount: rust_decimal::Decimal, currency: &str) -> String {
-    ui::helpers::format_money(Some(&kernel::money::Money::new(amount, currency)))
-        .unwrap_or_default()
 }
 
 /// `bills/_row_action`: the row's one verb (`drawer` renders the drawer's full-size verb).
@@ -504,8 +500,8 @@ pub fn notice_row(notice: &super::overview::Notice, urgent: bool, series_name: &
                     "bills.index.notice_price",
                     &[
                         ("name", &series_name),
-                        ("from", &money(*previous, currency)),
-                        ("to", &money(*new, currency)),
+                        ("from", &money_text(*previous, currency)),
+                        ("to", &money_text(*new, currency)),
                         ("percent", &format!("{sign}{percent}%")),
                     ],
                 ))

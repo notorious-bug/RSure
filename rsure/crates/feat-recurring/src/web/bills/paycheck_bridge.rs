@@ -2,10 +2,9 @@
 //! `bills/_paycheck_shortfall.html.erb` when it does not). Both report the window the planner leaves
 //! out of the timeline.
 
+use super::helper::money_text;
 use chrono::NaiveDate;
 use kernel::i18n::{l_date, t, t_with};
-use kernel::money::Money;
-use rust_decimal::Decimal;
 use ui::ds::disclosure::Disclosure;
 use ui::html::{Html, escape};
 
@@ -88,11 +87,11 @@ pub fn render(period: &Period, currency: &str, today: NaiveDate) -> String {
         label = escape(&t("bills.paycheck.bridge_label")),
         amount = escape(&t_with(
             "bills.paycheck.bridge_amount",
-            &[("amount", &money(period.obligation_total, currency))]
+            &[("amount", &money_text(period.obligation_total, currency))]
         )),
         left_line = escape(&t_with(
             "bills.paycheck.bridge_left",
-            &[("amount", &money(left, currency))]
+            &[("amount", &money_text(left, currency))]
         )),
         split = escape(&t_with(
             "bills.paycheck.bridge_split",
@@ -101,7 +100,7 @@ pub fn render(period: &Period, currency: &str, today: NaiveDate) -> String {
                     "date",
                     &l_date(period.ends_on + chrono::Duration::days(1), "short")
                 ),
-                ("cash", &money(cash, currency)),
+                ("cash", &money_text(cash, currency)),
             ]
         )),
     )
@@ -110,7 +109,7 @@ pub fn render(period: &Period, currency: &str, today: NaiveDate) -> String {
 /// `_paycheck_shortfall`: the gap before payday when the cash does not reach what is due in it.
 pub fn shortfall(period: &Period, currency: &str) -> String {
     let next_payday = l_date(period.ends_on + chrono::Duration::days(1), "short");
-    let cash = money(period.cash_on_hand.unwrap_or_default(), currency);
+    let cash = money_text(period.cash_on_hand.unwrap_or_default(), currency);
     let largest = period.largest_obligation().map(|item| {
         format!(
             "<p class=\"text-xs text-secondary\">{heading} \
@@ -122,7 +121,7 @@ pub fn shortfall(period: &Period, currency: &str) -> String {
             series = item.occurrence.series.id,
             occurrence = item.occurrence.occurrence.id,
             name = escape(&item.occurrence.display_name().unwrap_or_default()),
-            remaining = escape(&money(item.remaining_total, currency)),
+            remaining = escape(&money_text(item.remaining_total, currency)),
         )
     });
     format!(
@@ -139,21 +138,20 @@ pub fn shortfall(period: &Period, currency: &str) -> String {
         label = escape(&t("bills.paycheck.shortfall_label")),
         amount = escape(&t_with(
             "bills.paycheck.shortfall_amount",
-            &[("amount", &money(period.shortfall(), currency))]
+            &[("amount", &money_text(period.shortfall(), currency))]
         )),
         review = escape(&t("bills.paycheck.review_plan")),
         split = escape(&t_with(
             "bills.paycheck.shortfall_split",
             &[
-                ("obligations", &money(period.obligation_total, currency),),
+                (
+                    "obligations",
+                    &money_text(period.obligation_total, currency),
+                ),
                 ("date", &next_payday),
                 ("cash", &cash),
             ]
         )),
         largest = largest.unwrap_or_default(),
     )
-}
-
-fn money(amount: Decimal, currency: &str) -> String {
-    ui::helpers::format_money(Some(&Money::new(amount, currency))).unwrap_or_default()
 }

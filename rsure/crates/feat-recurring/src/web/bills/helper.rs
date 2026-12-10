@@ -53,8 +53,16 @@ fn text(value: impl Into<String>) -> Option<Piece> {
     Some(Piece::Text(value.into()))
 }
 
-fn money_text(amount: Decimal, currency: &str) -> String {
+/// An amount in `currency`, as the bills views print it (`format_money`).
+pub(crate) fn money_text(amount: Decimal, currency: &str) -> String {
     ui::helpers::format_money(Some(&Money::new(amount, currency))).unwrap_or_default()
+}
+
+/// `series.display_name`: the bill's name, or its merchant's, as the lists and the drawer show it.
+pub(crate) fn series_name(series: &kernel::models::RecurringTransaction) -> String {
+    crate::engine::series::display_name(series, None)
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// `bills_upcoming_date`: the short date, with the year when it is not this year.

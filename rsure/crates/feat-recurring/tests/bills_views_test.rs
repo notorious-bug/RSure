@@ -391,7 +391,7 @@ async fn planned(bills: &Bills, family: Uuid) -> Vec<Period> {
         .fetch_one(&*bills.db)
         .await
         .expect("the family");
-    PaycheckPlanner::new(&*bills.db, &row, bills.today())
+    PaycheckPlanner::new(&bills.db, &row, bills.today())
         .plan(PLAN_PERIODS)
         .await
         .expect("a plan")
