@@ -7,6 +7,7 @@
 //! - `candidates`, `auto_match`, `matcher`: `Family::AutoTransferMatchable`, `Transfer::Matcher`
 //!   and the `AutoMatchTransfersJob`.
 
+pub mod announce;
 pub mod auto_match;
 pub mod candidates;
 pub mod creator;

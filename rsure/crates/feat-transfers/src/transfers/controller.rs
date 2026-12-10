@@ -278,7 +278,14 @@ pub async fn create(
     };
 
     let errors = match creator.create(&state.db).await {
-        Ok(_) => {
+        Ok(created) => {
+            crate::announce::entries_changed(
+                &state,
+                current.family.id,
+                created.transfer.id,
+                kernel::hooks::EntryChange::Created,
+            )
+            .await;
             let flash = Flash::notice(t("transfers.create.success"));
             return Ok(if accepts_turbo_stream(&headers) {
                 stream_redirect_back_or_to(jar, &headers, TRANSACTIONS_PATH, &flash)
@@ -459,7 +466,17 @@ pub async fn update(
         };
     }
 
-    match service::edit(&state.db, id, &edit_of(&fields)).await {
+    let edited = service::edit(&state.db, id, &edit_of(&fields)).await;
+    if edited.is_ok() {
+        crate::announce::entries_changed(
+            &state,
+            current.family.id,
+            id,
+            kernel::hooks::EntryChange::Updated,
+        )
+        .await;
+    }
+    match edited {
         Ok(()) => {
             let notice = t("transfers.update.success");
             Ok(if !accepts_turbo_stream(&headers) {

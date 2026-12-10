@@ -278,6 +278,17 @@ pub async fn delete_transaction(
     let mut tx = state.db.begin().await?;
     let stored = lock_transaction_entry(&mut tx, family_id, entry_id).await?;
 
+    // Sure's `has_one :transfer_as_inflow/outflow, dependent: :destroy`: the transfer goes with
+    // the leg and the surviving leg gets its standalone kind back.
+    feat_transfers::model::destroy_for_deleted_leg(&mut tx, stored.transaction_id).await?;
+    // `has_one :rejected_transfer_as_inflow/outflow, dependent: :destroy`.
+    sqlx::query(
+        "DELETE FROM rejected_transfers WHERE inflow_transaction_id = $1 OR outflow_transaction_id = $1",
+    )
+    .bind(stored.transaction_id)
+    .execute(&mut *tx)
+    .await?;
+
     sqlx::query("DELETE FROM entries WHERE id = $1")
         .bind(entry_id)
         .execute(&mut *tx)

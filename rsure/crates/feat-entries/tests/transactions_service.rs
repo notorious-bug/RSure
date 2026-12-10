@@ -333,3 +333,56 @@ async fn delete_transaction_refuses_an_entry_of_another_family() {
     assert!(result.is_err());
     assert_eq!(entry_count(&db).await, before);
 }
+
+#[tokio::test]
+async fn delete_transaction_destroys_its_transfer_and_frees_the_other_leg() {
+    let db = fixture_db().await;
+    let (state, _) = recording_state(&db);
+    sqlx::query("UPDATE transfers SET status = 'confirmed'")
+        .execute(&*db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE transactions SET kind = 'funds_movement' WHERE id IN ($1, $2)")
+        .bind(identify("transfer_in"))
+        .bind(identify("transfer_out"))
+        .execute(&*db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO rejected_transfers (inflow_transaction_id, outflow_transaction_id, created_at, updated_at) \
+         VALUES ($1, $2, now(), now())",
+    )
+    .bind(identify("transfer_in"))
+    .bind(identify("transfer_out"))
+    .execute(&*db)
+    .await
+    .unwrap();
+    let entry_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM entries WHERE entryable_type = 'Transaction' AND entryable_id = $1",
+    )
+    .bind(identify("transfer_out"))
+    .fetch_one(&*db)
+    .await
+    .unwrap();
+
+    service::delete_transaction(&state, identify("dylan_family"), entry_id)
+        .await
+        .unwrap();
+
+    let transfers: i64 = sqlx::query_scalar("SELECT count(*) FROM transfers")
+        .fetch_one(&*db)
+        .await
+        .unwrap();
+    assert_eq!(transfers, 0);
+    let rejected: i64 = sqlx::query_scalar("SELECT count(*) FROM rejected_transfers")
+        .fetch_one(&*db)
+        .await
+        .unwrap();
+    assert_eq!(rejected, 0);
+    let kind: String = sqlx::query_scalar("SELECT kind FROM transactions WHERE id = $1")
+        .bind(identify("transfer_in"))
+        .fetch_one(&*db)
+        .await
+        .unwrap();
+    assert_eq!(kind, "standard");
+}
