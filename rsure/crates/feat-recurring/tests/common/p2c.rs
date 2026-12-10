@@ -538,6 +538,18 @@ impl Bills {
             .expect("occurrence snoozed");
     }
 
+    /// `RecurringTransaction::Allocator.new(occurrence).mark_paid!(paid_on: Date.current)`.
+    pub async fn pay(&self, occurrence: &RecurringOccurrence) {
+        feat_recurring::engine::allocator::Allocator::new(
+            occurrence.family_id,
+            occurrence.id,
+            self.clock(),
+        )
+        .mark_paid(&self.db, Some(self.today()))
+        .await
+        .expect("occurrence paid");
+    }
+
     /// `RecurringTransaction.find(id)`.
     pub async fn series(&self, id: Uuid) -> RecurringTransaction {
         sqlx::query_as::<_, RecurringTransaction>(
