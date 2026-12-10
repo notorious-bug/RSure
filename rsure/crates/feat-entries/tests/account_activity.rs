@@ -27,6 +27,8 @@ async fn activity_html(app: &SignedIn, family: uuid::Uuid) -> String {
             family_id: family,
             account_id: identify("depository"),
             query: Vec::new(),
+            user_id: None,
+            session_id: None,
         },
     )
     .await
@@ -95,6 +97,8 @@ async fn activity_with(app: &SignedIn, query: &[(&str, &str)]) -> String {
                 .iter()
                 .map(|(key, value)| (key.to_string(), value.to_string()))
                 .collect(),
+            user_id: None,
+            session_id: None,
         },
     )
     .await
@@ -397,6 +401,8 @@ async fn the_projection_starts_after_the_familys_local_today() {
             family_id: family_id(),
             account_id: identify("depository"),
             query: Vec::new(),
+            user_id: None,
+            session_id: None,
         },
         now,
     )
@@ -434,4 +440,54 @@ async fn the_activity_tab_shows_nothing_of_another_family() {
     let html = activity_html(&app, other_family_id()).await;
 
     assert!(!html.contains("Coffee shop"), "{html}");
+}
+
+#[tokio::test]
+async fn show_points_an_unmatched_transaction_with_a_counterpart_to_the_transfer_matcher() {
+    let app = SignedIn::with_hooks(feat_entries::register_hooks).await;
+    let date = NaiveDate::from_ymd_opt(2026, 3, 10).unwrap();
+    let outflow = create_transaction(
+        &app.state,
+        family_id(),
+        NewTransaction {
+            account_id: identify("depository"),
+            name: "Hint outflow".to_string(),
+            date,
+            amount: Decimal::from(500),
+            nature: Nature::Outflow,
+            currency: "USD".to_string(),
+            kind: TransactionKind::Standard,
+            category_id: None,
+            merchant_id: None,
+            notes: None,
+            excluded: false,
+        },
+    )
+    .await
+    .unwrap();
+    create_transaction(
+        &app.state,
+        family_id(),
+        NewTransaction {
+            account_id: identify("credit_card"),
+            name: "Hint inflow".to_string(),
+            date,
+            amount: Decimal::from(500),
+            nature: Nature::Inflow,
+            currency: "USD".to_string(),
+            kind: TransactionKind::Standard,
+            category_id: None,
+            merchant_id: None,
+            notes: None,
+            excluded: false,
+        },
+    )
+    .await
+    .unwrap();
+
+    let html = activity_html(&app, family_id()).await;
+
+    let link = format!(r#"href="/transactions/{outflow}/transfer_match/new""#);
+    assert!(html.contains(&link), "{html}");
+    assert!(html.contains("Transfer?"), "{html}");
 }

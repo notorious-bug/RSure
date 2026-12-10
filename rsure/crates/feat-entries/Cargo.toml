@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+feat-transfers.workspace = true
 kernel.workspace = true
 ui.workspace = true
 axum.workspace = true

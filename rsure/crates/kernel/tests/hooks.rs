@@ -164,6 +164,8 @@ async fn account_tabs_are_listed_per_accountable_type_in_order() {
                 family_id: Uuid::nil(),
                 account_id: Uuid::nil(),
                 query: Vec::new(),
+                user_id: None,
+                session_id: None,
             },
         )
         .await

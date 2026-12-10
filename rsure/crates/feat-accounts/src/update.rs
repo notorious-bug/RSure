@@ -10,8 +10,10 @@ use rust_decimal::Decimal;
 use sqlx::{AssertSqlSafe, PgConnection};
 use uuid::Uuid;
 
+use ui::i18n::t;
+
 use crate::balances::{self, Written};
-use crate::service::fire_entry_changed;
+use crate::service::{fire_entry_changed, purchase_date_message};
 
 /// The values an edit form submits. `balance` is `None` when the form leaves it out.
 #[derive(Debug, Clone, PartialEq)]
@@ -23,6 +25,9 @@ pub struct AccountEdit {
     pub institution_name: Option<String>,
     pub institution_domain: Option<String>,
     pub exclude_from_reports: bool,
+    /// The currency the form submits, written when present. A balance change keeps the currency
+    /// the account had, as Sure's update does.
+    pub currency: Option<String>,
     /// A property's own columns, written when set. Only properties set it.
     pub property: Option<PropertyColumns>,
     /// A vehicle's own columns and purchase fields. Only vehicles set it.
@@ -188,7 +193,7 @@ pub async fn update_account(
     sqlx::query(
         "UPDATE accounts \
             SET name = $3, notes = $4, institution_name = $5, institution_domain = $6, \
-                exclude_from_reports = $7, updated_at = $8 \
+                exclude_from_reports = $7, updated_at = $8, currency = COALESCE($9, currency) \
           WHERE family_id = $1 AND id = $2",
     )
     .bind(family_id)
@@ -199,6 +204,7 @@ pub async fn update_account(
     .bind(edit.institution_domain.as_deref())
     .bind(edit.exclude_from_reports)
     .bind(now)
+    .bind(edit.currency.as_deref())
     .execute(&mut *tx)
     .await?;
 
@@ -291,26 +297,31 @@ async fn apply_purchase(
     let anchor_date = anchor.as_ref().map(|a| a.date);
     let baseline = match anchor.as_ref() {
         Some(anchor) => anchor.amount,
-        None => first_valuation_amount(conn, account.id).await?.unwrap_or(current),
+        None => first_valuation_amount(conn, account.id)
+            .await?
+            .unwrap_or(current),
     };
     let precision = kernel::money::Currency::find(&account.currency)
         .map_or(2, |currency| currency.default_precision);
     let rounded = |value: Decimal| value.round_dp(precision);
 
-    let price_edited = purchase.price.is_some_and(|price| {
-        rounded(price) != rounded(purchase.price_shown.unwrap_or(baseline))
-    });
+    let price_edited = purchase
+        .price
+        .is_some_and(|price| rounded(price) != rounded(purchase.price_shown.unwrap_or(baseline)));
     let date_edited = purchase.date.is_some_and(|date| Some(date) != anchor_date);
     if !price_edited && !date_edited {
         return Ok(Ok(None));
     }
-    let refusal = if date_edited {
-        balances::opening_date_error(conn, account.id, purchase.date).await?
-    } else {
-        None
-    };
-    if let Some(message) = refusal {
-        return Ok(Err(message.to_string()));
+    // The vehicle form's own validation (Sure's `Vehicle#purchase_date_is_valid`), not the
+    // opening balance's, which the value step shows.
+    let refused = date_edited
+        && balances::opening_date_error(conn, account.id, purchase.date)
+            .await?
+            .is_some();
+    if refused {
+        let message =
+            t("activerecord.errors.models.vehicle.attributes.purchase_date.must_precede_entries");
+        return Ok(Err(purchase_date_message(&message)));
     }
 
     let unedited = match (purchase.price_shown, anchor_date) {
@@ -322,8 +333,8 @@ async fn apply_purchase(
         _ => unedited,
     };
     let date = if date_edited { purchase.date } else { None };
-    let outcome = balances::set_opening_balance(conn, account, anchor_balance, date, today, now)
-        .await?;
+    let outcome =
+        balances::set_opening_balance(conn, account, anchor_balance, date, today, now).await?;
     if let Some(error) = outcome.error {
         return Ok(Err(error));
     }

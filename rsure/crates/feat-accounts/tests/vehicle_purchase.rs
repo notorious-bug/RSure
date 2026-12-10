@@ -76,7 +76,10 @@ fn input_value(html: &str, name: &str) -> Option<String> {
 #[tokio::test]
 async fn creating_a_vehicle_with_a_purchase_price_anchors_it_and_records_today() {
     let app = SignedIn::new().await;
-    let opened = Utc::now().date_naive().checked_sub_months(Months::new(12)).unwrap();
+    let opened = Utc::now()
+        .date_naive()
+        .checked_sub_months(Months::new(12))
+        .unwrap();
 
     let response = app
         .send(
@@ -124,7 +127,10 @@ async fn creating_a_vehicle_with_a_purchase_price_anchors_it_and_records_today()
 async fn the_edit_form_shows_the_purchase_price_and_date() {
     let app = SignedIn::new().await;
     let id = account_id(&app, "Honda Accord").await;
-    let purchased = Utc::now().date_naive().checked_sub_months(Months::new(24)).unwrap();
+    let purchased = Utc::now()
+        .date_naive()
+        .checked_sub_months(Months::new(24))
+        .unwrap();
     set_anchor(&app, id, Decimal::from(21000), purchased).await;
 
     let response = app.get(&format!("/vehicles/{id}/edit")).await;
@@ -142,7 +148,11 @@ async fn the_edit_form_shows_the_purchase_price_and_date() {
         "{html}"
     );
     assert_eq!(
-        input_value(&html, "account[accountable_attributes][initial_balance_shown]").as_deref(),
+        input_value(
+            &html,
+            "account[accountable_attributes][initial_balance_shown]"
+        )
+        .as_deref(),
         Some("21000.0"),
         "{html}"
     );

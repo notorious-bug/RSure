@@ -28,11 +28,13 @@ pub async fn statuses(db: &PgPool, account_ids: &[Uuid]) -> sqlx::Result<HashMap
     .await?;
     Ok(counts
         .into_iter()
-        .filter_map(|(account_id, total, unreconciled)| match (total, unreconciled) {
-            (0, _) => None,
-            (_, 0) => Some((account_id, Status::Matched)),
-            _ => Some((account_id, Status::NeedsAttention)),
-        })
+        .filter_map(
+            |(account_id, total, unreconciled)| match (total, unreconciled) {
+                (0, _) => None,
+                (_, 0) => Some((account_id, Status::Matched)),
+                _ => Some((account_id, Status::NeedsAttention)),
+            },
+        )
         .collect())
 }
 
@@ -70,11 +72,13 @@ mod tests {
     /// Writes a transaction of 25 dated `date` with `reconciled_status` set to `status`.
     async fn transaction(db: &TestDb, account_id: Uuid, date: NaiveDate, status: &str) {
         let transaction_id = Uuid::new_v4();
-        sqlx::query("INSERT INTO transactions (id, created_at, updated_at) VALUES ($1, now(), now())")
-            .bind(transaction_id)
-            .execute(&**db)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO transactions (id, created_at, updated_at) VALUES ($1, now(), now())",
+        )
+        .bind(transaction_id)
+        .execute(&**db)
+        .await
+        .unwrap();
         sqlx::query(
             "INSERT INTO entries (id, account_id, amount, currency, date, name, entryable_type, \
                  entryable_id, reconciled_status, created_at, updated_at) \

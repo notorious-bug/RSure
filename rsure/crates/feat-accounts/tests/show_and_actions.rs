@@ -55,34 +55,36 @@ async fn the_page_lists_the_tabs_other_crates_register_for_its_type() {
 
     let html = body(app.get(&depository_path()).await).await;
 
-    assert!(
-        html.contains(&format!("href=\"{}?tab=ledger\"", depository_path())),
-        "{html}"
-    );
-    assert!(
-        html.contains(&format!("href=\"{}?tab=other\"", depository_path())),
-        "{html}"
-    );
+    assert!(html.contains("data-id=\"ledger\""), "{html}");
+    assert!(html.contains("data-id=\"other\""), "{html}");
+}
+
+/// The tab the design-system tab bar marks as selected.
+fn selected_tab(html: &str) -> Option<&str> {
+    let (_, rest) = html.split_once("aria-selected=\"true\"")?;
+    let button = rest.split_once("</button>")?.0;
+    let (_, id) = button.split_once("data-id=\"")?;
+    id.split_once('"').map(|(id, _)| id)
 }
 
 #[tokio::test]
-async fn the_first_tab_renders_when_none_is_asked_for() {
+async fn the_first_tab_is_selected_when_none_is_asked_for() {
     let app = SignedIn::with_hooks(ledger_and_other_tabs).await;
 
     let html = body(app.get(&depository_path()).await).await;
 
+    assert_eq!(selected_tab(&html), Some("ledger"), "{html}");
     assert!(html.contains("ledger body"), "{html}");
-    assert!(!html.contains("other body"), "{html}");
 }
 
 #[tokio::test]
-async fn the_tab_named_in_the_query_renders() {
+async fn the_tab_named_in_the_query_is_selected() {
     let app = SignedIn::with_hooks(ledger_and_other_tabs).await;
 
     let html = body(app.get(&format!("{}?tab=other", depository_path())).await).await;
 
+    assert_eq!(selected_tab(&html), Some("other"), "{html}");
     assert!(html.contains("other body"), "{html}");
-    assert!(!html.contains("ledger body"), "{html}");
 }
 
 #[tokio::test]

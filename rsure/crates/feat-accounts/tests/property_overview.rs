@@ -14,7 +14,7 @@ async fn updating_the_property_overview_stores_its_name_subtype_institution_and_
     let app = SignedIn::new().await;
     let id: Uuid = sqlx::query_scalar(
         "SELECT a.id FROM accounts a JOIN properties p ON p.id = a.accountable_id \
-          WHERE a.family_id = $1 LIMIT 1",
+          WHERE a.family_id = $1 AND a.accountable_type = 'Property' LIMIT 1",
     )
     .bind(identify("dylan_family"))
     .fetch_one(&*app.db)
@@ -40,7 +40,7 @@ async fn updating_the_property_overview_stores_its_name_subtype_institution_and_
         )
         .await;
 
-    assert_eq!(response.status(), axum::http::StatusCode::FOUND);
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
     let account = sqlx::query(
         "SELECT name, institution_name, institution_domain, notes FROM accounts WHERE id = $1",
     )
@@ -49,16 +49,27 @@ async fn updating_the_property_overview_stores_its_name_subtype_institution_and_
     .await
     .unwrap();
     assert_eq!(account.get::<String, _>("name"), "Updated Property");
-    assert_eq!(account.get::<Option<String>, _>("institution_name").as_deref(), Some("Updated Lender"));
     assert_eq!(
-        account.get::<Option<String>, _>("institution_domain").as_deref(),
+        account
+            .get::<Option<String>, _>("institution_name")
+            .as_deref(),
+        Some("Updated Lender")
+    );
+    assert_eq!(
+        account
+            .get::<Option<String>, _>("institution_domain")
+            .as_deref(),
         Some("updatedlender.example")
     );
-    assert_eq!(account.get::<Option<String>, _>("notes").as_deref(), Some("Updated property notes"));
-    let subtype: Option<String> = sqlx::query_scalar("SELECT subtype FROM properties WHERE id = $1")
-        .bind(property)
-        .fetch_one(&*app.db)
-        .await
-        .unwrap();
+    assert_eq!(
+        account.get::<Option<String>, _>("notes").as_deref(),
+        Some("Updated property notes")
+    );
+    let subtype: Option<String> =
+        sqlx::query_scalar("SELECT subtype FROM properties WHERE id = $1")
+            .bind(property)
+            .fetch_one(&*app.db)
+            .await
+            .unwrap();
     assert_eq!(subtype.as_deref(), Some("condominium"));
 }

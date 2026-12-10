@@ -10,18 +10,25 @@ use uuid::Uuid;
 
 /// Adds a depository of another family directly, and returns its account id.
 async fn foreign_depository(app: &SignedIn) -> Uuid {
-    let (family, user, depository, account) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (family, user, depository, account) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
     sqlx::query("INSERT INTO families (id, created_at, updated_at) VALUES ($1, now(), now())")
         .bind(family)
         .execute(&*app.db)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO users (id, family_id, created_at, updated_at) VALUES ($1, $2, now(), now())")
-        .bind(user)
-        .bind(family)
-        .execute(&*app.db)
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT INTO users (id, family_id, created_at, updated_at) VALUES ($1, $2, now(), now())",
+    )
+    .bind(user)
+    .bind(family)
+    .execute(&*app.db)
+    .await
+    .unwrap();
     sqlx::query("INSERT INTO depositories (id, created_at, updated_at) VALUES ($1, now(), now())")
         .bind(depository)
         .execute(&*app.db)

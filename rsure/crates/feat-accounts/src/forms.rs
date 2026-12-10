@@ -11,11 +11,14 @@ use ui::i18n::{t, t_with};
 use ui::layouts::{Layout, Page};
 use uuid::Uuid;
 
+use crate::accountable::humanized_class_name;
 use crate::sidebar::snake_case;
 
 /// What the form shows: the submitted values, or a stored account's.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FormValues {
+    /// The `return_to` the page was opened with, carried by the form's hidden field.
+    pub return_to: String,
     pub name: String,
     pub balance: String,
     pub opening_balance_date: String,
@@ -79,9 +82,10 @@ fn subtype_options(
     kind: AccountableType,
 ) -> Option<(&'static [&'static str], &'static str, &'static str)> {
     match kind {
+        // Sure labels the depository select with the model's attribute name, "Account type".
         AccountableType::Depository => Some((
             DEPOSITORY_SUBTYPES,
-            "accounts.form.subtype_label",
+            "activerecord.attributes.depository.subtype",
             "accounts.form.subtypes",
         )),
         AccountableType::Property => Some((
@@ -142,11 +146,36 @@ pub fn type_label(kind: AccountableType) -> String {
     t(&format!("accounts.types.{}", snake_case(kind.as_str())))
 }
 
-/// A message with the account type's name in it, such as "Cash account created".
+/// A page title with the account type's label in it, such as "New Cash".
 pub fn type_message(key: &str, kind: AccountableType) -> String {
     let label = type_label(kind);
     let arg: &dyn std::fmt::Display = &label;
     t_with(key, &[("type", arg)])
+}
+
+/// A flash notice with the type's class name in it, such as "Depository account created". Sure's
+/// `accountable_resource` passes `accountable_type.name.underscore.humanize`, not the label.
+pub fn notice_message(key: &str, kind: AccountableType) -> String {
+    let name = humanized_class_name(kind);
+    let arg: &dyn std::fmt::Display = &name;
+    t_with(key, &[("type", arg)])
+}
+
+/// The message a form shows above its fields, as Sure's `properties/_form_alert`: the notice of a
+/// saved update, or the error of a refused one.
+#[derive(Debug, Clone, Copy)]
+pub enum FormMessage<'a> {
+    Notice(&'a str),
+    Error(&'a str),
+}
+
+/// The alert of `message` for a form body; empty without a message.
+fn message_alert(message: Option<FormMessage<'_>>) -> String {
+    match message {
+        Some(FormMessage::Notice(text)) => Alert::new().variant("success").message(text).render().0,
+        Some(FormMessage::Error(text)) => Alert::new().variant("error").message(text).render().0,
+        None => String::new(),
+    }
 }
 
 /// The form for a simple type. `creating` adds the opening-balance date and the create button.
@@ -156,17 +185,24 @@ pub fn account_form(
     action: &str,
     method: &str,
     values: &FormValues,
-    error: Option<&str>,
+    message: Option<FormMessage<'_>>,
     creating: bool,
 ) -> Html {
     let fields = FormBuilder::new("account");
     let subtype_field = FormBuilder::new("account[accountable_attributes]");
-    let attrs = Attrs::new().set("class", "flex flex-col gap-4 grow text-primary");
+    let mut attrs = Attrs::new().set("class", "flex flex-col gap-4 grow text-primary");
+    // Sure's `accounts/_form`: an edit submits through Turbo and a new account posts the page. The
+    // property forms always post the page.
+    if creating || kind == AccountableType::Property {
+        attrs = attrs.set("data-turbo", "false");
+    }
     fields.form_with(action, method, &attrs, |f| {
         let mut body = String::new();
-        if let Some(message) = error {
-            body.push_str(&Alert::new().variant("error").message(message).render().0);
-        }
+        body.push_str(&message_alert(message));
+        body.push_str(
+            &f.input_field("hidden", "return_to", &Field::new().value(&values.return_to))
+                .0,
+        );
         body.push_str(
             &f.text_field(
                 "name",
@@ -367,14 +403,17 @@ pub struct BalanceValues {
 
 /// The balances screen (Sure's `properties/balances`). A draft asks for the purchase price and
 /// date; an active property asks for its estimated market value.
-pub fn balances_form(action: &str, draft: bool, values: &BalanceValues, error: Option<&str>) -> Html {
+pub fn balances_form(
+    action: &str,
+    draft: bool,
+    values: &BalanceValues,
+    message: Option<FormMessage<'_>>,
+) -> Html {
     let fields = FormBuilder::new("account");
     let attrs = Attrs::new().set("class", "flex flex-col gap-4 grow text-primary");
     fields.form_with(action, "patch", &attrs, |f| {
         let mut body = String::new();
-        if let Some(message) = error {
-            body.push_str(&Alert::new().variant("error").message(message).render().0);
-        }
+        body.push_str(&message_alert(message));
         let balance_label = if draft {
             t("accounts.form.purchase_price_label")
         } else {
@@ -421,10 +460,15 @@ pub fn balances_form(action: &str, draft: bool, values: &BalanceValues, error: O
 }
 
 /// The address screen (Sure's `properties/address`): the address fields, under `address[...]`.
-pub fn address_form(action: &str, values: &AddressValues) -> Html {
+pub fn address_form(
+    action: &str,
+    values: &AddressValues,
+    message: Option<FormMessage<'_>>,
+) -> Html {
     let fields = FormBuilder::new("address");
     let attrs = Attrs::new().set("class", "flex flex-col gap-4 grow text-primary");
     fields.form_with(action, "patch", &attrs, |f| {
+        let mut body = message_alert(message);
         let rows = [
             ("line1", "accounts.form.address.line1_label", &values.line1),
             ("line2", "accounts.form.address.line2_label", &values.line2),
@@ -454,7 +498,6 @@ pub fn address_form(action: &str, values: &AddressValues) -> Html {
                 &values.county,
             ),
         ];
-        let mut body = String::new();
         for (name, label, value) in rows {
             body.push_str(
                 &f.text_field(name, &Field::new().label(&t(label)).value(value))

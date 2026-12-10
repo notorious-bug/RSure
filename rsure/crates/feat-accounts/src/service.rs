@@ -7,8 +7,10 @@ use kernel::hooks::{EntryChange, EntryChanged};
 use kernel::models::{AccountableType, Family};
 use kernel::sync;
 use rust_decimal::Decimal;
+use ui::i18n::{t, t_with};
 
 use crate::balances;
+use crate::decimal_input;
 use crate::update::{
     CreditCardColumns, PropertyColumns, VehicleColumns, write_credit_card_columns,
     write_property_columns, write_vehicle_columns,
@@ -41,15 +43,35 @@ pub struct NewAccount {
     pub draft: bool,
 }
 
-/// Why an account could not be created from the submitted fields.
+/// Why an account could not be created from the submitted fields. The payloads are the full
+/// messages Rails' validations show, which the form lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Invalid {
     NameBlank,
     BalanceMissing,
-    /// A statement close or due day outside the month.
-    StatementDay,
-    /// A purchase date the opening balance refuses, with the reason.
+    /// A statement close or due day the card's numericality validation refuses.
+    StatementDay(String),
+    /// A purchase date the account refuses, with the reason.
     PurchaseDate(String),
+}
+
+/// Rails' full message for a failed validation: the attribute's name, then the message
+/// (`errors.format`).
+pub fn full_message(attribute: &str, message: &str) -> String {
+    t_with(
+        "errors.format",
+        &[("attribute", &attribute), ("message", &message)],
+    )
+}
+
+/// The full message for a blank attribute, such as `Name can't be blank`.
+pub fn blank_message(attribute: &str) -> String {
+    full_message(attribute, &t("errors.messages.blank"))
+}
+
+/// The full message for a vehicle's purchase date, named as the vehicle form names it.
+pub fn purchase_date_message(message: &str) -> String {
+    full_message(&t("activerecord.attributes.vehicle.purchase_date"), message)
 }
 
 /// Creates an account of `kind` owned by `owner_id`, with its opening anchor and a sync requested.
@@ -121,7 +143,9 @@ pub async fn create_account(
     let amount = input.purchase_price.unwrap_or(input.balance);
     let entry_id =
         write_opening_anchor(&mut tx, account_id, kind, &input, anchor_date, amount, now).await?;
-    if amount != input.balance {
+    // A reading on the anchor's own day would be matched to it and overwrite it, so the entered
+    // balance is recorded only when the anchor is on an earlier day, as Sure does.
+    if amount != input.balance && anchor_date < today {
         // The balance differs from the purchase price, so it is today's reading, as Sure records it.
         let account = balances::Account {
             id: account_id,
@@ -212,17 +236,23 @@ async fn write_opening_anchor(
     Ok(entry_id)
 }
 
-/// The form's name, balance and day, validated. Blank optional fields come back as `None`.
+/// The form's name and balance, validated as Sure's `Account` does: both must be present. A present
+/// balance reads as `String#to_d` reads it, so text that starts with no number is 0.
 pub fn validate(name: Option<&str>, balance: Option<&str>) -> Result<(String, Decimal), Invalid> {
-    let name = name
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-        .ok_or(Invalid::NameBlank)?;
+    let name = validate_name(name)?;
     let balance = balance
-        .map(str::trim)
-        .and_then(|b| b.parse::<Decimal>().ok())
+        .filter(|b| decimal_input::is_present(b))
+        .map(decimal_input::to_d)
         .ok_or(Invalid::BalanceMissing)?;
-    Ok((name.to_string(), balance))
+    Ok((name, balance))
+}
+
+/// The form's name, which must not be blank.
+pub fn validate_name(name: Option<&str>) -> Result<String, Invalid> {
+    name.map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
+        .ok_or(Invalid::NameBlank)
 }
 
 /// Flips `exclude_from_reports` on an account of the family. `false` when there is no such account.

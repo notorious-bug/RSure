@@ -124,6 +124,31 @@ async fn showing_a_sparkline_does_not_start_a_sync() {
     assert_eq!(syncs().await, before);
 }
 
+/// Sure's `sparkline skips accounts excluded from reports`: once every depository account is
+/// excluded from reports, the group has nothing to chart and its trend disappears.
+#[tokio::test]
+async fn the_accountable_sparkline_skips_accounts_excluded_from_reports() {
+    let app = SignedIn::new().await;
+    let fetch = || async { body(app.get("/accountable_sparklines/depository").await).await };
+    let before = fetch().await;
+    assert!(
+        before.contains("<p "),
+        "the fixture group has a trend: {before}"
+    );
+
+    sqlx::query(
+        "UPDATE accounts SET exclude_from_reports = true \
+         WHERE family_id = $1 AND accountable_type = 'Depository'",
+    )
+    .bind(common::family_id())
+    .execute(&*app.db)
+    .await
+    .unwrap();
+
+    let after = fetch().await;
+    assert!(!after.contains("<p "), "no trend once excluded: {after}");
+}
+
 #[tokio::test]
 async fn an_empty_group_renders_an_empty_frame_without_a_trend() {
     let app = SignedIn::with_empty_family().await;
@@ -136,5 +161,29 @@ async fn an_empty_group_renders_an_empty_frame_without_a_trend() {
         html.contains(r#"turbo-frame id="depository_sparkline""#),
         "{html}"
     );
-    assert!(!html.contains("<p "), "no trend text for an empty group: {html}");
+    assert!(
+        !html.contains("<p "),
+        "no trend text for an empty group: {html}"
+    );
+}
+
+#[tokio::test]
+async fn sparkline_does_not_trigger_auto_sync() {
+    let app = SignedIn::new().await;
+    let id = identify("depository");
+    let syncs = || async {
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM syncs")
+            .fetch_one(&*app.db)
+            .await
+            .unwrap()
+    };
+    sqlx::query("DELETE FROM syncs")
+        .execute(&*app.db)
+        .await
+        .unwrap();
+
+    let response = app.get(&format!("/accounts/{id}/sparkline")).await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(syncs().await, 0);
 }

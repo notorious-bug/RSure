@@ -2,6 +2,7 @@
 //! accounts are listed, as Sure's `Account.visible` does.
 
 use kernel::db::Db;
+use kernel::models::AccountableType;
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
@@ -15,6 +16,9 @@ pub struct AccountSummary {
     pub classification: String,
     pub balance: Decimal,
     pub currency: String,
+    /// `active`, `disabled` or `draft`. The index lists disabled accounts; the sidebar does not.
+    pub status: String,
+    pub exclude_from_reports: bool,
 }
 
 /// `Accountable#color`: the colour an account's avatar takes from its type.
@@ -35,26 +39,46 @@ pub fn color_of(kind: kernel::models::AccountableType) -> &'static str {
 /// The visible accounts of a family, by name. Balances are the cached `accounts.balance`; the
 /// balance engine (WS-12) owns the figures the balance sheet shows.
 pub async fn visible_for_family(db: &Db, family_id: Uuid) -> sqlx::Result<Vec<AccountSummary>> {
-    let rows: Vec<(Uuid, String, String, String, Decimal, String)> = sqlx::query_as(
+    summaries(db, family_id, "status IN ('active', 'draft')").await
+}
+
+/// The accounts the index lists: all but those being deleted, so a disabled account stays
+/// visible, as Sure's `listable_manual` scope has it.
+pub async fn listable_for_family(db: &Db, family_id: Uuid) -> sqlx::Result<Vec<AccountSummary>> {
+    summaries(db, family_id, "status <> 'pending_deletion'").await
+}
+
+async fn summaries(
+    db: &Db,
+    family_id: Uuid,
+    status_filter: &str,
+) -> sqlx::Result<Vec<AccountSummary>> {
+    type Row = (Uuid, String, String, String, Decimal, String, String, bool);
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT id, COALESCE(name, ''), COALESCE(accountable_type, ''), \
-                COALESCE(classification, 'asset'), COALESCE(balance, 0), COALESCE(currency, '') \
+                COALESCE(classification, 'asset'), COALESCE(balance, 0), COALESCE(currency, ''), \
+                COALESCE(status, 'active'), exclude_from_reports \
            FROM accounts \
-          WHERE family_id = $1 AND status IN ('active', 'draft') \
-          ORDER BY name ASC, id ASC",
-    )
+          WHERE family_id = $1 AND {status_filter} \
+          ORDER BY name ASC, id ASC"
+    )))
     .bind(family_id)
     .fetch_all(db)
     .await?;
     Ok(rows
         .into_iter()
         .map(
-            |(id, name, accountable_type, classification, balance, currency)| AccountSummary {
-                id,
-                name,
-                accountable_type,
-                classification,
-                balance,
-                currency,
+            |(id, name, accountable_type, classification, balance, currency, status, excluded)| {
+                AccountSummary {
+                    id,
+                    name,
+                    accountable_type,
+                    classification,
+                    balance,
+                    currency,
+                    status,
+                    exclude_from_reports: excluded,
+                }
             },
         )
         .collect())
@@ -70,6 +94,8 @@ pub struct AccountDetail {
     pub currency: String,
     pub status: String,
     pub exclude_from_reports: bool,
+    /// The accountable's subtype (`depositories.subtype` and its siblings), if it has one.
+    pub subtype: Option<String>,
 }
 
 /// What an edit form shows: the account's own columns and its type's subtype.
@@ -99,7 +125,13 @@ pub struct EditFields {
 }
 
 /// A vehicle's own columns as the edit loader reads them: make, model, year, mileage and unit.
-type VehicleRow = (Option<String>, Option<String>, Option<i32>, Option<i32>, Option<String>);
+type VehicleRow = (
+    Option<String>,
+    Option<String>,
+    Option<i32>,
+    Option<i32>,
+    Option<String>,
+);
 
 /// The edit form's values for the account `id` of `family_id`, whose accountable lives in `table`.
 pub async fn find_edit_fields(
@@ -151,18 +183,17 @@ pub async fn find_edit_fields(
         None
     };
     let (year_built, area_value, area_unit) = property.unwrap_or((None, None, None));
-    let vehicle: Option<VehicleRow> =
-        if table == "vehicles" {
-            sqlx::query_as(
-                "SELECT make, model, year, mileage_value, mileage_unit FROM vehicles \
+    let vehicle: Option<VehicleRow> = if table == "vehicles" {
+        sqlx::query_as(
+            "SELECT make, model, year, mileage_value, mileage_unit FROM vehicles \
                   WHERE id = (SELECT accountable_id FROM accounts WHERE id = $1)",
-            )
-            .bind(id)
-            .fetch_optional(db)
-            .await?
-        } else {
-            None
-        };
+        )
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+    } else {
+        None
+    };
     let (make, model, year, mileage_value, mileage_unit) =
         vehicle.unwrap_or((None, None, None, None, None));
     let purchase: Option<(Decimal, chrono::NaiveDate)> = if table == "vehicles" {
@@ -215,17 +246,29 @@ pub async fn find_for_family(
     .bind(id)
     .fetch_optional(db)
     .await?;
-    Ok(row.map(
-        |(id, name, accountable_type, balance, currency, status, exclude_from_reports)| {
-            AccountDetail {
-                id,
-                name,
-                accountable_type,
-                balance,
-                currency,
-                status,
-                exclude_from_reports,
-            }
-        },
-    ))
+    let Some((id, name, accountable_type, balance, currency, status, exclude_from_reports)) = row
+    else {
+        return Ok(None);
+    };
+    let subtype = match AccountableType::parse(&accountable_type) {
+        Some(kind) => sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT subtype FROM {} WHERE id = (SELECT accountable_id FROM accounts WHERE id = $1)",
+            kind.table()
+        )))
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+        .flatten(),
+        None => None,
+    };
+    Ok(Some(AccountDetail {
+        id,
+        name,
+        accountable_type,
+        balance,
+        currency,
+        status,
+        exclude_from_reports,
+        subtype,
+    }))
 }

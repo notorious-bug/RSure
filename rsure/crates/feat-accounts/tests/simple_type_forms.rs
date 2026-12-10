@@ -5,9 +5,11 @@ mod common;
 use axum::http::{Method, StatusCode, header};
 use common::{SignedIn, body, location};
 use kernel::test_support::identify;
+use rust_decimal::Decimal;
 use uuid::Uuid;
 
-const NAME_BLANK: &str = "Enter an account name.";
+/// Sure's `Account` validates the name's presence, and the form shows the full message.
+const NAME_BLANK: &str = "Name can&#39;t be blank";
 
 /// The fields of a depository form, as the browser posts them (without the token).
 fn depository_fields(name: &str, balance: &str) -> String {
@@ -131,6 +133,79 @@ async fn a_create_with_a_blank_name_redraws_the_form_with_422() {
 }
 
 #[tokio::test]
+async fn a_create_with_a_blank_balance_names_the_balance_as_blank() {
+    let app = SignedIn::new().await;
+    let before = account_count(&app).await;
+
+    let response = app
+        .send(
+            Method::POST,
+            "/depositories",
+            &depository_fields("Rainy day", ""),
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body(response).await;
+    assert!(html.contains("Balance can&#39;t be blank"), "{html}");
+    assert_eq!(account_count(&app).await, before);
+}
+
+#[tokio::test]
+async fn a_create_with_a_non_numeric_balance_saves_it_as_zero() {
+    // Sure validates only the balance's presence on create: "abc" reads as 0 with String#to_d.
+    let app = SignedIn::new().await;
+
+    let response = app
+        .send(
+            Method::POST,
+            "/depositories",
+            &depository_fields("Rainy day", "abc"),
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(balance_of_named(&app, "Rainy day").await, Decimal::ZERO);
+}
+
+#[tokio::test]
+async fn an_update_with_a_blank_balance_keeps_the_current_balance() {
+    // Sure's update assigns the balance only when it is present, so a blank one changes nothing.
+    let app = SignedIn::new().await;
+    let id = identify("depository");
+    let before = balance_of(&app, id).await;
+
+    let response = app
+        .send(
+            Method::PATCH,
+            &format!("/depositories/{id}"),
+            "account[name]=Renamed&account[balance]=",
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(account_name(&app, id).await, "Renamed");
+    assert_eq!(balance_of(&app, id).await, before);
+}
+
+async fn balance_of(app: &SignedIn, id: Uuid) -> Decimal {
+    sqlx::query_scalar("SELECT balance FROM accounts WHERE id = $1")
+        .bind(id)
+        .fetch_one(&*app.db)
+        .await
+        .unwrap()
+}
+
+async fn balance_of_named(app: &SignedIn, name: &str) -> Decimal {
+    sqlx::query_scalar("SELECT balance FROM accounts WHERE family_id = $1 AND name = $2")
+        .bind(common::family_id())
+        .bind(name)
+        .fetch_one(&*app.db)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
 async fn updating_a_depository_renames_it_and_redirects_with_a_flash() {
     let app = SignedIn::new().await;
     let id = identify("depository");
@@ -173,6 +248,26 @@ async fn updating_a_changed_balance_records_a_reconciliation() {
     .await
     .unwrap();
     assert_eq!(anchors, 1);
+}
+
+#[tokio::test]
+async fn the_account_type_select_is_labelled_from_the_locale() {
+    let app = SignedIn::new().await;
+
+    let response = app.get("/depositories/new").await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body(response).await;
+    // Sure's depository select is labelled with the model's attribute name. The label is tied to
+    // the select by id, which this form builder names after the nested attribute.
+    assert!(
+        html.contains(r#"for="account[accountable_attributes]_subtype">Account type</label>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"id="account[accountable_attributes]_subtype""#),
+        "{html}"
+    );
 }
 
 #[tokio::test]

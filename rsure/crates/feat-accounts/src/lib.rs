@@ -2,19 +2,31 @@
 //! for the scope and the Sure files it ports.
 
 mod account_order;
+pub mod accountable;
 mod accounts;
+mod address;
 mod balances;
 mod bulk_reconcile;
+mod cards;
+mod chart;
+pub mod credit_card_cycle;
+pub mod credit_card_overview;
+pub mod credit_card_statement;
+mod decimal_input;
 mod forms;
 mod handlers;
 mod health;
 mod index;
+pub mod logo;
+pub mod projection;
 mod properties;
 mod reconciliation;
+mod return_to;
 mod service;
 mod show;
 mod sidebar;
 mod sparkline;
+mod turbo;
 mod update;
 
 use axum::Router;
@@ -23,7 +35,16 @@ use kernel::AppState;
 
 /// The persisted name of an account type's opening anchor (Sure's `Valuation`). WS-11 writes
 /// anchors with the same names.
+pub use address::{AddressParts, format_address};
+/// The balance card a list links to (Sure's `accounts/_balance_card`).
+pub use cards::{BalanceCard, balance_card};
+/// Sure's `Account#history_start_date` for an account that is not provider-linked.
+pub use chart::history_start_date;
 pub use service::opening_anchor_name;
+
+/// The sidebar account list as it reads at a given instant (the layout's hook renders it at the
+/// current time).
+pub use sidebar::render_at as render_sidebar_at;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -46,7 +67,10 @@ pub fn routes() -> Router<AppState> {
         .route("/accounts/{id}/sync", post(handlers::sync))
         .route("/accounts/sync_all", post(handlers::sync_all))
         .route("/accounts/reorder", patch(handlers::reorder))
-        .route("/accounts/{id}/reconcile_all", patch(bulk_reconcile::reconcile_all))
+        .route(
+            "/accounts/{id}/reconcile_all",
+            patch(bulk_reconcile::reconcile_all),
+        )
         .route("/accounts/{id}/set_default", patch(handlers::set_default))
         .route(
             "/accounts/{id}/remove_default",
@@ -96,4 +120,5 @@ pub fn register_jobs(_registry: &mut kernel::jobs::Registry) {}
 
 pub fn register_hooks(hooks: &mut kernel::hooks::Hooks) {
     hooks.set_sidebar_accounts(sidebar::render);
+    credit_card_overview::register(hooks);
 }

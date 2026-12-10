@@ -3,7 +3,7 @@
 mod common;
 
 use axum::http::{Method, StatusCode};
-use common::{SignedIn, body, location};
+use common::{SignedIn, body};
 use uuid::Uuid;
 
 const PROPERTY: &str = "account[name]=Cabin&account[balance]=250000.00&account[currency]=USD\
@@ -88,7 +88,7 @@ async fn updating_a_property_changes_its_year_built() {
         )
         .await;
 
-    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(response.status(), StatusCode::OK);
     let year: i32 = sqlx::query_scalar(
         "SELECT p.year_built FROM properties p JOIN accounts a ON a.accountable_id = p.id \
           WHERE a.id = $1",
@@ -113,8 +113,12 @@ async fn updating_the_balance_records_a_reconciliation_for_today() {
         )
         .await;
 
-    assert_eq!(response.status(), StatusCode::FOUND);
-    assert_eq!(location(&response), format!("/accounts/{id}"));
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        body(response)
+            .await
+            .contains("Balance updated successfully.")
+    );
     let anchors: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM entries e JOIN valuations v ON v.id = e.entryable_id \
           WHERE e.account_id = $1 AND v.kind = 'reconciliation'",
@@ -152,7 +156,7 @@ async fn updating_the_address_stores_it_for_the_property() {
         )
         .await;
 
-    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(response.status(), StatusCode::OK);
     let stored: (Option<String>, Option<String>) = sqlx::query_as(
         "SELECT line1, locality FROM addresses \
           WHERE addressable_type = 'Property' AND addressable_id = $1",
