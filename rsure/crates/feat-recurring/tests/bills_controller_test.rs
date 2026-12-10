@@ -2690,11 +2690,30 @@ async fn detect_creates_suggestions_and_counts_only_them() {
     assert_eq!(1, s.bills.suggested_count(family).await);
 }
 
-// The page lists the suggested bill by name with its confirm action. The port's overview lists only
-// suggested payment matches, not the suggested series themselves.
+// The page lists the suggested bill by name with its confirm action.
 #[tokio::test]
-#[ignore = "possible-new-bills strip (suggested series by name, with confirm) is not ported"]
-async fn the_detect_strip_lists_the_new_bill_by_name() {}
+async fn the_detect_strip_lists_the_new_bill_by_name() {
+    let s = setup().await;
+    let today = s.bills.today();
+    for i in 0..3 {
+        p3::entry(
+            &s.bills.db,
+            label("depository"),
+            months_before(today, i),
+            dec("40"),
+            "GYM MEMBERSHIP",
+            None,
+            None,
+        )
+        .await;
+    }
+
+    s.client.post("/bills/detect", "").await;
+    let html = body(s.client.get("/bills").await).await;
+
+    assert!(html.contains("GYM MEMBERSHIP"));
+    assert!(html.contains(&t("recurring_transactions.suggested.confirm")));
+}
 
 // The ended tombstone claims the pattern and blocks it from coming back as a suggestion.
 #[tokio::test]
@@ -2937,8 +2956,27 @@ async fn price_changes_on_accounts_the_member_cannot_reach_stay_out_of_notices_a
 async fn the_suggested_strip_only_shows_series_on_accounts_the_member_can_reach() {}
 
 #[tokio::test]
-#[ignore = "possible-new-bills strip (suggested series by name) is not ported, so there is no strip to exclude income from"]
-async fn income_suggestions_stay_out_of_the_bills_review_strip() {}
+async fn income_suggestions_stay_out_of_the_bills_review_strip() {
+    let s = setup().await;
+    let family = s.family;
+    let account = Some(label("depository"));
+    s.bills
+        .create_bill_on(family, "Gym sub", dec("40"), account, |row| {
+            row.status = RecurringStatus::Suggested;
+        })
+        .await;
+    s.bills
+        .create_bill_on(family, "ACME PAYROLL", dec("-2500"), account, |row| {
+            row.status = RecurringStatus::Suggested;
+            row.bill_type = BillType::Income;
+        })
+        .await;
+
+    let html = body(s.client.get("/bills").await).await;
+
+    assert!(html.contains("Gym sub"));
+    assert!(!html.contains("ACME PAYROLL"));
+}
 
 // The detect count and its flash notice cover bills only, not the income it also found.
 #[tokio::test]
@@ -3104,13 +3142,38 @@ async fn a_suggestion_against_a_skipped_occurrence_from_last_month_stays_out_of_
     feat_recurring::engine::occurrence::skip(&s.bills.db, family, occurrence.id, s.bills.clock())
         .await
         .expect("occurrence skipped");
+    suggest_control_bill(&s, "CONTROL GYM").await;
 
     let html = body(s.client.get("/bills").await).await;
 
+    assert!(html.contains(&kernel::i18n::t_with(
+        "bills.index.suggestion_line",
+        &[("entry", &"CONTROL GYM"), ("bill", &"CONTROL GYM")],
+    )));
     assert!(!html.contains(&kernel::i18n::t_with(
         "bills.index.suggestion_line",
         &[("entry", &"SKIPPED GYM"), ("bill", &"SKIPPED GYM")],
     )));
+}
+
+// A bill due this month with a payment suggestion of its own: proves the page lists the queue, so the
+// exclusion asserted next to it is not vacuous.
+async fn suggest_control_bill(s: &Setup, name: &str) {
+    let today = s.bills.today();
+    let due = today - chrono::Duration::days(3);
+    let bill = s.bills.declare_bill(s.family, name, dec("40"), due).await;
+    let occurrence = s.bills.first_open_occurrence_of(bill.id).await;
+    let charge = p3::entry(
+        &s.bills.db,
+        label("depository"),
+        due,
+        dec("40"),
+        name,
+        None,
+        None,
+    )
+    .await;
+    p3::suggest(&s.bills.db, s.family, occurrence.id, charge.id).await;
 }
 
 // Paid ahead, next month's bill lists in next month, so this month's queue must not ask about it either.
@@ -3143,9 +3206,14 @@ async fn a_suggestion_against_next_months_bill_paid_early_stays_out_of_this_mont
     .await;
     p3::suggest(&s.bills.db, family, occurrence.id, charge.id).await;
     s.bills.pay(&occurrence).await;
+    suggest_control_bill(&s, "CONTROL GYM").await;
 
     let html = body(s.client.get("/bills").await).await;
 
+    assert!(html.contains(&kernel::i18n::t_with(
+        "bills.index.suggestion_line",
+        &[("entry", &"CONTROL GYM"), ("bill", &"CONTROL GYM")],
+    )));
     assert!(!html.contains(&kernel::i18n::t_with(
         "bills.index.suggestion_line",
         &[("entry", &"EARLY GYM"), ("bill", &"EARLY GYM")],

@@ -435,7 +435,7 @@ pub async fn overview_for(
     overview.has_history = data::has_transaction_history(db, family)
         .await
         .map_err(internal)?;
-    overview.suggested_series_count = data::suggested_series_count(db, family)
+    overview.suggested_series = data::suggested_series(db, family, &kernel::i18n::current_locale())
         .await
         .map_err(internal)?;
 
