@@ -538,6 +538,59 @@ impl Bills {
             .expect("occurrence snoozed");
     }
 
+    /// `bill.recurring_occurrences.create!(family:, original_due_on: due, due_on: due, currency: "USD")`:
+    /// a settled cycle the bill's own generator did not create.
+    pub async fn insert_past_cycle(
+        &self,
+        series: &RecurringTransaction,
+        due: NaiveDate,
+    ) -> RecurringOccurrence {
+        sqlx::query_as::<_, RecurringOccurrence>(
+            "INSERT INTO recurring_occurrences \
+             (id, family_id, recurring_transaction_id, original_due_on, due_on, currency, status, \
+              created_at, updated_at) \
+             VALUES ($1, $2, $3, $4, $4, 'USD', 'scheduled', $5, $5) RETURNING *",
+        )
+        .bind(Uuid::new_v4())
+        .bind(series.family_id)
+        .bind(series.id)
+        .bind(due)
+        .bind(self.now())
+        .fetch_one(&*self.db)
+        .await
+        .expect("past cycle inserted")
+    }
+
+    /// `ExchangeRate.create!(from_currency:, to_currency:, date:, rate:)`.
+    pub async fn exchange_rate(&self, date: NaiveDate, from: &str, to: &str, rate: Decimal) {
+        sqlx::query(
+            "INSERT INTO exchange_rates (from_currency, to_currency, rate, date, created_at, updated_at) \
+             VALUES ($1, $2, $3, $4, $5, $5)",
+        )
+        .bind(from)
+        .bind(to)
+        .bind(rate)
+        .bind(date)
+        .bind(self.now())
+        .execute(&*self.db)
+        .await
+        .expect("exchange rate inserted");
+    }
+
+    /// `RecurringTransaction::Allocator.new(occurrence).allocate!(amount:)`, from no entry.
+    pub async fn allocate(&self, occurrence: &RecurringOccurrence, amount: Decimal) {
+        p3::allocate(
+            &self.db,
+            occurrence.family_id,
+            occurrence.id,
+            None,
+            Some(amount),
+            None,
+        )
+        .await
+        .expect("allocation recorded");
+    }
+
     /// `RecurringTransaction::Allocator.new(occurrence).mark_paid!(paid_on: Date.current)`.
     pub async fn pay(&self, occurrence: &RecurringOccurrence) {
         feat_recurring::engine::allocator::Allocator::new(

@@ -32,9 +32,12 @@ mod p2c;
 
 use axum::http::StatusCode;
 use chrono::Datelike;
+use kernel::db::Db;
 use kernel::models::AmountStrategy;
 use p2c::*;
-use p3::{contains_text, count, enable_preview, family_of, has_text, label};
+use p3::{
+    contains_text, count, enable_preview, family_of, has_text, label, set_recurring_disabled,
+};
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
@@ -1031,6 +1034,380 @@ async fn next_up_holds_nothing_that_is_already_past_due_grace_period_included() 
             "a past-due cycle ({date}) is not next: {next_up:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn overdue_bills_are_lifted_out_of_the_month_list_into_their_own_section() {
+    let s = setup().await;
+    let family = s.family;
+    let overdue_day = s.bills.today() - chrono::Duration::days(10);
+    s.bills
+        .create_bill(family, "Late bill", dec("75"), |row| {
+            row.expected_day_of_month = overdue_day.day() as i32;
+            row.last_occurrence_date = months_before(s.bills.today(), 2);
+            row.next_expected_date = overdue_day;
+        })
+        .await;
+
+    let response = s.client.get("/bills").await;
+
+    assert_eq!(StatusCode::OK, status(&response));
+    let body = body(response).await;
+    let attention_at = body
+        .find(&t("bills.index.needs_attention"))
+        .expect("the Needs attention heading");
+    let month_at = body.find(&t("bills.index.this_month"));
+    // Measured from the section headings down: the next cycle of this bill is in Next up above.
+    let late_at = body[attention_at..]
+        .find("Late bill")
+        .map(|offset| attention_at + offset)
+        .expect("the late bill is listed");
+    assert!(attention_at < late_at, "the late bill belongs under Needs attention");
+    if let Some(month_at) = month_at {
+        assert!(late_at < month_at, "and above This month, not inside it");
+    }
+}
+
+#[tokio::test]
+async fn the_all_view_filters_by_payment_state_not_just_lifecycle() {
+    let s = setup().await;
+    let family = s.family;
+    let overdue_day = s.bills.today() - chrono::Duration::days(10);
+    let late = s
+        .bills
+        .create_bill(family, "Late Co", dec("75"), |row| {
+            row.expected_day_of_month = overdue_day.day() as i32;
+            row.last_occurrence_date = months_before(s.bills.today(), 2);
+            row.next_expected_date = overdue_day;
+        })
+        .await;
+    let in_twenty = s.bills.today() + chrono::Duration::days(20);
+    let upcoming = s
+        .bills
+        .declare_bill(family, "Future Co", dec("40"), in_twenty)
+        .await;
+    // The filter is only meaningful if the fixtures are in the states it sorts by.
+    let late_open = s.bills.first_open_occurrence_of(late.id).await;
+    let future_open = s.bills.first_open_occurrence_of(upcoming.id).await;
+    assert!(late_open.due_on < s.bills.today(), "Late Co must actually be overdue");
+    assert!(future_open.due_on >= s.bills.today(), "Future Co must not be");
+
+    let response = s.client.get("/bills?view=all&q%5Bstatus%5D=overdue").await;
+
+    assert_eq!(StatusCode::OK, status(&response));
+    let html = body(response).await;
+    assert!(html.contains("Late Co"));
+    assert!(!html.contains("Future Co"));
+
+    let response = s.client.get("/bills?view=all&q%5Bstatus%5D=paused").await;
+    assert_eq!(StatusCode::OK, status(&response));
+    assert!(!body(response).await.contains("Late Co"), "lifecycle filtering still works");
+}
+
+#[tokio::test]
+async fn the_all_views_overdue_and_due_filters_leave_out_a_paused_bills_leftover() {
+    let s = setup().await;
+    let family = s.family;
+    let late_day = s.bills.today() - chrono::Duration::days(10);
+    let late = s
+        .bills
+        .create_bill(family, "Paused late", dec("75"), |row| {
+            row.expected_day_of_month = late_day.day() as i32;
+            row.last_occurrence_date = months_before(s.bills.today(), 2);
+            row.next_expected_date = late_day;
+        })
+        .await;
+    let grace_day = s.bills.today() - chrono::Duration::days(2);
+    let in_grace = s
+        .bills
+        .create_bill(family, "Paused grace", dec("76"), |row| {
+            row.expected_day_of_month = grace_day.day() as i32;
+            row.last_occurrence_date = months_before(s.bills.today(), 2);
+            row.next_expected_date = grace_day;
+        })
+        .await;
+    s.bills.mark_inactive(late.id).await;
+    s.bills.mark_inactive(in_grace.id).await;
+
+    for status in ["overdue", "due"] {
+        let response = s
+            .client
+            .get(&format!("/bills?view=all&q%5Bstatus%5D={status}"))
+            .await;
+        assert_eq!(StatusCode::OK, p2c::status(&response));
+        let html = body(response).await;
+        assert!(!html.contains("Paused late"), "{status}");
+        assert!(!html.contains("Paused grace"), "{status}");
+    }
+
+    let response = s.client.get("/bills?view=all&q%5Bstatus%5D=paused").await;
+    let html = body(response).await;
+    assert!(html.contains("Paused late"));
+    assert!(html.contains("Paused grace"));
+}
+
+#[tokio::test]
+async fn index_cannot_see_another_familys_bills() {
+    let s = setup().await;
+    let other = label("empty");
+    s.bills
+        .create_bill_on(other, "Someone else's rent", dec("999"), None, |_| {})
+        .await;
+
+    let response = s.client.get("/bills").await;
+
+    assert_eq!(StatusCode::OK, status(&response));
+    assert!(!body(response).await.contains("Someone else's rent"));
+}
+
+#[tokio::test]
+async fn index_redirects_when_the_family_has_turned_recurring_transactions_off() {
+    let s = setup().await;
+    set_recurring_disabled(&s.bills.db, s.family, true).await;
+
+    let response = s.client.get("/bills").await;
+
+    assert_eq!(StatusCode::FOUND, status(&response));
+    assert_eq!("/", location(&response));
+}
+
+#[tokio::test]
+async fn index_totals_bills_in_the_family_currency() {
+    let s = setup().await;
+    let family = s.family;
+    let currency = family_currency(&s.bills.db, family).await;
+    s.bills
+        .create_bill(family, "Domestic bill", dec("100"), |_| {})
+        .await;
+    s.bills
+        .create_bill(family, "Foreign bill", dec("50"), |row| {
+            row.currency = "EUR".to_owned();
+        })
+        .await;
+    s.bills
+        .exchange_rate(s.bills.today(), "EUR", &currency, dec("2"))
+        .await;
+
+    let response = s.client.get("/bills").await;
+
+    assert_eq!(StatusCode::OK, status(&response));
+    assert!(body(response).await.contains("200"));
+}
+
+#[tokio::test]
+async fn index_still_totals_what_it_can_when_a_rate_is_missing() {
+    let s = setup().await;
+    let family = s.family;
+    s.bills
+        .create_bill(family, "Domestic bill", dec("100"), |_| {})
+        .await;
+    s.bills
+        .create_bill(family, "Unconvertible bill", dec("50"), |row| {
+            row.currency = "JPY".to_owned();
+        })
+        .await;
+
+    let response = s.client.get("/bills").await;
+
+    assert_eq!(StatusCode::OK, status(&response));
+    let html = body(response).await;
+    assert!(html.contains("Unconvertible bill"));
+    assert!(html.contains(&kernel::i18n::t_with("bills.index.unconvertible", &[("count", &1)])));
+}
+
+#[tokio::test]
+async fn index_shows_an_autopaying_bill_without_a_pay_call_to_action() {
+    let s = setup().await;
+    let family = s.family;
+    s.bills
+        .create_bill(family, "Handled bill", dec("30"), |row| {
+            row.autopay = true;
+            row.payment_url = Some("https://pay.example.com".to_owned());
+        })
+        .await;
+
+    let response = s.client.get("/bills").await;
+
+    assert_eq!(StatusCode::OK, status(&response));
+    let html = body(response).await;
+    assert!(html.contains("Handled bill"));
+    assert!(html.contains(&t("recurring_transactions.pay_action.autopay")));
+    let pay = t("recurring_transactions.pay_action.pay");
+    assert!(
+        !compact(&html).contains(&format!(">{}<", compact(&pay))),
+        "an autopaying bill has no Pay button"
+    );
+}
+
+#[tokio::test]
+async fn index_shows_the_account_a_bill_is_paid_from_and_its_notes() {
+    let s = setup().await;
+    let family = s.family;
+    s.bills
+        .create_bill(family, "Annotated bill", dec("60"), |row| {
+            row.notes = Some("Account 4821, on the Amex".to_owned());
+        })
+        .await;
+    s.bills
+        .create_bill_on(family, "Card bill", dec("25"), Some(label("credit_card")), |_| {})
+        .await;
+
+    let response = s.client.get("/bills").await;
+
+    assert_eq!(StatusCode::OK, status(&response));
+    let html = body(response).await;
+    assert!(html.contains("Account 4821, on the Amex"));
+    let depository = account_name(&s.bills.db, label("depository")).await;
+    assert!(html.contains(&t_with_account("bills.paid_from", &depository)));
+}
+
+/// `I18n.t(key, account:)`.
+fn t_with_account(key: &str, account: &str) -> String {
+    kernel::i18n::t_with(key, &[("account", &account)])
+}
+
+#[tokio::test]
+async fn index_shows_separate_subscription_tiers_as_separate_rows() {
+    let s = setup().await;
+    let family = s.family;
+    s.bills
+        .create_bill(family, "TWITCH", dec("5.99"), |row| {
+            row.expected_day_of_month = 8;
+        })
+        .await;
+    s.bills
+        .create_bill(family, "TWITCH", dec("11.99"), |row| {
+            row.expected_day_of_month = 2;
+        })
+        .await;
+    s.bills
+        .create_bill(family, "TWITCH", dec("24.99"), |row| {
+            row.expected_day_of_month = 21;
+        })
+        .await;
+
+    let response = s.client.get("/bills").await;
+
+    assert_eq!(StatusCode::OK, status(&response));
+    assert!(body(response).await.matches("TWITCH").count() >= 3);
+}
+
+#[tokio::test]
+async fn index_sums_the_remaining_kpi_from_open_occurrences() {
+    let s = setup().await;
+    let family = s.family;
+    s.bills.create_bill(family, "One", dec("100"), |_| {}).await;
+    s.bills.create_bill(family, "Two", dec("50"), |_| {}).await;
+
+    let response = s.client.get("/bills").await;
+
+    assert_eq!(StatusCode::OK, status(&response));
+    let html = body(response).await;
+    assert!(html.contains(&t("bills.index.left_to_pay")));
+    assert!(html.contains("$150"));
+}
+
+#[tokio::test]
+async fn partial_payment_moves_the_remaining_kpi_and_shows_progress() {
+    let s = setup().await;
+    let family = s.family;
+    let bill = s.bills.create_bill(family, "Rent", dec("2000"), |_| {}).await;
+    let occurrence = s.bills.first_open_occurrence_of(bill.id).await;
+    s.bills.allocate(&occurrence, dec("750")).await;
+
+    let response = s.client.get("/bills").await;
+
+    assert_eq!(StatusCode::OK, status(&response));
+    let html = body(response).await;
+    // What is left leads, and the row says it once: Partial on the left, the remainder on the right.
+    let row = row_link_with(&html, "Rent").expect("the Rent row");
+    assert!(contains_text(&row, "p.text-xs", &t("bills.attention.partial")));
+    assert!(has_text(&row, "p.privacy-sensitive", "$1,250.00"));
+    assert!(contains_text(&row, "p", &t("bills.remaining_label")));
+    assert_eq!(1, row.matches("$1,250.00").count(), "the remainder is printed once");
+}
+
+#[tokio::test]
+async fn the_drawer_and_the_bills_page_tell_the_same_story_about_an_overdue_bill() {
+    let s = setup().await;
+    let family = s.family;
+    let overdue_day = s.bills.today() - chrono::Duration::days(6);
+    let bill = s
+        .bills
+        .create_bill(family, "Late Co", dec("5.99"), |row| {
+            row.expected_day_of_month = overdue_day.day() as i32;
+            row.last_occurrence_date = months_before(s.bills.today(), 2);
+            row.next_expected_date = overdue_day;
+        })
+        .await;
+    let occurrence = s.bills.first_open_occurrence_of(bill.id).await;
+    assert!(occurrence.due_on < s.bills.today(), "the fixture must actually be overdue");
+
+    let days = (s.bills.today() - occurrence.due_on).num_days();
+    let overdue_phrase = kernel::i18n::t_with(
+        "bills.due_label.overdue",
+        &[
+            ("count", &days),
+            ("date", &kernel::i18n::l_date(occurrence.due_on, "short")),
+        ],
+    );
+
+    let response = s
+        .client
+        .get_frame(&format!("/bills/{}?display=drawer", bill.id))
+        .await;
+    assert_eq!(StatusCode::OK, status(&response));
+    let html = body(response).await;
+    assert!(html.contains(&overdue_phrase), "the drawer states the status");
+    assert!(!html.contains(&t("bills.detail.next_payment")), "an overdue bill is not a next payment");
+}
+
+#[tokio::test]
+async fn the_drawer_loads_the_bills_history_and_analytics_lazily() {
+    let s = setup().await;
+    let family = s.family;
+    let bill = s
+        .bills
+        .create_bill(family, "Power Co", dec("80"), |_| {})
+        .await;
+    let past = s
+        .bills
+        .insert_past_cycle(&bill, months_before(s.bills.today(), 2))
+        .await;
+    s.bills.allocate(&past, dec("78.50")).await;
+
+    let response = s
+        .client
+        .get_frame(&format!("/bills/{}?display=drawer", bill.id))
+        .await;
+    assert_eq!(StatusCode::OK, status(&response));
+    let html = body(response).await;
+    assert!(
+        html.contains(&format!(
+            "<turbo-frame id=\"history_recurring_transaction_{}\" src=\"/bills/{}?display=history\" loading=\"lazy\"",
+            bill.id, bill.id
+        )),
+        "the history loads lazily"
+    );
+    assert!(!html.contains(&t("bills.detail.ytd")), "the aggregates wait for the frame");
+}
+
+/// The `family.currency` of a family.
+async fn family_currency(db: &Db, family: Uuid) -> String {
+    sqlx::query_scalar("SELECT currency FROM families WHERE id = $1")
+        .bind(family)
+        .fetch_one(db)
+        .await
+        .expect("family currency")
+}
+
+/// `account.name` of an account.
+async fn account_name(db: &Db, account: Uuid) -> String {
+    sqlx::query_scalar("SELECT name FROM accounts WHERE id = $1")
+        .bind(account)
+        .fetch_one(db)
+        .await
+        .expect("account name")
 }
 
 #[tokio::test]

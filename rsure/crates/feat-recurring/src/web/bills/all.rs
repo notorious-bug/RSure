@@ -1,20 +1,477 @@
-//! The All bills view (`bills/all.html.erb`): the management table with its filters.
+//! The All bills view (`bills/all.html.erb`): the management table with its filters, the subscription
+//! rollup that rides the subscription filter, and the subscription price changes.
+//!
+//! The loading mirrors `BillsController#load_all_series`: lifecycle filters, the payment-state filters
+//! (read from each bill's current cycle), search, bill type and sort. Sharing checks are dropped (single
+//! user); every query keeps `family_id`.
 
+use chrono::{Duration, NaiveDate};
 use kernel::AppError;
 use kernel::auth::CurrentUser;
 use kernel::db::Db;
-use ui::html::Html;
+use kernel::i18n::{l_date, t, t_with};
+use kernel::models::{BillType, RecurringPriceChange, RecurringStatus, RecurringTransaction};
+use kernel::money::Money;
+use rust_decimal::Decimal;
+use ui::ds::pill::Pill;
+use ui::helpers::format_money;
+use ui::html::{Html, escape};
+use uuid::Uuid;
 
+use super::data::rows_for;
+use super::drawer::current_occurrence;
+use super::helper;
+use super::partials;
+use super::row::Row;
 use crate::engine::occurrence_generator::Clock;
-use crate::web::bills::partials;
+use crate::engine::schedule::Schedule;
+use crate::engine::series;
 
-/// `GET /bills?view=all`. Work in progress.
+/// Payment-state filters: read from the current cycle, not from a column.
+const PAYMENT_FILTERS: [&str; 4] = ["overdue", "due", "partial", "paid"];
+/// Lifecycle filters (`LIFECYCLE_STATUSES`): the status values each one stands for.
+const LIFECYCLE_FILTERS: [&str; 2] = ["paused", "ended"];
+
+/// `GET /bills?view=all`.
 pub async fn page(
     db: &Db,
     current: &CurrentUser,
     query: &[(String, String)],
     clock: Clock,
 ) -> Result<Html, AppError> {
-    let _ = (db, current, query, clock);
-    Ok(Html(partials::view_switcher("all")))
+    let family = current.family.id;
+    let today = clock.today;
+    let search = q_value(query, "search");
+    let status = q_value(query, "status");
+    let bill_type = q_value(query, "bill_type");
+    let sort = q_value(query, "sort");
+
+    let mut series = family_series(db, family).await?;
+    series.retain(|row| match status.as_str() {
+        "paused" => matches!(row.status, RecurringStatus::Inactive | RecurringStatus::Paused),
+        "ended" => row.status == RecurringStatus::Ended,
+        // A removed detected bill stays an ended tombstone; it is not a current bill.
+        _ => row.status != RecurringStatus::Ended,
+    });
+    if !bill_type.is_empty() {
+        series.retain(|row| bill_type_key(row.bill_type) == bill_type);
+    }
+    if !search.is_empty() {
+        let needle = search.to_lowercase();
+        series.retain(|row| {
+            series::display_name(row, None)
+                .unwrap_or_default()
+                .to_lowercase()
+                .contains(&needle)
+        });
+    }
+
+    let mut listed: Vec<(RecurringTransaction, Option<Row>)> = Vec::new();
+    if PAYMENT_FILTERS.contains(&status.as_str()) {
+        for row in series {
+            let Some(occurrence) = current_occurrence(db, family, row.id).await? else {
+                continue;
+            };
+            let current = rows_for(db, family, vec![occurrence], today, &row.currency)
+                .await?
+                .into_iter()
+                .next();
+            let keep = match (&current, status.as_str()) {
+                (Some(current), "overdue") => current.overdue(today),
+                (Some(current), "due") => current.due(today),
+                (Some(current), "partial") => current.partially_paid(),
+                (Some(current), "paid") => current.paid(),
+                _ => false,
+            };
+            if keep {
+                listed.push((row, current));
+            }
+        }
+    } else {
+        for row in series {
+            listed.push((row, None));
+        }
+    }
+
+    match sort.as_str() {
+        "name" => listed.sort_by(|a, b| {
+            series_name(&a.0)
+                .cmp(&series_name(&b.0))
+                .then(a.0.amount.cmp(&b.0.amount))
+        }),
+        "amount" => listed.sort_by(|a, b| b.0.amount.cmp(&a.0.amount)),
+        _ => listed.sort_by(|a, b| {
+            status_rank(a.0.status)
+                .cmp(&status_rank(b.0.status))
+                .then(a.0.next_expected_date.cmp(&b.0.next_expected_date))
+        }),
+    }
+
+    let dismissed_hidden = listed.is_empty()
+        && status.is_empty()
+        && search.is_empty()
+        && bill_type.is_empty()
+        && has_ended(db, family).await?;
+
+    let mut out = String::from("<div class=\"space-y-4 pb-6 lg:pb-12\">");
+    out.push_str(&partials::view_switcher("all"));
+
+    if bill_type == "subscription" {
+        out.push_str(&subscription_rollup(db, family).await?);
+    }
+
+    out.push_str("<div class=\"bg-container rounded-xl shadow-border-xs px-3 py-4 lg:p-4 space-y-4\">");
+    out.push_str(&filter_form(&search, &status, &bill_type, &sort));
+
+    if listed.is_empty() {
+        out.push_str(&if dismissed_hidden {
+            format!(
+                "<div class=\"text-center py-10\"><p class=\"text-primary font-medium\">{}</p>\
+                 <p class=\"text-sm text-secondary\">{}</p>\
+                 <a href=\"/bills?view=all&amp;q%5Bstatus%5D=ended\" data-turbo-frame=\"_top\" \
+                   class=\"text-link underline focus-ring text-sm\">{}</a></div>",
+                escape(&t("bills.all.no_matches_title")),
+                escape(&t("bills.all.dismissed_hidden_description")),
+                escape(&t("bills.all.status_filters.ended")),
+            )
+        } else {
+            ui::ds::simple::EmptyState::new("receipt", &t("bills.all.no_matches_title"))
+                .description(&t("bills.all.no_matches_description"))
+                .render()
+                .0
+        });
+    } else {
+        out.push_str("<div class=\"@container\">");
+        for (row, current) in &listed {
+            out.push_str(&list_row(row, current.as_ref(), today));
+        }
+        out.push_str("</div>");
+    }
+    out.push_str("</div>");
+
+    if bill_type == "subscription" {
+        out.push_str(&price_changes(db, family, today).await?);
+    }
+
+    out.push_str("</div>");
+    Ok(Html(out))
+}
+
+/// The last value of a query key, trimmed to what the filter means (`params.dig(:q, key)`).
+fn q_value(query: &[(String, String)], key: &str) -> String {
+    let wanted = format!("q[{key}]");
+    query
+        .iter()
+        .rev()
+        .find(|(name, _)| *name == wanted)
+        .map(|(_, value)| value.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// The series of a family that the list can see before any filter.
+async fn family_series(db: &Db, family: Uuid) -> sqlx::Result<Vec<RecurringTransaction>> {
+    sqlx::query_as("SELECT * FROM recurring_transactions WHERE family_id = $1")
+        .bind(family)
+        .fetch_all(db)
+        .await
+}
+
+/// Whether the family has any ended (dismissed) bill.
+async fn has_ended(db: &Db, family: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM recurring_transactions WHERE family_id = $1 AND status = 'ended')",
+    )
+    .bind(family)
+    .fetch_one(db)
+    .await
+}
+
+/// The series' name as the list shows it.
+fn series_name(row: &RecurringTransaction) -> String {
+    series::display_name(row, None).unwrap_or_default().to_string()
+}
+
+/// Sort rank of a lifecycle status (`order(status: :asc)`): live bills first.
+fn status_rank(status: RecurringStatus) -> u8 {
+    match status {
+        RecurringStatus::Active => 0,
+        RecurringStatus::Suggested => 1,
+        RecurringStatus::Paused => 2,
+        RecurringStatus::Inactive => 3,
+        RecurringStatus::Ended => 4,
+    }
+}
+
+/// The stored key of a bill type (`RecurringTransaction.bill_types`).
+fn bill_type_key(bill_type: BillType) -> &'static str {
+    match bill_type {
+        BillType::Bill => "bill",
+        BillType::Subscription => "subscription",
+        BillType::Installment => "installment",
+        BillType::Income => "income",
+        BillType::Transfer => "transfer",
+        BillType::Other => "other",
+    }
+}
+
+/// The filter form: search, status, bill type and sort, in the one card above the list.
+fn filter_form(search: &str, status: &str, bill_type: &str, sort: &str) -> String {
+    let select = |name: &str, options: Vec<(String, String)>, selected: &str| {
+        let options: String = options
+            .iter()
+            .map(|(label, value)| {
+                let mark = if value == selected { " selected" } else { "" };
+                format!(
+                    "<option value=\"{value}\"{mark}>{label}</option>",
+                    value = escape(value),
+                    label = escape(label),
+                )
+            })
+            .collect();
+        format!(
+            "<select name=\"q[{name}]\" class=\"form-field__input w-auto\" \
+              data-auto-submit-form-target=\"auto\">{options}</select>"
+        )
+    };
+    let mut status_options = vec![(t("bills.all.current_bills"), String::new())];
+    for key in PAYMENT_FILTERS.iter().chain(LIFECYCLE_FILTERS.iter()) {
+        status_options.push((t(&format!("bills.all.status_filters.{key}")), key.to_string()));
+    }
+    let mut type_options = vec![(t("bills.all.any_type"), String::new())];
+    for key in [
+        "bill",
+        "subscription",
+        "installment",
+        "income",
+        "transfer",
+        "other",
+    ] {
+        type_options.push((t(&format!("bills.all.types.{key}")), key.to_string()));
+    }
+    let sort_options = vec![
+        (t("bills.all.sort_due"), String::new()),
+        (t("bills.all.sort_name"), "name".to_string()),
+        (t("bills.all.sort_amount"), "amount".to_string()),
+    ];
+    format!(
+        "<form action=\"/bills\" method=\"get\" data-controller=\"auto-submit-form\" \
+          class=\"flex flex-wrap items-center gap-2\">\
+          <input type=\"hidden\" name=\"view\" value=\"all\">\
+          <input type=\"search\" name=\"q[search]\" value=\"{search}\" \
+            placeholder=\"{placeholder}\" class=\"grow max-w-xs form-field__input\" \
+            data-auto-submit-form-target=\"auto\">\
+          {status}{bill_type}{sort}\
+        </form>",
+        search = escape(search),
+        placeholder = escape(&t("bills.all.search_placeholder")),
+        status = select("status", status_options, status),
+        bill_type = select("bill_type", type_options, bill_type),
+        sort = select("sort", sort_options, sort),
+    )
+}
+
+/// One bill's row: the face, its name over its schedule, the figure and the date or the status, with
+/// the actions menu. A click anywhere on the row opens the drawer.
+fn list_row(series: &RecurringTransaction, current: Option<&Row>, today: NaiveDate) -> String {
+    let row = match current {
+        Some(row) => row.clone(),
+        None => Row::for_series(series),
+    };
+    let name = series_name(series);
+    let amount = format_money(Some(&Money::new(series.amount.abs(), &series.currency)))
+        .unwrap_or_default();
+    let trailing = if series.status == RecurringStatus::Active {
+        format!(
+            "<p class=\"text-xs text-secondary\">{}</p>",
+            escape(&helper::upcoming_date(series.next_expected_date, today))
+        )
+    } else {
+        let pill = Pill::new()
+            .label(&t(&format!("recurring_transactions.status.{}", series.status.as_str())))
+            .tone("neutral")
+            .marker(false)
+            .render();
+        format!("<p class=\"text-xs\">{}</p>", pill.0)
+    };
+    format!(
+        "<div class=\"flex items-center gap-3 py-3\" data-controller=\"clickable-row\" \
+          data-action=\"click->clickable-row#open\">\
+          <a href=\"{href}\" data-turbo-frame=\"drawer\" data-turbo-prefetch=\"false\" \
+            data-clickable-row-target=\"link\" \
+            class=\"flex items-center gap-3 min-w-0 flex-1 rounded-lg focus-ring outline-offset-4\">\
+            {avatar}\
+            <div class=\"min-w-0 flex-1\">\
+              <p class=\"text-sm font-medium {tone} truncate hover:underline\">{name}</p>\
+              <p class=\"text-xs text-secondary truncate\">{subline}</p>\
+            </div>\
+            <div class=\"shrink-0 text-right\">\
+              <p class=\"text-sm font-medium {amount_tone} privacy-sensitive\">{amount}</p>\
+              {trailing}\
+            </div>\
+          </a>\
+          <div class=\"shrink-0\">{menu}</div>\
+        </div>",
+        href = escape(&partials::bill_drawer_path(series.id, None)),
+        avatar = partials::series_avatar(&row),
+        tone = helper::series_tone(&row),
+        name = escape(&name),
+        subline = escape(&helper::series_subline(&row)),
+        amount_tone = helper::series_amount_tone(&row),
+        amount = escape(&amount),
+        menu = partials::series_menu(&row).0,
+    )
+}
+
+/// The subscription rollup: the monthly and yearly cost of the active subscriptions, and how many there
+/// are. A subscription in a currency with no rate is counted, not summed.
+async fn subscription_rollup(db: &Db, family: Uuid) -> Result<String, AppError> {
+    let subscriptions: Vec<RecurringTransaction> = sqlx::query_as(
+        "SELECT * FROM recurring_transactions WHERE family_id = $1 AND bill_type = 'subscription' \
+         AND status = 'active'",
+    )
+    .bind(family)
+    .fetch_all(db)
+    .await?;
+    let family_currency: String = sqlx::query_scalar("SELECT currency FROM families WHERE id = $1")
+        .bind(family)
+        .fetch_one(db)
+        .await?;
+
+    let mut monthly = Decimal::ZERO;
+    let mut unconvertible = 0usize;
+    for series in &subscriptions {
+        if series.currency != family_currency {
+            unconvertible += 1;
+            continue;
+        }
+        let rules = rules_of(db, series.id).await?;
+        let schedule = match Schedule::from_row(series, &rules) {
+            Ok(schedule) => schedule,
+            Err(_) => {
+                unconvertible += 1;
+                continue;
+            }
+        };
+        let one_off = series::one_off(series, &rules);
+        monthly += series::monthly_equivalent_amount(series.amount.abs(), one_off, &schedule);
+    }
+    let active = subscriptions.len();
+    let has_monthly = active > unconvertible;
+    let money = |amount: Decimal| {
+        format_money(Some(&Money::new(amount, &family_currency))).unwrap_or_default()
+    };
+    let monthly_text = if has_monthly { money(monthly) } else { "–".to_string() };
+    let annual_text = if has_monthly {
+        money(monthly * Decimal::from(12))
+    } else {
+        "–".to_string()
+    };
+    let unconvertible_line = if unconvertible > 0 {
+        format!(
+            "<p class=\"text-xs text-warning\">{}</p>",
+            escape(&t_with("bills.index.unconvertible", &[("count", &unconvertible)]))
+        )
+    } else {
+        String::new()
+    };
+    Ok(format!(
+        "<div class=\"grid grid-cols-1 sm:grid-cols-3 bg-container rounded-xl shadow-border-xs \
+          divide-y sm:divide-y-0 sm:divide-x divide-subdued\">\
+          <div class=\"p-4 space-y-1\">\
+            <p class=\"text-sm text-secondary\">{monthly_label}</p>\
+            <p class=\"text-primary font-medium text-xl privacy-sensitive\">{monthly_text}</p>\
+            {unconvertible_line}\
+          </div>\
+          <div class=\"p-4 space-y-1\">\
+            <p class=\"text-sm text-secondary\">{annual_label}</p>\
+            <p class=\"text-primary font-medium text-xl privacy-sensitive\">{annual_text}</p>\
+          </div>\
+          <div class=\"p-4 space-y-1\">\
+            <p class=\"text-sm text-secondary\">{active_label}</p>\
+            <p class=\"text-primary font-medium text-xl\">{active}</p>\
+          </div>\
+        </div>",
+        monthly_label = escape(&t("bills.all.subscription_monthly")),
+        annual_label = escape(&t("bills.all.subscription_annual")),
+        active_label = escape(&t("bills.all.subscription_active")),
+    ))
+}
+
+/// The recurrence rules of a series, in position order.
+async fn rules_of(db: &Db, series: Uuid) -> sqlx::Result<Vec<kernel::models::RecurrenceRule>> {
+    sqlx::query_as(
+        "SELECT * FROM recurrence_rules WHERE recurring_transaction_id = $1 ORDER BY position",
+    )
+    .bind(series)
+    .fetch_all(db)
+    .await
+}
+
+/// The subscription price changes of the last year, newest first (at most ten).
+async fn price_changes(db: &Db, family: Uuid, today: NaiveDate) -> Result<String, AppError> {
+    let since = today - Duration::days(365);
+    let changes: Vec<RecurringPriceChange> = sqlx::query_as(
+        "SELECT p.* FROM recurring_price_changes p \
+         JOIN recurring_transactions rt ON rt.id = p.recurring_transaction_id \
+         WHERE rt.family_id = $1 AND rt.bill_type = 'subscription' AND rt.status <> 'ended' \
+           AND p.effective_on >= $2 ORDER BY p.effective_on DESC LIMIT 10",
+    )
+    .bind(family)
+    .bind(since)
+    .fetch_all(db)
+    .await?;
+    if changes.is_empty() {
+        return Ok(String::new());
+    }
+    let mut items = String::new();
+    for change in &changes {
+        let series: RecurringTransaction = sqlx::query_as(
+            "SELECT * FROM recurring_transactions WHERE id = $1 AND family_id = $2",
+        )
+        .bind(change.recurring_transaction_id)
+        .bind(family)
+        .fetch_one(db)
+        .await?;
+        let currency = series.currency.clone();
+        let money = |amount: Decimal| {
+            format_money(Some(&Money::new(amount, &currency))).unwrap_or_default()
+        };
+        let percent = if change.previous_amount > Decimal::ZERO {
+            ((change.new_amount - change.previous_amount) / change.previous_amount * Decimal::from(100))
+                .round_dp(1)
+        } else {
+            Decimal::ZERO
+        };
+        let tone = if change.new_amount > change.previous_amount {
+            "text-warning"
+        } else {
+            "text-success"
+        };
+        items.push_str(&format!(
+            "<div class=\"flex items-center justify-between gap-3 px-4 py-2\">\
+               <div>\
+                 <p class=\"text-sm text-primary\">{name}</p>\
+                 <p class=\"text-xs text-secondary\">{date}</p>\
+               </div>\
+               <p class=\"text-sm privacy-sensitive {tone}\">{line}</p>\
+             </div>",
+            name = escape(&series_name(&series)),
+            date = escape(&l_date(change.effective_on, "long")),
+            line = escape(&t_with(
+                "bills.all.subscription_price_change_line",
+                &[
+                    ("from", &money(change.previous_amount)),
+                    ("to", &money(change.new_amount)),
+                    ("percent", &percent),
+                ],
+            )),
+        ));
+    }
+    Ok(format!(
+        "<div class=\"bg-container rounded-xl shadow-border-xs\">\
+           <h2 class=\"px-4 py-3 text-sm font-medium text-primary\">{title} \
+             <span class=\"text-secondary\">{count}</span></h2>{items}</div>",
+        title = escape(&t("bills.all.subscription_price_changes")),
+        count = changes.len(),
+    ))
 }
