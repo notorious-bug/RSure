@@ -6,9 +6,26 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-kernel.workspace = true
+anyhow.workspace = true
+askama.workspace = true
 axum.workspace = true
+axum-extra.workspace = true
+chrono.workspace = true
+feat-entries.workspace = true
+kernel.workspace = true
+rust_decimal.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
 ui.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+insta = { workspace = true, features = ["filters"] }
+scraper.workspace = true
+tokio.workspace = true
+tower.workspace = true
 
 [lints]
 workspace = true

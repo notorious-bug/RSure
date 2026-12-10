@@ -1,4 +1,10 @@
 //! WS-23: recurring transactions and bills. See `rsure/plan/workstreams/` for the scope and the Sure files it ports.
+//!
+//! - `engine`: recurrence rules, schedules, detection, occurrence generation, matching and
+//!   allocation, the paycheck planner and the jobs (WS-23a, no UI).
+//! - pages (WS-23b) live in `web` once they exist.
+
+pub mod engine;
 
 use kernel::AppState;
 
@@ -6,6 +12,10 @@ pub fn routes() -> axum::Router<AppState> {
     axum::Router::new()
 }
 
-pub fn register_jobs(_registry: &mut kernel::jobs::Registry) {}
+pub fn register_jobs(registry: &mut kernel::jobs::Registry) {
+    engine::jobs::register(registry);
+}
 
-pub fn register_hooks(_hooks: &mut kernel::hooks::Hooks) {}
+pub fn register_hooks(hooks: &mut kernel::hooks::Hooks) {
+    engine::jobs::register_hooks(hooks);
+}
