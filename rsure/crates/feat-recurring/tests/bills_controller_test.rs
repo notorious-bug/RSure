@@ -650,18 +650,6 @@ async fn a_paused_bills_drawer_page_and_payment_drawer_say_paused_not_overdue() 
     assert!(!html.contains("var(--color-destructive)"));
 }
 
-#[tokio::test]
-#[ignore = "drawer rule lines are rendered by _detail through the history frame (P2b's history.rs)"]
-async fn the_drawer_says_which_payment_note_identifies_the_bill_only_when_one_is_set() {}
-
-#[tokio::test]
-#[ignore = "drawer rule lines are rendered by _detail through the history frame (P2b's history.rs)"]
-async fn a_reference_only_bills_drawer_shows_the_reference_line_and_no_name_pill_or_name_rules() {}
-
-#[tokio::test]
-#[ignore = "drawer rule lines are rendered by _detail through the history frame (P2b's history.rs)"]
-async fn the_drawer_names_the_detected_bill_only_when_it_differs_from_the_bills_name() {}
-
 // The row drops Autopay once a bill is paused, and the drawer's schedule line still claimed it.
 #[tokio::test]
 async fn a_paused_bills_drawer_schedule_leaves_out_autopay() {
@@ -1117,10 +1105,6 @@ async fn the_drawer_is_the_whole_bill_actions_included() {
         "there is no bill page to link to"
     );
 }
-
-#[tokio::test]
-#[ignore = "P2b: the average of charged amounts is shown in the history tab (history.rs), not the drawer"]
-async fn bill_analytics_average_what_was_charged_not_what_was_expected() {}
 
 #[tokio::test]
 async fn next_seven_days_counts_every_occurrence_across_the_month_end() {

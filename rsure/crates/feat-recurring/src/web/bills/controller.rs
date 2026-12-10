@@ -26,7 +26,7 @@ use crate::engine::pipeline::Pipeline;
 use crate::engine::price_change;
 use crate::web::bills::helper::Ctx;
 use crate::web::bills_feed;
-use crate::web::occurrences::{family_clock, page, recurring_guard, redirect};
+use crate::web::occurrences::{family_clock, page_with_drawer, recurring_guard, redirect};
 
 /// Six covers a month of weekly paydays with room for a leading bridge.
 pub const PAY_PERIOD_LIMIT: usize = 6;
@@ -79,32 +79,45 @@ pub async fn index(
     if let Some(response) = recurring_guard(&current, jar.clone()) {
         return Ok(response);
     }
-    let view = query_value(&query, "view").unwrap_or_default();
+    let clock = clock_at(&current, travel.as_ref().map(|travel| &travel.0));
+    render_view(&state, &current, jar, &query, clock, None).await
+}
+
+/// The view `index` and a bill visited directly both render: the overview by default, `view=all`,
+/// `view=calendar` or `view=paycheck`. `drawer_src` opens the drawer frame on arrival.
+async fn render_view(
+    state: &AppState,
+    current: &CurrentUser,
+    jar: SignedCookieJar,
+    query: &[(String, String)],
+    clock: Clock,
+    drawer_src: Option<String>,
+) -> Result<Response, AppError> {
+    let view = query_value(query, "view").unwrap_or_default();
     if view == "subscriptions" {
         return Ok(redirect("/bills?q%5Bbill_type%5D=subscription&view=all"));
     }
-    let clock = clock_at(&current, travel.as_ref().map(|travel| &travel.0));
-    materialize_missing(&state.db, &current, clock).await?;
+    materialize_missing(&state.db, current, clock).await?;
 
     let (path, body) = match view.as_str() {
         "all" => (
             "/bills?view=all".to_string(),
-            all::page(&state.db, &current, &query, clock).await?,
+            all::page(&state.db, current, query, clock).await?,
         ),
         "calendar" => (
             "/bills?view=calendar".to_string(),
-            calendar::page(&state, &current, &query, clock).await?,
+            calendar::page(state, current, query, clock).await?,
         ),
         "paycheck" => (
             "/bills?view=paycheck".to_string(),
-            paycheck::page(&state.db, &current, &query, clock).await?,
+            paycheck::page(&state.db, current, query, clock).await?,
         ),
         _ => (
             BILLS_PATH.to_string(),
-            overview::render(&overview_for(&state.db, &current, clock).await?),
+            overview::render(&overview_for(&state.db, current, clock).await?),
         ),
     };
-    Ok(page(&state, &current, jar, &path, body).await)
+    Ok(page_with_drawer(state, current, jar, &path, body, drawer_src).await)
 }
 
 /// `GET /bills/:id`: the drawer of one bill. Outside a Turbo Frame the overview renders around it.
@@ -130,12 +143,11 @@ pub async fn show(
 
     let is_frame = ui::context::turbo_frame_request_id().is_some();
     if !is_frame {
+        // Outside a frame there is nothing to open the drawer into, so the bills view the URL names
+        // renders around it. A redirect back to this same URL refreshes the list instead.
         let came_from = crate::web::occurrences::back_or(&headers, "") == format!("/bills/{id}");
         let drawer_src = (!came_from).then(|| drawer::drawer_src(id, occurrence));
-        let mut listing = overview_for(&state.db, &current, clock).await?;
-        listing.drawer_src = drawer_src;
-        let body = overview::render(&listing);
-        return Ok(page(&state, &current, jar, BILLS_PATH, body).await);
+        return render_view(&state, &current, jar, &query, clock, drawer_src).await;
     }
 
     if display == "history" {

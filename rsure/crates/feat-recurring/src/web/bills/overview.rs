@@ -79,8 +79,6 @@ impl Notice {
 #[derive(Debug, Clone, Default)]
 pub struct Overview {
     pub ctx: Option<Ctx>,
-    /// The drawer's frame source, when the overview renders around a bill that was opened directly.
-    pub drawer_src: Option<String>,
     /// Every payable row, for the lookups that need one by occurrence id.
     pub all: Vec<Row>,
     pub currency: String,

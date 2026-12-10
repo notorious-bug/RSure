@@ -180,6 +180,18 @@ pub(crate) async fn page(
     path: &str,
     body: ui::html::Html,
 ) -> Response {
+    page_with_drawer(state, current, jar, path, body, None).await
+}
+
+/// `page`, with the layout's drawer frame loading `drawer_src` on arrival (`@drawer_src`).
+pub(crate) async fn page_with_drawer(
+    state: &AppState,
+    current: &CurrentUser,
+    jar: SignedCookieJar,
+    path: &str,
+    body: ui::html::Html,
+    drawer_src: Option<String>,
+) -> Response {
     if ui::context::turbo_frame_request_id().is_some() {
         return (jar, HtmlResponse(body.0)).into_response();
     }
@@ -188,7 +200,8 @@ pub(crate) async fn page(
         .await
         .path(path)
         .flash(&notice);
-    let page = ui::layouts::Page::new(body);
+    let mut page = ui::layouts::Page::new(body);
+    page.drawer_src = drawer_src;
     let html = layout.application(&page);
     (jar, HtmlResponse(html.0)).into_response()
 }
