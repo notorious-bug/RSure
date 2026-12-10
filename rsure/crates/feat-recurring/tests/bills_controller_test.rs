@@ -33,10 +33,11 @@ mod p2c;
 use axum::http::StatusCode;
 use chrono::Datelike;
 use kernel::db::Db;
-use kernel::models::AmountStrategy;
+use kernel::models::{AmountStrategy, BillType, RecurringStatus};
 use p2c::*;
 use p3::{
-    contains_text, count, enable_preview, family_of, has_text, label, set_recurring_disabled,
+    contains_text, count, enable_preview, family_of, has_text, label, set_locale,
+    set_recurring_disabled,
 };
 use rust_decimal::Decimal;
 use uuid::Uuid;
@@ -1037,6 +1038,213 @@ async fn next_up_holds_nothing_that_is_already_past_due_grace_period_included() 
 }
 
 #[tokio::test]
+async fn the_drawer_is_the_whole_bill_actions_included() {
+    let s = setup().await;
+    let family = s.family;
+    let bill = s
+        .bills
+        .create_bill(family, "Power Co", dec("80"), |_| {})
+        .await;
+
+    let response = s
+        .client
+        .get_frame(&format!("/bills/{}?display=drawer", bill.id))
+        .await;
+
+    assert_eq!(StatusCode::OK, status(&response));
+    let html = body(response).await;
+    let header = {
+        let document = scraper::Html::parse_document(&html);
+        let selector = scraper::Selector::parse("dialog header").expect("a selector");
+        document
+            .select(&selector)
+            .map(|element| element.html())
+            .collect::<Vec<_>>()
+            .join("")
+    };
+    assert!(header.contains("Power Co"));
+    assert!(header.contains(&format!("/recurring_transactions/{}/toggle_status", bill.id)));
+    assert!(header.contains(&format!("/recurring_transactions/{}\"", bill.id)));
+    assert!(header.contains(&format!("/recurring_transactions/{}/edit", bill.id)));
+    assert!(
+        !html.contains(&format!("href=\"/bills/{}\"", bill.id)),
+        "there is no bill page to link to"
+    );
+}
+
+#[tokio::test]
+#[ignore = "P2b: the average of charged amounts is shown in the history tab (history.rs), not the drawer"]
+async fn bill_analytics_average_what_was_charged_not_what_was_expected() {}
+
+#[tokio::test]
+async fn next_seven_days_counts_every_occurrence_across_the_month_end() {
+    let s = setup().await;
+    let family = s.family;
+    s.bills.travel_to(d(2026, 10, 29));
+    let bill = s
+        .bills
+        .create_bill(family, "Gym membership", dec("25"), |row| {
+            row.manual = true;
+            row.anchor_date = Some(d(2026, 11, 1));
+            row.expected_day_of_month = 1;
+            row.last_occurrence_date = d(2026, 10, 1);
+            row.next_expected_date = d(2026, 11, 1);
+        })
+        .await;
+    // Creating the bill already materializes its first occurrence (Nov 1), so only the Nov 3 one is added.
+    s.bills.insert_cycle(&bill, d(2026, 11, 3)).await;
+
+    let response = s.client.get("/bills").await;
+
+    assert_eq!(StatusCode::OK, status(&response));
+    let html = body(response).await;
+    assert!(html.contains("$50.00"), "both occurrences in the window are summed");
+    assert!(html.contains(&kernel::i18n::l_date(d(2026, 11, 4), "short")));
+}
+
+/// The desktop table of the All view (`DS::Table`, `@2xl` and up) is not ported: the view renders one
+/// responsive list of the same rows. These are the table's own assertions.
+#[tokio::test]
+#[ignore = "DS::Table desktop layout not ported; the All view renders one responsive row list"]
+async fn the_all_view_desktop_table_has_name_next_and_amount_columns() {}
+
+#[tokio::test]
+async fn the_all_view_lists_every_current_series_and_filters_compose() {
+    let s = setup().await;
+    let family = s.family;
+    s.bills.create_bill(family, "Alpha bill", dec("10"), |_| {}).await;
+    s.bills
+        .create_bill(family, "Beta paused", dec("20"), |row| {
+            row.status = RecurringStatus::Inactive;
+        })
+        .await;
+    s.bills
+        .create_bill(family, "Gamma income", dec("-500"), |row| {
+            row.bill_type = BillType::Income;
+        })
+        .await;
+
+    let html = body(s.client.get("/bills?view=all").await).await;
+    assert!(html.contains("Alpha bill"));
+    assert!(html.contains("Beta paused"));
+    assert!(html.contains("Gamma income"));
+    // Only a live row skips its status; the paused one says it where the date goes.
+    assert!(html.contains(&t("recurring_transactions.status.paused")));
+    assert!(!html.contains(".translation_missing"));
+
+    let html = body(s.client.get("/bills?view=all&q%5Bstatus%5D=paused").await).await;
+    assert!(html.contains("Beta paused"));
+    assert!(!html.contains("Alpha bill"));
+
+    let html = body(s.client.get("/bills?view=all&q%5Bsearch%5D=gamma").await).await;
+    assert!(html.contains("Gamma income"));
+    assert!(!html.contains("Beta paused"));
+}
+
+#[tokio::test]
+async fn the_all_view_hides_dismissed_bills_unless_the_dismissed_filter_asks_for_them() {
+    let s = setup().await;
+    let family = s.family;
+    s.bills.create_bill(family, "Live bill", dec("10"), |_| {}).await;
+    s.bills
+        .create_bill(family, "Dismissed bill", dec("20"), |row| {
+            row.status = RecurringStatus::Ended;
+        })
+        .await;
+
+    let html = body(s.client.get("/bills?view=all").await).await;
+    assert!(html.contains("Live bill"));
+    assert!(!html.contains("Dismissed bill"));
+    assert!(has_text(&html, "select[name='q[status]'] option", &t("bills.all.current_bills")));
+
+    let html = body(s.client.get("/bills?view=all&q%5Bstatus%5D=ended").await).await;
+    assert!(html.contains("Dismissed bill"));
+    assert!(!html.contains("Live bill"));
+}
+
+#[tokio::test]
+async fn the_all_view_points_to_the_dismissed_filter_when_only_dismissed_bills_remain() {
+    let s = setup().await;
+    let family = s.family;
+    s.bills
+        .create_bill(family, "Dismissed bill", dec("20"), |row| {
+            row.status = RecurringStatus::Ended;
+        })
+        .await;
+
+    let response = s.client.get("/bills?view=all").await;
+
+    assert_eq!(StatusCode::OK, status(&response));
+    let html = body(response).await;
+    assert!(html.contains(&t("bills.all.dismissed_hidden_description")));
+    assert!(has_text(
+        &html,
+        "a[href*='q%5Bstatus%5D=ended']",
+        &t("bills.all.status_filters.ended")
+    ));
+}
+
+#[tokio::test]
+async fn the_all_view_dismissed_state_is_localized_in_german() {
+    let s = setup().await;
+    let family = s.family;
+    set_locale(&s.bills.db, ADMIN, "de").await;
+    let client = s.bills.sign_in(ADMIN).await;
+    s.bills
+        .create_bill(family, "Dismissed bill", dec("20"), |row| {
+            row.status = RecurringStatus::Ended;
+        })
+        .await;
+
+    let response = client.get("/bills?view=all").await;
+
+    assert_eq!(StatusCode::OK, status(&response));
+    let html = body(response).await;
+    assert!(has_text(
+        &html,
+        "select[name='q[status]'] option",
+        &kernel::i18n::t_in("de", "bills.all.current_bills")
+    ));
+    assert!(html.contains(&kernel::i18n::t_in("de", "bills.all.no_matches_title")));
+    assert!(html.contains(&kernel::i18n::t_in("de", "bills.all.dismissed_hidden_description")));
+    assert!(has_text(
+        &html,
+        "a[href*='q%5Bstatus%5D=ended']",
+        &kernel::i18n::t_in("de", "bills.all.status_filters.ended")
+    ));
+}
+
+#[tokio::test]
+async fn the_all_view_empty_state_is_localized_in_german() {
+    let s = setup().await;
+    set_locale(&s.bills.db, ADMIN, "de").await;
+    let client = s.bills.sign_in(ADMIN).await;
+
+    let response = client.get("/bills?view=all").await;
+
+    assert_eq!(StatusCode::OK, status(&response));
+    let html = body(response).await;
+    assert!(html.contains(&kernel::i18n::t_in("de", "bills.all.no_matches_title")));
+    assert!(html.contains(&kernel::i18n::t_in("de", "bills.all.no_matches_description")));
+}
+
+#[tokio::test]
+async fn the_all_view_keeps_its_filters_on_one_card() {
+    let s = setup().await;
+    let family = s.family;
+    s.bills.create_bill(family, "Alpha bill", dec("10"), |_| {}).await;
+
+    let response = s.client.get("/bills?view=all").await;
+
+    assert_eq!(StatusCode::OK, status(&response));
+    let html = body(response).await;
+    // The search field sits in the GET form of the list's card. The inset tray of the desktop table is
+    // part of the ignored table test above.
+    assert!(html.contains("name=\"q[search]\""));
+    assert!(html.contains("method=\"get\""));
+}
+
+#[tokio::test]
 async fn overdue_bills_are_lifted_out_of_the_month_list_into_their_own_section() {
     let s = setup().await;
     let family = s.family;
@@ -1372,7 +1580,7 @@ async fn the_drawer_loads_the_bills_history_and_analytics_lazily() {
         .await;
     let past = s
         .bills
-        .insert_past_cycle(&bill, months_before(s.bills.today(), 2))
+        .insert_cycle(&bill, months_before(s.bills.today(), 2))
         .await;
     s.bills.allocate(&past, dec("78.50")).await;
 

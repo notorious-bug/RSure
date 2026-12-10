@@ -288,6 +288,10 @@ impl Bills {
         let state = test_support::app_state(&db);
         let travel = ClockOverride::default();
         let router = ui::context::layer(feat_recurring::routes(), &state)
+            .layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                kernel::localize::localize,
+            ))
             .layer(Extension(travel.clone()));
         let router = kernel::auth::protect(router, &state).with_state(state.clone());
         Bills {
@@ -539,8 +543,8 @@ impl Bills {
     }
 
     /// `bill.recurring_occurrences.create!(family:, original_due_on: due, due_on: due, currency: "USD")`:
-    /// a settled cycle the bill's own generator did not create.
-    pub async fn insert_past_cycle(
+    /// a cycle the bill's own generator did not create (a settled one, or an extra one in a window).
+    pub async fn insert_cycle(
         &self,
         series: &RecurringTransaction,
         due: NaiveDate,
