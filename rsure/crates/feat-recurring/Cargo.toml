@@ -12,6 +12,7 @@ askama.workspace = true
 axum.workspace = true
 axum-extra.workspace = true
 chrono.workspace = true
+feat-taxonomy.workspace = true
 hmac.workspace = true
 kernel.workspace = true
 md-5 = "0.11"

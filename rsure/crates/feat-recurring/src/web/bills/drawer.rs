@@ -2,10 +2,11 @@
 //! The drawer's sections (Overview, Coming up, History, Notes) load lazily into the history frame.
 
 use chrono::NaiveDate;
+use feat_taxonomy::badges::category_badge;
 use kernel::AppError;
 use kernel::auth::CurrentUser;
 use kernel::db::Db;
-use kernel::models::{RecurringOccurrence, RecurringTransaction};
+use kernel::models::{Category, RecurringOccurrence, RecurringTransaction};
 use kernel::money::Money;
 use ui::ds::overlays::{Dialog, DialogHeader, Menu, MenuItem};
 use ui::helpers::format_money;
@@ -122,6 +123,16 @@ pub async fn page(
         None => None,
     };
     let settled = latest_settled(db, family, series.id).await?;
+    let category: Option<Category> = match series.category_id {
+        Some(id) => {
+            sqlx::query_as("SELECT * FROM categories WHERE id = $1 AND family_id = $2")
+                .bind(id)
+                .bind(family)
+                .fetch_optional(db)
+                .await?
+        }
+        None => None,
+    };
     let ctx = Ctx {
         today,
         multiple_accounts: multiple_accounts(db, family).await?,
@@ -145,19 +156,24 @@ pub async fn page(
         id = series.id
     );
 
-    // The heading is custom (it carries the menu), so the dialog's own title id is not used; the
-    // heading keeps a stable id instead.
+    // The heading is custom (it carries the menu) but keeps the dialog's own title id, which the
+    // dialog's `aria-labelledby` names.
     let dialog = Dialog::new().frame("drawer").responsive();
-    let title_id = format!("bill-drawer-title-{}", series.id);
+    let badge = category
+        .as_ref()
+        .map(|category| category_badge(category).0)
+        .unwrap_or_default();
     let header = DialogHeader::new()
         .custom_header()
         .content(Html::raw(format!(
             "<div class=\"flex items-start justify-between gap-2\">\
                <div class=\"min-w-0 space-y-1.5\">\
+                 {badge}\
                  <h2 id=\"{title_id}\" class=\"text-lg font-medium text-primary\">{name}</h2>\
                </div>\
                <div class=\"flex items-center gap-1 shrink-0\">{menu}{close}</div>\
              </div>",
+            title_id = dialog.title_id(),
             name = escape(&series_name(series)),
             menu = header_menu(series).render().0,
             close = dialog.close_button().0,

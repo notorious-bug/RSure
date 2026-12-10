@@ -1048,6 +1048,7 @@ dependencies = [
  "axum-extra",
  "base64 0.23.1",
  "chrono",
+ "feat-taxonomy",
  "hmac 0.13.0",
  "insta",
  "kernel",
