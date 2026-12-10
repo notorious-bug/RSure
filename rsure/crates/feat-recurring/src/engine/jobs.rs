@@ -44,7 +44,13 @@ pub fn register_matcher_hooks(hooks: &mut kernel::hooks::Hooks) {
     );
     hooks.on_family_synced(
         |state: AppState, event: kernel::hooks::FamilySynced| async move {
-            run_matcher_for_family(&state.db, event.family_id).await
+            let matched = run_matcher_for_family(&state.db, event.family_id).await;
+            // `Family::SyncCompleteEvent` schedules detection after the sync; a failure there
+            // is logged and never fails the sync.
+            if let Err(error) = schedule_identify(&state.db, event.family_id).await {
+                tracing::error!(%error, "recurring transaction identification could not be scheduled");
+            }
+            matched
         },
     );
 }

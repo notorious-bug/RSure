@@ -5,11 +5,12 @@
 //! - pages (WS-23b) live in `web` once they exist.
 
 pub mod engine;
+pub mod web;
 
 use kernel::AppState;
 
 pub fn routes() -> axum::Router<AppState> {
-    axum::Router::new()
+    web::routes()
 }
 
 pub fn register_jobs(registry: &mut kernel::jobs::Registry) {

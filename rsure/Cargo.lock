@@ -1059,6 +1059,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tower",
+ "tracing",
  "ui",
  "uuid",
 ]
