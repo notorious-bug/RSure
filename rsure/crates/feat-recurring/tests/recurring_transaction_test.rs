@@ -10,6 +10,7 @@ mod common;
 mod t3b;
 
 use chrono::{Datelike, Months, NaiveDate, NaiveDateTime};
+use feat_recurring::engine::frequency_preset::{self, ApplyEnv, Cadence, PresetInput};
 use feat_recurring::engine::schedule::Schedule;
 use feat_recurring::engine::series::{
     self as series, Linked, Links, bank_reference, normalize_payment_url, reference_only,
@@ -1588,6 +1589,476 @@ async fn update_amount_variance_updates_min_max_avg_correctly() {
     assert_eq!(after.expected_amount_min, Some(Decimal::from(90)));
     assert_eq!(after.expected_amount_max, Some(Decimal::from(120)));
     assert_within(after.expected_amount_avg, Decimal::new(10333, 2), "0.01");
+}
+
+/// The validation errors of a row, with its foreign keys read from the database as Sure's `valid?` does.
+async fn errors_for(db: &Db, row: &RecurringTransaction) -> Vec<series::FieldError> {
+    let mut conn = db.acquire().await.expect("connection");
+    let links = series_create::load_links(&mut conn, row)
+        .await
+        .expect("links load");
+    validate(row, &links, &[])
+}
+
+fn has_error(errors: &[series::FieldError], field: &str, kind: &str) -> bool {
+    errors
+        .iter()
+        .any(|error| error.field == field && error.kind == kind)
+}
+
+#[tokio::test]
+async fn transfer_is_false_when_destination_account_is_absent() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let mut spotify = t3b::draft(family());
+    spotify.merchant_id = None;
+    spotify.name = Some("Spotify".to_owned());
+    spotify.amount = Decimal::new(999, 2);
+    spotify.expected_day_of_month = 5;
+    spotify.last_occurrence_date = common::today();
+    spotify.next_expected_date = common::days_from_now(5);
+    spotify.manual = true;
+    let rt = t3b::create(db, spotify).await;
+
+    assert!(!series::is_transfer(&rt));
+}
+
+#[tokio::test]
+async fn transfer_is_true_when_destination_account_is_present() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let mut transfer = t3b::draft(family());
+    transfer.merchant_id = None;
+    transfer.destination_account_id = Some(common::label("credit_card"));
+    transfer.name = Some("Transfer to Credit Card".to_owned());
+    transfer.amount = Decimal::from(500);
+    transfer.expected_day_of_month = 1;
+    transfer.last_occurrence_date = common::today();
+    transfer.next_expected_date = t3b::months_from_now(1);
+    transfer.manual = true;
+    let rt = t3b::create(db, transfer).await;
+
+    assert!(series::is_transfer(&rt));
+}
+
+/// A manual transfer row, unsaved, as the validation tests build it.
+fn transfer_row(source: Uuid, destination: Option<Uuid>) -> RecurringTransaction {
+    let mut row = t3b::draft(family());
+    row.merchant_id = None;
+    row.account_id = Some(source);
+    row.destination_account_id = destination;
+    row.name = Some("Transfer".to_owned());
+    row.amount = Decimal::from(100);
+    row.expected_day_of_month = 1;
+    row.last_occurrence_date = common::today();
+    row.next_expected_date = t3b::months_from_now(1);
+    row.manual = true;
+    row
+}
+
+#[tokio::test]
+async fn validation_rejects_same_source_and_destination_accounts() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let row = transfer_row(depository(), Some(depository()));
+
+    let errors = errors_for(db, &row).await;
+
+    assert!(has_error(&errors, "destination_account", "same_as_source"));
+}
+
+#[tokio::test]
+async fn validation_rejects_dangling_source_account_id() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let row = transfer_row(Uuid::new_v4(), Some(common::label("credit_card")));
+
+    let errors = errors_for(db, &row).await;
+
+    assert!(errors.iter().any(|error| error.field == "account"));
+}
+
+#[tokio::test]
+async fn validation_rejects_dangling_destination_account_id() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let row = transfer_row(depository(), Some(Uuid::new_v4()));
+
+    let errors = errors_for(db, &row).await;
+
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.field == "destination_account")
+    );
+}
+
+#[tokio::test]
+async fn validation_rejects_destination_on_different_family() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let other = t3b::new_family(db, "Other").await;
+    let other_account = t3b::new_account(db, other, "Other depository", "Depository").await;
+    let row = transfer_row(depository(), Some(other_account));
+
+    let errors = errors_for(db, &row).await;
+
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.field == "destination_account" && error.kind == "family_mismatch")
+    );
+}
+
+#[tokio::test]
+async fn validation_rejects_a_source_account_from_a_different_family() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let other = t3b::new_family(db, "Other").await;
+    let other_account = t3b::new_account(db, other, "Other depository", "Depository").await;
+    let mut row = t3b::draft(family());
+    row.account_id = Some(other_account);
+
+    let errors = errors_for(db, &row).await;
+
+    assert!(has_error(&errors, "account", "wrong_family"));
+}
+
+#[tokio::test]
+async fn validation_rejects_a_transfer_whose_endpoints_both_sit_in_another_family() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let other = t3b::new_family(db, "Other").await;
+    let other_source = t3b::new_account(db, other, "Other depository", "Depository").await;
+    let other_destination = t3b::new_account(db, other, "Other card", "CreditCard").await;
+    let row = transfer_row(other_source, Some(other_destination));
+
+    let errors = errors_for(db, &row).await;
+
+    assert!(has_error(&errors, "account", "wrong_family"));
+    assert!(has_error(&errors, "destination_account", "wrong_family"));
+}
+
+/// Sure's `create_from_transfer(transfer)` for a transfer `plain_transfer` wrote.
+async fn series_from_transfer(db: &Db, transfer: Uuid) -> RecurringTransaction {
+    series_create::create_from_transfer(db, t3b::clock(), transfer)
+        .await
+        .expect("series creates")
+}
+
+/// `RecurringTransaction.transfer_series_for(transfer)`, as the id of the series it finds.
+async fn transfer_series_id(db: &Db, transfer: Uuid) -> Option<Uuid> {
+    series_create::transfer_series_in_db(db, transfer)
+        .await
+        .expect("lookup runs")
+        .map(|row| row.id)
+}
+
+/// A Transfer pair of 2000 between two accounts on `date`, as the Ruby `build_transfer_between`.
+async fn transfer_between(db: &Db, from: Uuid, to: Uuid, date: NaiveDate) -> Uuid {
+    t3b::plain_transfer(db, from, to, date, Decimal::from(2000)).await
+}
+
+fn card() -> Uuid {
+    common::label("credit_card")
+}
+
+#[tokio::test]
+async fn create_from_transfer_builds_a_recurring_transfer_with_both_endpoints() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    t3b::clear_family(db, family()).await;
+    let transfer = t3b::plain_transfer(
+        db,
+        depository(),
+        card(),
+        common::days_ago(5),
+        Decimal::from(250),
+    )
+    .await;
+
+    let rt = series_from_transfer(db, transfer).await;
+
+    assert!(series::is_transfer(&rt));
+    assert_eq!(rt.account_id, Some(depository()));
+    assert_eq!(rt.destination_account_id, Some(card()));
+    assert_eq!(rt.amount, Decimal::from(250));
+    assert_eq!(rt.currency, "USD");
+    assert_eq!(rt.expected_day_of_month, common::days_ago(5).day() as i32);
+    assert!(rt.manual);
+    assert_eq!(rt.status, RecurringStatus::Active);
+}
+
+#[tokio::test]
+async fn create_from_transfer_keeps_same_amount_series_between_the_same_accounts_apart_by_day() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    t3b::clear_family(db, family()).await;
+    let first = transfer_between(db, depository(), card(), date(2026, 1, 1)).await;
+    let second = transfer_between(db, depository(), card(), date(2026, 1, 28)).await;
+    let repeat = transfer_between(db, depository(), card(), date(2026, 2, 28)).await;
+
+    series_from_transfer(db, first).await;
+    let day28 = series_from_transfer(db, second).await;
+
+    let days: Vec<i32> = sqlx::query_scalar(
+        "SELECT expected_day_of_month FROM recurring_transactions \
+         WHERE family_id = $1 AND destination_account_id = $2 ORDER BY expected_day_of_month",
+    )
+    .bind(family())
+    .bind(card())
+    .fetch_all(db)
+    .await
+    .expect("days load");
+    assert_eq!(days, vec![1, 28]);
+    assert_eq!(transfer_series_id(db, repeat).await, Some(day28.id));
+    assert!(matches!(
+        series_create::create_from_transfer(db, t3b::clock(), repeat).await,
+        Err(SeriesError::RecordNotUnique)
+    ));
+}
+
+/// Sure's `FrequencyPreset.apply(series, preset: "weekly", weekday:)` followed by `save!`.
+async fn make_weekly(db: &Db, series: &RecurringTransaction, weekday: i32) -> RecurringTransaction {
+    let mut conn = db.acquire().await.expect("connection");
+    let stored = series_create::load_rules(&mut conn, series.id)
+        .await
+        .expect("rules load");
+    drop(conn);
+    let persisted = Cadence::from_row(series, &stored);
+    let mut cadence = persisted.clone();
+    let input = PresetInput {
+        preset: "weekly",
+        weekday: Some(weekday),
+        ..PresetInput::default()
+    };
+    let env = ApplyEnv {
+        next_due_date: series.next_expected_date,
+        is_settled: &|_| false,
+    };
+    let changed = frequency_preset::apply(&mut cadence, Some(&persisted), &input, &env)
+        .expect("preset applies");
+    assert!(changed, "the cadence was rewritten");
+
+    let mut row = series.clone();
+    row.anchor_date = cadence.anchor_date;
+    row.weekend_adjust = cadence.weekend_adjust;
+    row.end_mode = cadence.end_mode;
+    row.end_on = cadence.end_on;
+    row.end_after_count = cadence.end_after_count;
+    let rules: Vec<kernel::models::RecurrenceRule> = cadence
+        .rules
+        .iter()
+        .map(|rule| rule.to_row(Uuid::new_v4(), series.id, stamp()))
+        .collect();
+    series_create::save(db, t3b::clock(), series, &mut row, Some(&rules))
+        .await
+        .expect("series saves");
+    row
+}
+
+#[tokio::test]
+async fn transfer_series_for_finds_a_series_edited_to_a_non_monthly_cadence() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    t3b::clear_family(db, family()).await;
+    let first = transfer_between(db, depository(), card(), date(2026, 1, 5)).await;
+    let series = series_from_transfer(db, first).await;
+    let weekday = date(2026, 1, 5).weekday().num_days_from_sunday() as i32;
+    make_weekly(db, &series, weekday).await;
+
+    let later_week = transfer_between(db, depository(), card(), date(2026, 1, 19)).await;
+
+    assert_eq!(transfer_series_id(db, later_week).await, Some(series.id));
+}
+
+#[tokio::test]
+async fn editing_the_day_of_a_recurring_transfer_keeps_its_dedup_scope_in_step() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    t3b::clear_family(db, family()).await;
+    let first = transfer_between(db, depository(), card(), date(2026, 1, 1)).await;
+    let series = series_from_transfer(db, first).await;
+
+    t3b::update(db, series.id, |row| row.expected_day_of_month = 28).await;
+
+    assert_eq!(t3b::reload(db, series.id).await.dedup_scope, "day-28");
+    let feb = transfer_between(db, depository(), card(), date(2026, 2, 1)).await;
+    series_from_transfer(db, feb).await;
+}
+
+#[tokio::test]
+async fn editing_a_recurring_transfer_onto_the_day_of_another_series_is_invalid() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    t3b::clear_family(db, family()).await;
+    let on28 = transfer_between(db, depository(), card(), date(2026, 1, 28)).await;
+    series_from_transfer(db, on28).await;
+    let on1 = transfer_between(db, depository(), card(), date(2026, 1, 1)).await;
+    let series = series_from_transfer(db, on1).await;
+
+    let edited = series_create::update(db, t3b::clock(), series.id, |row| {
+        row.expected_day_of_month = 28;
+    })
+    .await;
+
+    assert!(matches!(
+        edited,
+        Err(SeriesError::Invalid(ref errors))
+            if errors.iter().any(|error| error.field == "expected_day_of_month")
+    ));
+    let stored = t3b::reload(db, series.id).await;
+    assert_eq!(stored.expected_day_of_month, 1);
+    assert_eq!(stored.dedup_scope, "day-1");
+}
+
+#[tokio::test]
+async fn transfer_series_for_finds_a_day_31_series_for_the_last_day_of_a_short_month() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    t3b::clear_family(db, family()).await;
+    let jan31 = transfer_between(db, depository(), card(), date(2026, 1, 31)).await;
+    let series = series_from_transfer(db, jan31).await;
+
+    let feb28 = transfer_between(db, depository(), card(), date(2026, 2, 28)).await;
+    assert_eq!(transfer_series_id(db, feb28).await, Some(series.id));
+    let feb25 = transfer_between(db, depository(), card(), date(2026, 2, 25)).await;
+    assert_eq!(transfer_series_id(db, feb25).await, None);
+}
+
+#[tokio::test]
+async fn transfer_series_for_keeps_a_day_28_transfer_apart_from_a_day_31_series_when_a_day_28_series_exists()
+ {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    t3b::clear_family(db, family()).await;
+    let jan31 = transfer_between(db, depository(), card(), date(2026, 1, 31)).await;
+    series_from_transfer(db, jan31).await;
+    let jan28 = transfer_between(db, depository(), card(), date(2026, 1, 28)).await;
+    let day28 = series_from_transfer(db, jan28).await;
+
+    let feb28 = transfer_between(db, depository(), card(), date(2026, 2, 28)).await;
+    assert_eq!(transfer_series_id(db, feb28).await, Some(day28.id));
+}
+
+#[tokio::test]
+async fn transfer_series_for_finds_a_series_for_a_transfer_posted_within_the_posting_tolerance() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    t3b::clear_family(db, family()).await;
+    let july = transfer_between(db, depository(), card(), date(2026, 7, 1)).await;
+    let series = series_from_transfer(db, july).await;
+
+    // August 1 is a Saturday, so the payment lands on Monday the 3rd.
+    let monday = transfer_between(db, depository(), card(), date(2026, 8, 3)).await;
+    assert_eq!(transfer_series_id(db, monday).await, Some(series.id));
+    let tuesday = transfer_between(db, depository(), card(), date(2026, 8, 4)).await;
+    assert_eq!(transfer_series_id(db, tuesday).await, None);
+}
+
+#[tokio::test]
+async fn transfer_series_for_prefers_the_series_whose_day_the_transfer_is_on() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    t3b::clear_family(db, family()).await;
+    let jul1 = transfer_between(db, depository(), card(), date(2026, 7, 1)).await;
+    series_from_transfer(db, jul1).await;
+    let jul3 = transfer_between(db, depository(), card(), date(2026, 7, 3)).await;
+    let day3 = series_from_transfer(db, jul3).await;
+
+    let aug3 = transfer_between(db, depository(), card(), date(2026, 8, 3)).await;
+    assert_eq!(transfer_series_id(db, aug3).await, Some(day3.id));
+}
+
+#[tokio::test]
+async fn transfer_series_for_ignores_a_monthly_series_whose_schedule_skips_the_date() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    t3b::clear_family(db, family()).await;
+    let jan31 = transfer_between(db, depository(), card(), date(2026, 1, 31)).await;
+    let series = series_from_transfer(db, jan31).await;
+    let series = t3b::update(db, series.id, |row| {
+        row.weekend_adjust = kernel::models::WeekendAdjust::Skip;
+    })
+    .await;
+    let saturday = date(2026, 2, 28);
+
+    assert!(
+        !schedule_of(&series)
+            .matches_day(saturday)
+            .expect("schedule runs")
+    );
+    let feb28 = transfer_between(db, depository(), card(), saturday).await;
+    assert_eq!(transfer_series_id(db, feb28).await, None);
+}
+
+#[tokio::test]
+async fn an_exact_day_beats_a_clamped_day_when_both_are_equally_close() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    t3b::clear_family(db, family()).await;
+    let jan31 = transfer_between(db, depository(), card(), date(2026, 1, 31)).await;
+    let day31 = series_from_transfer(db, jan31).await;
+    let jan28 = transfer_between(db, depository(), card(), date(2026, 1, 28)).await;
+    let day28 = series_from_transfer(db, jan28).await;
+
+    // Ids decide ties otherwise: give the day-28 series the losing one.
+    for (series, id) in [
+        (&day31, "00000000-0000-4000-8000-000000000031"),
+        (&day28, "ffffffff-ffff-4fff-8fff-ffffffffff28"),
+    ] {
+        sqlx::query("DELETE FROM recurring_occurrences WHERE recurring_transaction_id = $1")
+            .bind(series.id)
+            .execute(db)
+            .await
+            .expect("occurrences delete");
+        sqlx::query("UPDATE recurring_transactions SET id = $2 WHERE id = $1")
+            .bind(series.id)
+            .bind(Uuid::parse_str(id).expect("fixed id parses"))
+            .execute(db)
+            .await
+            .expect("id sets");
+    }
+
+    let feb28 = transfer_between(db, depository(), card(), date(2026, 2, 28)).await;
+    assert_eq!(
+        transfer_series_id(db, feb28).await,
+        Some(Uuid::parse_str("ffffffff-ffff-4fff-8fff-ffffffffff28").expect("parses"))
+    );
+}
+
+#[tokio::test]
+async fn transfer_series_for_measures_the_day_across_the_month_boundary() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    t3b::clear_family(db, family()).await;
+    let jan31 = transfer_between(db, depository(), card(), date(2026, 1, 31)).await;
+    let day31 = series_from_transfer(db, jan31).await;
+    let jan3 = transfer_between(db, depository(), card(), date(2026, 1, 3)).await;
+    series_from_transfer(db, jan3).await;
+
+    // May 1 is one day from the day-31 series' April 30 occurrence, two from day 3.
+    let may1 = transfer_between(db, depository(), card(), date(2026, 5, 1)).await;
+    assert_eq!(transfer_series_id(db, may1).await, Some(day31.id));
+}
+
+#[tokio::test]
+async fn projected_entry_exposes_source_and_destination_on_a_recurring_transfer() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let mut transfer = transfer_row(depository(), Some(card()));
+    transfer.amount = Decimal::from(500);
+    transfer.expected_day_of_month = 15;
+    transfer.next_expected_date = common::days_from_now(15);
+    let rt = t3b::create(db, transfer).await;
+
+    let projected =
+        series::projected_entry(&rt, common::today()).expect("the next charge projects");
+    assert!(projected.transfer);
+    assert_eq!(rt.account_id, Some(depository()));
+    assert_eq!(rt.destination_account_id, Some(card()));
+    assert_eq!(projected.amount, Decimal::from(500));
+    assert_eq!(projected.currency, "USD");
 }
 
 /// `assert_in_delta`: the value is within `delta` of `expected`.
