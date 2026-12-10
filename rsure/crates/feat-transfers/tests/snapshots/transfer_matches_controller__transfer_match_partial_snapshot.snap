@@ -1,0 +1,30 @@
+---
+source: crates/feat-transfers/tests/transfer_matches_controller.rs
+expression: redact_volatile(&html.0)
+---
+<div id="transfer_match_UUID" class="flex flex-wrap items-center justify-end gap-1 min-w-0 max-w-full"><span data-controller="DS--tooltip" data-DS--tooltip-placement-value="top" data-DS--tooltip-offset-value="10" data-DS--tooltip-cross-axis-value="0" class="inline-flex min-w-0">
+  
+    <span class="inline-flex min-w-0 items-center" aria-describedby="tooltip-REDACTED">
+      <a href="/transfers/UUID" class="flex items-center rounded-full hover:opacity-80 focus-ring" data-turbo-frame="drawer" data-turbo-prefetch="false"><span class="hidden lg:flex items-center">
+<span class="inline-flex items-center align-middle font-medium whitespace-nowrap shrink-0 border leading-none rounded-full px-1.5 py-0.5 text-xs gap-1" style="background-color: light-dark(var(--color-gray-100), var(--color-gray-tint-10)); color: light-dark(color-mix(in oklab, var(--color-gray-700), black 30%), var(--color-gray-200)); border-color: light-dark(var(--color-gray-200), color-mix(in oklab, var(--color-gray-500) 20%, transparent));" title="">
+  
+  
+    <span data-testid="transfer-match-pill">Match?</span>
+  
+</span>
+</span><span class="flex items-center lg:hidden">
+<span class="inline-flex items-center align-middle font-medium whitespace-nowrap shrink-0 border leading-none rounded-full px-1.5 py-0.5 text-xs gap-1" style="background-color: light-dark(var(--color-gray-100), var(--color-gray-tint-10)); color: light-dark(color-mix(in oklab, var(--color-gray-700), black 30%), var(--color-gray-200)); border-color: light-dark(var(--color-gray-200), color-mix(in oklab, var(--color-gray-500) 20%, transparent));" title="">
+  
+  
+    <span data-testid="transfer-match-pill">Match?</span>
+  
+</span>
+</span></a>
+    </span>
+  
+  <div role="tooltip" id="tooltip-REDACTED" data-DS--tooltip-target="tooltip" class="hidden fixed z-50 w-max bg-inverse text-sm px-1.5 py-1 rounded-md">
+    <div class="text-inverse font-normal max-w-[20rem]">
+      <span class="privacy-sensitive">$500.00</span> in Credit Card on December 07, 2026. Click to review.
+    </div>
+  </div>
+</span><div class="flex items-center gap-1"><form class="button_to" method="post" action="/transfers/UUID?transfer[status]=confirmed"><input type="hidden" name="_method" value="patch" /><button title="Confirm match" aria-label="Confirm match" class="font-medium whitespace-nowrap focus-ring disabled:cursor-not-allowed aria-disabled:cursor-not-allowed aria-disabled:opacity-50 inline-flex items-center gap-1 rounded-md justify-center w-7 h-7 pointer-coarse:w-11 pointer-coarse:h-11 hover:bg-container-inset-hover" type="submit"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 w-4 h-4 text-secondary"><path d="M20 6 9 17l-5-5"></path></svg></button></form><form class="button_to" method="post" action="/transfers/UUID?transfer[status]=rejected"><input type="hidden" name="_method" value="patch" /><button title="Reject match" aria-label="Reject match" class="font-medium whitespace-nowrap focus-ring disabled:cursor-not-allowed aria-disabled:cursor-not-allowed aria-disabled:opacity-50 inline-flex items-center gap-1 rounded-md justify-center w-7 h-7 pointer-coarse:w-11 pointer-coarse:h-11 hover:bg-container-inset-hover" type="submit"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 w-4 h-4 text-secondary"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg></button></form></div></div>

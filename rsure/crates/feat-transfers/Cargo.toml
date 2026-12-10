@@ -7,7 +7,9 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+askama.workspace = true
 kernel.workspace = true
+ui.workspace = true
 axum.workspace = true
 axum-extra.workspace = true
 chrono.workspace = true

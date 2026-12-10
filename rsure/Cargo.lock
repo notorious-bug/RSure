@@ -1087,6 +1087,7 @@ name = "feat-transfers"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "askama",
  "axum",
  "axum-extra",
  "chrono",
@@ -1099,6 +1100,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tower",
+ "ui",
  "uuid",
 ]
 
