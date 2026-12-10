@@ -9,6 +9,7 @@ publish.workspace = true
 kernel.workspace = true
 analytics.workspace = true
 engine-balances.workspace = true
+feat-recurring.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
 rust_decimal.workspace = true
