@@ -1,7 +1,8 @@
 //! Port of Sure's `test/models/recurring_transaction_test.rb`, same expectations, in the order of the
-//! Ruby file. Only the pure part of the model is ported so far: validation, bank references, payment
-//! links, the variance band and the scopes as predicates. Tests that need persisted rows, the
-//! Identifier, the Cleaner, the matcher or the occurrence generator are ignored with the reason.
+//! Ruby file. Ported so far: validation, bank references, payment links, the variance band, the
+//! scopes, and the covering checks against persisted rows. Not yet ported (Sure's blocks after the
+//! covering tests): the creation, occurrence and price-change blocks. Tests that need the Identifier,
+//! the Cleaner or the matcher are ignored with the reason.
 #![allow(clippy::expect_used)]
 
 mod common;
@@ -13,7 +14,8 @@ use feat_recurring::engine::series::{
     self as series, Linked, Links, bank_reference, normalize_payment_url, reference_only,
     set_bank_reference, set_reference_only, validate,
 };
-use feat_recurring::engine::series_create::amount_in_default_band;
+use feat_recurring::engine::series_create::{self, amount_in_default_band};
+use kernel::db::Db;
 use kernel::models::{
     AmountStrategy, BillType, EndMode, RecurringStatus, RecurringTransaction, WeekendAdjust,
 };
@@ -351,9 +353,357 @@ fn within_accounts_keeps_series_whose_every_endpoint_is_in_the_given_accounts() 
     assert!(!series::within_accounts(&on_private, &scope));
 }
 
-#[test]
-#[ignore = "needs persisted rows and the family-scoped debt-account query (write path, later step)"]
-fn payable_ignores_a_debt_destination_that_belongs_to_another_family() {}
+#[tokio::test]
+async fn payable_ignores_a_debt_destination_that_belongs_to_another_family() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let family = common::dylan_family();
+    let other = t3b::new_family(db, "Other Household").await;
+    let foreign_card = t3b::new_account(db, other, "Foreign Card", "CreditCard").await;
+    let mut draft = t3b::draft(family);
+    draft.name = Some("Card payment".to_owned());
+    draft.merchant_id = None;
+    draft.amount = Decimal::from(200);
+    let transfer = t3b::create(db, draft).await;
+    // Sure writes the destination with update_column, which skips validation.
+    sqlx::query("UPDATE recurring_transactions SET destination_account_id = $2 WHERE id = $1")
+        .bind(transfer.id)
+        .bind(foreign_card)
+        .execute(db)
+        .await
+        .expect("destination is set");
+
+    let payable = series::scopes::payable(db, family)
+        .await
+        .expect("query runs");
+
+    assert!(
+        !payable.iter().any(|row| row.id == transfer.id),
+        "a destination outside the family is not this family's obligation"
+    );
+}
+
+/// Sure's `setup_covering_family`: a fresh family with one account and one merchant.
+struct Covering {
+    family: Uuid,
+    account: Uuid,
+    merchant: Uuid,
+}
+
+async fn setup_covering_family(db: &Db) -> Covering {
+    let family = common::label("empty");
+    let account = t3b::new_account(db, family, "Test", "Depository").await;
+    let merchant = t3b::new_merchant(db, family, "Betashares").await;
+    Covering {
+        family,
+        account,
+        merchant,
+    }
+}
+
+/// Sure's `covering_series` arguments.
+struct Bill<'a> {
+    name: Option<&'a str>,
+    merchant: Option<Uuid>,
+    amount: i64,
+    account: Option<Uuid>,
+    manual: bool,
+}
+
+async fn covering_series(db: &Db, c: &Covering, bill: Bill<'_>) -> RecurringTransaction {
+    use chrono::Datelike;
+    let mut row = t3b::draft(c.family);
+    row.account_id = bill.account;
+    row.merchant_id = bill.merchant;
+    row.name = bill.name.map(str::to_owned);
+    row.amount = Decimal::from(bill.amount);
+    row.manual = bill.manual;
+    row.occurrence_count = 1;
+    row.last_occurrence_date = common::days_ago(30);
+    row.next_expected_date = common::today();
+    row.expected_day_of_month = common::today().day() as i32;
+    t3b::create(db, row).await
+}
+
+/// An entry on the covering account, dated today.
+async fn covering_entry(
+    db: &Db,
+    c: &Covering,
+    amount: Decimal,
+    name: &str,
+    merchant: Option<Uuid>,
+) -> Uuid {
+    let leg = t3b::Leg {
+        merchant,
+        ..t3b::Leg::new(c.account, common::today(), amount, name)
+    };
+    t3b::add_entry(db, &leg).await.entry
+}
+
+/// The id of the series `covering_in_db` picks for an entry, if any.
+async fn covered_by(db: &Db, entry: Uuid) -> Option<Uuid> {
+    series_create::covering_in_db(db, entry)
+        .await
+        .expect("covering runs")
+        .map(|row| row.id)
+}
+
+#[tokio::test]
+async fn covering_finds_a_detected_merchant_keyed_bill() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let c = setup_covering_family(db).await;
+    let entry = covering_entry(
+        db,
+        &c,
+        Decimal::from(100),
+        "BETASHARES DIRECT DEBIT",
+        Some(c.merchant),
+    )
+    .await;
+    let detected = covering_series(
+        db,
+        &c,
+        Bill {
+            name: None,
+            merchant: Some(c.merchant),
+            amount: 100,
+            account: Some(c.account),
+            manual: false,
+        },
+    )
+    .await;
+
+    assert_eq!(covered_by(db, entry).await, Some(detected.id));
+}
+
+#[tokio::test]
+async fn covering_finds_a_hand_made_bill_keyed_by_name() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let c = setup_covering_family(db).await;
+    let entry = covering_entry(db, &c, Decimal::from(50), "Netflix", None).await;
+    let declared = covering_series(
+        db,
+        &c,
+        Bill {
+            name: Some("Netflix"),
+            merchant: None,
+            amount: 50,
+            account: Some(c.account),
+            manual: true,
+        },
+    )
+    .await;
+
+    assert_eq!(covered_by(db, entry).await, Some(declared.id));
+}
+
+#[tokio::test]
+async fn covering_finds_a_declared_bill_named_after_the_entrys_merchant() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let c = setup_covering_family(db).await;
+    let entry = covering_entry(
+        db,
+        &c,
+        Decimal::from(100),
+        "BETASHARES DIRECT DEBIT 123",
+        Some(c.merchant),
+    )
+    .await;
+    let declared = covering_series(
+        db,
+        &c,
+        Bill {
+            name: Some("  betashares "),
+            merchant: None,
+            amount: 100,
+            account: Some(c.account),
+            manual: true,
+        },
+    )
+    .await;
+
+    assert_eq!(covered_by(db, entry).await, Some(declared.id));
+}
+
+#[tokio::test]
+async fn covering_finds_a_bill_through_a_learned_name_alias() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let c = setup_covering_family(db).await;
+    let entry = covering_entry(
+        db,
+        &c,
+        Decimal::from(75),
+        "FNB APP PAYMENT TO GOLF CART",
+        None,
+    )
+    .await;
+    let renamed = covering_series(
+        db,
+        &c,
+        Bill {
+            name: Some("GOLF CART"),
+            merchant: None,
+            amount: 75,
+            account: Some(c.account),
+            manual: true,
+        },
+    )
+    .await;
+    let renamed = t3b::update(db, renamed.id, |row| {
+        row.matcher_hints = serde_json::json!({ "name_aliases": ["FNB APP PAYMENT TO GOLF CART"] });
+    })
+    .await;
+
+    assert_eq!(covered_by(db, entry).await, Some(renamed.id));
+}
+
+#[tokio::test]
+async fn covering_finds_a_renamed_bill_through_its_detected_name() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let c = setup_covering_family(db).await;
+    let entry = covering_entry(db, &c, Decimal::from(40), "CITY WATER 0042", None).await;
+    let bill = covering_series(
+        db,
+        &c,
+        Bill {
+            name: Some("CITY WATER 0042"),
+            merchant: None,
+            amount: 40,
+            account: Some(c.account),
+            manual: true,
+        },
+    )
+    .await;
+    let bill = t3b::update(db, bill.id, |row| row.name = Some("Water".to_owned())).await;
+    assert_eq!(
+        bill.matcher_hints["detected_name"].as_str(),
+        Some("CITY WATER 0042"),
+        "precondition: the rename kept the detected name"
+    );
+
+    assert_eq!(covered_by(db, entry).await, Some(bill.id));
+}
+
+#[tokio::test]
+async fn covering_finds_an_accountless_bill_from_any_account() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let c = setup_covering_family(db).await;
+    let entry = covering_entry(db, &c, Decimal::from(100), "Test", Some(c.merchant)).await;
+    let accountless = covering_series(
+        db,
+        &c,
+        Bill {
+            name: None,
+            merchant: Some(c.merchant),
+            amount: 100,
+            account: None,
+            manual: true,
+        },
+    )
+    .await;
+
+    assert_eq!(covered_by(db, entry).await, Some(accountless.id));
+}
+
+#[tokio::test]
+async fn covering_finds_the_bill_an_entry_is_already_allocated_to() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let c = setup_covering_family(db).await;
+    let entry = covering_entry(db, &c, Decimal::from(1200), "TRANSFER 4471", None).await;
+    let rent = covering_series(
+        db,
+        &c,
+        Bill {
+            name: Some("Rent"),
+            merchant: None,
+            amount: 1200,
+            account: Some(c.account),
+            manual: false,
+        },
+    )
+    .await;
+    let occurrence = t3b::occurrences(db, rent.id)
+        .await
+        .into_iter()
+        .next()
+        .expect("the rent bill has an occurrence");
+    t3b::allocate(
+        db,
+        &occurrence,
+        Some(entry),
+        Decimal::from(1200),
+        kernel::models::AllocationSource::UserCreated,
+    )
+    .await;
+
+    assert_eq!(covered_by(db, entry).await, Some(rent.id));
+}
+
+#[tokio::test]
+async fn covering_treats_the_variance_band_as_inclusive_at_both_edges() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let c = setup_covering_family(db).await;
+    let bill = covering_series(
+        db,
+        &c,
+        Bill {
+            name: None,
+            merchant: Some(c.merchant),
+            amount: 100,
+            account: Some(c.account),
+            manual: false,
+        },
+    )
+    .await;
+
+    for amount in [Decimal::from(50), Decimal::from(150), Decimal::from(200)] {
+        let entry = covering_entry(db, &c, amount, "Betashares", Some(c.merchant)).await;
+        assert_eq!(
+            covered_by(db, entry).await,
+            Some(bill.id),
+            "{amount} is inside the band"
+        );
+    }
+    for amount in [Decimal::new(4999, 2), Decimal::from(201)] {
+        let entry = covering_entry(db, &c, amount, "Betashares", Some(c.merchant)).await;
+        assert_eq!(
+            covered_by(db, entry).await,
+            None,
+            "{amount} is a different price tier"
+        );
+    }
+}
+
+#[tokio::test]
+async fn covering_ignores_a_bill_on_another_account() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let c = setup_covering_family(db).await;
+    let other_account = t3b::new_account(db, c.family, "Other", "Depository").await;
+    let entry = covering_entry(db, &c, Decimal::from(100), "Test", Some(c.merchant)).await;
+    covering_series(
+        db,
+        &c,
+        Bill {
+            name: None,
+            merchant: Some(c.merchant),
+            amount: 100,
+            account: Some(other_account),
+            manual: true,
+        },
+    )
+    .await;
+
+    assert_eq!(covered_by(db, entry).await, None);
+}
 
 #[test]
 #[ignore = "needs the Identifier (identify_patterns_for), ported in T4"]
@@ -362,10 +712,6 @@ fn identify_patterns_for_creates_recurring_transactions_for_patterns_with_3_plus
 #[test]
 #[ignore = "needs the Cleaner and persisted rows (cleanup_stale_for, later step)"]
 fn cleanup_stale_for_marks_inactive_when_no_recent_occurrences() {}
-
-#[test]
-#[ignore = "needs persisted rows for the covering check (write path, later step)"]
-fn covering_finds_a_detected_merchant_keyed_bill() {}
 
 #[test]
 #[ignore = "needs the Matcher (matching_transactions), ported in T4"]
