@@ -2632,3 +2632,248 @@ async fn backfill_closes_a_variable_bills_past_occurrence_by_reference() {
 
     assert_eq!(t5::occurrence(&db, occurrence.id).await.status.as_str(), "paid");
 }
+
+// --- review follow-ups ---
+
+#[tokio::test]
+async fn a_future_dated_entry_carrying_the_reference_settles_nothing_in_a_live_run() {
+    let db = start().await;
+    let series = bill(
+        &db,
+        Bill::new("Strom", "80".parse().unwrap(), 2).hints(serde_json::json!({ "bank_reference": "VN 4711" })),
+    )
+    .await;
+    charge(
+        &db,
+        Charge::new("80".parse().unwrap(), today() + chrono::Duration::days(5), "Example Energy").notes("VN 4711"),
+    )
+    .await;
+
+    assert_eq!(run(&db).await, 0);
+    for occurrence in t6::occurrences_sorted(&db, series.id).await {
+        assert!(t6::allocations(&db, occurrence.id).await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_recurring_transfer_whose_reference_is_only_on_the_receiving_leg_links_outside_the_date_window() {
+    let db = start().await;
+    let loan = label("loan");
+    let series = bill(
+        &db,
+        Bill::new("Allowance", "250".parse().unwrap(), -3)
+            .destination(loan)
+            .transfer()
+            .hints(serde_json::json!({ "bank_reference": "ALLOW 77" })),
+    )
+    .await;
+    t6::backfill_occurrences(&db, &series, today() - chrono::Duration::days(100)).await;
+    let entry = t6::transfer(
+        &db,
+        "250".parse().unwrap(),
+        today() - chrono::Duration::days(118),
+        loan,
+        "Transfer",
+        Some("plain"),
+        Some("ALLOW 77 monthly"),
+    )
+    .await;
+
+    assert!(t6::backfill(&db).await >= 1);
+    assert!(!t5::allocations_for_entry(&db, entry.id).await.is_empty());
+}
+
+// The old cycle is an annual one, settled; a late reference payment must return to it because it is
+// nearer than the next cycle.
+#[tokio::test]
+async fn a_reference_payment_nearer_an_old_settled_annual_cycle_than_the_next_one_lands_on_the_old_cycle() {
+    let db = start().await;
+    let due = today() - chrono::Duration::days(250);
+    let series = bill(
+        &db,
+        Bill::new("Insurance", "400".parse().unwrap(), -250).hints(serde_json::json!({ "bank_reference": "POL 55" })),
+    )
+    .await;
+    let input = feat_recurring_preset_annual(due);
+    t6::destroy_occurrences(&db, series.id).await;
+    t4::save_preset(&db, t6::clock(), series.id, &input).await;
+    t6::backfill_occurrences(&db, &series, due - chrono::Duration::days(1)).await;
+    let old_cycle = t6::occurrences_sorted(&db, series.id).await.remove(0);
+    assert_eq!(old_cycle.due_on, due);
+
+    let first = charge(
+        &db,
+        Charge::new("400".parse().unwrap(), due, "Example Insurer").notes("POL 55"),
+    )
+    .await;
+    t6::allocate_matched(
+        &db,
+        old_cycle.id,
+        &first,
+        kernel::models::AllocationState::Confirmed,
+        serde_json::json!({ "reference": "POL 55" }),
+    )
+    .await;
+    assert_eq!(t5::occurrence(&db, old_cycle.id).await.status.as_str(), "paid");
+    let extra = charge(
+        &db,
+        Charge::new("120".parse().unwrap(), due + chrono::Duration::days(170), "Example Insurer")
+            .notes("POL 55 extra"),
+    )
+    .await;
+
+    run(&db).await;
+
+    assert_eq!(t5::allocations_for_entry(&db, extra.id).await[0].recurring_occurrence_id, old_cycle.id);
+}
+
+/// Annual on `due`'s day and month, the preset `frequency_preset::apply` builds for it.
+fn feat_recurring_preset_annual(due: chrono::NaiveDate) -> feat_recurring::engine::frequency_preset::PresetInput<'static> {
+    use chrono::Datelike;
+    feat_recurring::engine::frequency_preset::PresetInput {
+        preset: "annual",
+        day_of_month: Some(due.day() as i32),
+        month_of_year: Some(due.month() as i32),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn orphan_repair_never_re_attaches_an_opposite_sign_entry_or_a_transfer_leg_to_an_ordinary_bill_by_reference() {
+    let db = start().await;
+    let series = bill(
+        &db,
+        Bill::new("Strom", "80".parse().unwrap(), 0).hints(serde_json::json!({ "bank_reference": "VN 4711" })),
+    )
+    .await;
+    let occurrence = first_occurrence(&db, series.id).await;
+    let original = charge(
+        &db,
+        Charge::new("80".parse().unwrap(), today(), "Example Energy").notes("VN 4711"),
+    )
+    .await;
+    run(&db).await;
+    let allocation = t6::allocations(&db, occurrence.id).await.remove(0);
+    t5::delete_entry(&db, original.id).await;
+    let paid_on = allocation.paid_on.expect("paid on");
+    charge(
+        &db,
+        Charge::new("-80".parse().unwrap(), paid_on, "Example Energy").notes("VN 4711"),
+    )
+    .await;
+    t6::transfer(&db, "80".parse().unwrap(), paid_on, label("loan"), "Transfer", Some("VN 4711"), None).await;
+
+    t6::repair(&db).await;
+
+    assert_eq!(t6::allocation(&db, allocation.id).await.entry_id, None);
+}
+
+#[tokio::test]
+async fn a_payment_moved_to_its_nearest_cycle_replaces_a_suggestion_the_entry_holds_there_and_keeps_both_cycles_consistent() {
+    let db = start().await;
+    let series = bill(
+        &db,
+        Bill::new("Home Loan", "1200.00".parse().unwrap(), -40).hints(serde_json::json!({ "bank_reference": "REF 123 456" })),
+    )
+    .await;
+    t6::backfill_occurrences(&db, &series, today() - chrono::Duration::days(140)).await;
+    let cycles = t6::occurrences_sorted(&db, series.id).await;
+    let old_cycle = cycles[0].clone();
+    let near = cycles
+        .iter()
+        .find(|cycle| cycle.due_on >= today() - chrono::Duration::days(40))
+        .cloned()
+        .unwrap_or_else(|| cycles.last().cloned().expect("cycles"));
+    for cycle in cycles.iter().filter(|c| c.id != old_cycle.id && c.id != near.id) {
+        t6::close_cycle(&db, cycle.id, kernel::models::OccurrenceStatus::Skipped, "user").await;
+    }
+    let entry = charge(
+        &db,
+        Charge::new("1200.00".parse().unwrap(), near.due_on - chrono::Duration::days(3), "Example Bank")
+            .notes("REF 123 456 Rate"),
+    )
+    .await;
+    let confirmed = t6::allocate_matched(
+        &db,
+        old_cycle.id,
+        &entry,
+        kernel::models::AllocationState::Confirmed,
+        serde_json::json!({ "reference": "REF 123 456" }),
+    )
+    .await;
+    t6::link(&db, near.id, &entry, "10".parse().unwrap(), "suggested", "auto_matched", serde_json::json!({})).await;
+
+    t6::backfill(&db).await;
+
+    assert_eq!(t6::allocation(&db, confirmed.id).await.recurring_occurrence_id, near.id);
+    let states: Vec<String> = sqlx::query_scalar("SELECT state::text FROM recurring_allocations WHERE entry_id = $1")
+        .bind(entry.id)
+        .fetch_all(&db as &kernel::db::Db)
+        .await
+        .expect("states");
+    assert_eq!(states, vec!["confirmed".to_string()]);
+    assert_eq!(t5::occurrence(&db, near.id).await.status.as_str(), "paid");
+    assert_eq!(t5::occurrence(&db, old_cycle.id).await.status.as_str(), "scheduled");
+}
+
+// A tie between two bills on the same reference is never auto-confirmed.
+#[tokio::test]
+async fn two_bills_matching_the_same_reference_through_different_paths_stay_ambiguous() {
+    let db = start().await;
+    bill(
+        &db,
+        Bill::new("Strom", "80".parse().unwrap(), 0).hints(serde_json::json!({ "bank_reference": "VN 4711" })),
+    )
+    .await;
+    bill(
+        &db,
+        Bill::new("Other name", "80".parse().unwrap(), 0)
+            .dedup("only")
+            .hints(serde_json::json!({ "bank_reference": "VN 4711", "reference_only": true })),
+    )
+    .await;
+    let entry = charge(
+        &db,
+        Charge::new("80".parse().unwrap(), today(), "Strom").notes("VN 4711"),
+    )
+    .await;
+
+    run(&db).await;
+
+    let confirmed: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM recurring_allocations WHERE entry_id = $1 AND state = 'confirmed'",
+    )
+    .bind(entry.id)
+    .fetch_one(&db as &kernel::db::Db)
+    .await
+    .expect("count");
+    assert_eq!(confirmed, 0, "a tie is never auto-confirmed");
+}
+
+#[tokio::test]
+async fn two_bills_matching_the_same_reference_are_resolved_by_how_well_the_payment_fits() {
+    let db = start().await;
+    let close = bill(
+        &db,
+        Bill::new("Strom", "80".parse().unwrap(), 0).hints(serde_json::json!({ "bank_reference": "VN 4711" })),
+    )
+    .await;
+    bill(
+        &db,
+        Bill::new("Strom", "80".parse().unwrap(), 20)
+            .dedup("far")
+            .hints(serde_json::json!({ "bank_reference": "VN 4711" })),
+    )
+    .await;
+    let entry = charge(
+        &db,
+        Charge::new("80".parse().unwrap(), today(), "Strom").notes("VN 4711"),
+    )
+    .await;
+
+    run(&db).await;
+
+    let allocation = t5::allocations_for_entry(&db, entry.id).await.remove(0);
+    let occurrence = t5::occurrence(&db, allocation.recurring_occurrence_id).await;
+    assert_eq!(occurrence.recurring_transaction_id, close.id);
+}

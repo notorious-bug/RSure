@@ -42,6 +42,7 @@ macro_rules! candidate_entry_sql {
              FROM entries e \
              JOIN accounts a ON a.id = e.account_id \
              JOIN transactions t ON t.id = e.entryable_id",
+            " ",
             $tail
         )
     };

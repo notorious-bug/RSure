@@ -459,6 +459,16 @@ pub async fn close_cycle(db: &Db, occurrence_id: Uuid, status: kernel::models::O
         .expect("occurrence closed");
 }
 
+/// Sure's `series.recurring_occurrences.destroy_all`.
+pub async fn destroy_occurrences(db: &Db, series_id: Uuid) {
+    let pool: &Db = db;
+    sqlx::query("DELETE FROM recurring_occurrences WHERE recurring_transaction_id = $1")
+        .bind(series_id)
+        .execute(pool)
+        .await
+        .expect("occurrences destroyed");
+}
+
 /// One allocation by id.
 pub async fn allocation(db: &Db, id: Uuid) -> kernel::models::RecurringAllocation {
     let pool: &Db = db;
