@@ -5,6 +5,7 @@
 
 pub mod all;
 pub mod calendar;
+pub mod calendar_chip;
 pub mod controller;
 pub mod data;
 pub mod drawer;
@@ -14,6 +15,10 @@ pub mod overview;
 pub mod partials;
 pub mod pay_period_marker;
 pub mod paycheck;
+pub mod paycheck_bridge;
+pub mod paycheck_income;
+pub mod paycheck_item;
+pub mod paycheck_period;
 pub mod row;
 
 use axum::Router;
