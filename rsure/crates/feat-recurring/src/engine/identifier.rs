@@ -878,7 +878,7 @@ fn within_tolerance(reference: Decimal, amount: Decimal) -> bool {
 /// Sure's `cluster_by_amount`: sorted by amount, an entry joins the current cluster while it is
 /// within tolerance of the cluster's running mean.
 fn cluster_by_amount(mut entries: Vec<Observed>) -> Vec<Vec<Observed>> {
-    entries.sort_by(|a, b| a.amount.cmp(&b.amount));
+    entries.sort_by_key(|entry| entry.amount);
     let mut clusters: Vec<Vec<Observed>> = Vec::new();
     for entry in entries {
         let joins = clusters
