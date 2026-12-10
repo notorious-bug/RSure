@@ -12,6 +12,7 @@ use md5::{Digest, Md5};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::matcher::Matcher;
 use super::occurrence_generator::{Clock, OccurrenceGenerator};
 
 /// Sure's `GenerateRecurringOccurrencesJob`.
@@ -25,7 +26,50 @@ pub fn register(registry: &mut Registry) {
     register_generate(registry);
 }
 
-pub fn register_hooks(_hooks: &mut kernel::hooks::Hooks) {}
+pub fn register_hooks(hooks: &mut kernel::hooks::Hooks) {
+    register_matcher_hooks(hooks);
+}
+
+/// Matches new and synced entries to due occurrences. A changed entry and a synced family both
+/// re-run the family's matcher, as Sure's entry and sync callbacks do.
+pub fn register_matcher_hooks(hooks: &mut kernel::hooks::Hooks) {
+    hooks.on_entry_changed(|state: AppState, event: kernel::hooks::EntryChanged| async move {
+        run_matcher_for_family(&state.db, event.family_id).await
+    });
+    hooks.on_family_synced(|state: AppState, event: kernel::hooks::FamilySynced| async move {
+        run_matcher_for_family(&state.db, event.family_id).await
+    });
+}
+
+/// Sure's `Matcher#run!` under the family's pipeline lock. A family whose lock is held by another
+/// run is skipped, as `generate_for_family` does.
+async fn run_matcher_for_family(db: &Db, family_id: Uuid) -> anyhow::Result<()> {
+    let family: Option<Family> = sqlx::query_as("SELECT * FROM families WHERE id = $1")
+        .bind(family_id)
+        .fetch_optional(db)
+        .await?;
+    let Some(family) = family else {
+        return Ok(());
+    };
+    if family.recurring_transactions_disabled {
+        return Ok(());
+    }
+
+    let clock = Clock {
+        today: kernel::period::today_in(family.timezone.as_deref().unwrap_or("UTC")),
+        now: Utc::now().naive_utc(),
+    };
+
+    let mut tx = db.begin().await?;
+    if !kernel::db::try_advisory_xact_lock_bigint(&mut tx, family_pipeline_lock_key(family_id))
+        .await?
+    {
+        return Ok(());
+    }
+    Matcher::new(db, family_id, clock).run().await?;
+    tx.commit().await?;
+    Ok(())
+}
 
 pub fn register_generate(registry: &mut Registry) {
     registry.register(
