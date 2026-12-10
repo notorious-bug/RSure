@@ -137,13 +137,22 @@ fn sum_shares<'a>(items: impl IntoIterator<Item = &'a Item>) -> Decimal {
 }
 
 #[tokio::test]
-#[ignore = "open: the final window sums three monthly Insurance occurrences (1200) where Sure expects one (400); the podman image localhost/sure-schema-dump has no app runtime, so Sure's behaviour could not be run here"]
 async fn a_lone_one_off_income_is_credited_in_a_window_of_its_own() {
     let db = fixture_db().await;
     destroy_all_series(&db).await;
     let payday = day(6);
     paycheck(&db, "Bonus", -3000, payday, "once").await;
-    bill(&db, "Insurance", 400, payday + Duration::days(3)).await;
+    // Sure's test creates the bill as a one-off too (`preset: "once"`), not the monthly default.
+    series(
+        &db,
+        "Insurance",
+        dec(400),
+        payday + Duration::days(3),
+        "once",
+        false,
+        "USD",
+    )
+    .await;
 
     let plan = plan(&db, 3).await;
 

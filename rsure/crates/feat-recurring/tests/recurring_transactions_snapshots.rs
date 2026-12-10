@@ -20,7 +20,10 @@ async fn index_page_snapshot() {
 
     let html = body(app.get("/recurring_transactions").await).await;
 
-    insta::assert_snapshot!("index_page", redact(&html));
+    // The stylesheet's digest depends on the build environment, not on the markup.
+    let mut settings = insta::Settings::clone_current();
+    settings.add_filter(r"tailwind-[0-9a-f]+\.css", "tailwind-[hash].css");
+    settings.bind(|| insta::assert_snapshot!("index_page", redact(&html)));
 }
 
 #[tokio::test]
