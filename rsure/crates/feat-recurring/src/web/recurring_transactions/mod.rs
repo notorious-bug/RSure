@@ -1,0 +1,54 @@
+//! `RecurringTransactionsController` and its views (WS-23b): the settings page, the add and edit
+//! dialogs, the picker, and the status, pause, confirm, dismiss and identify actions.
+//!
+//! The feature guard (`RecurringFeatureGuardable`) runs in `controller::ensure_recurring_enabled` on
+//! the actions Sure guards with it.
+
+mod controller;
+mod helper;
+mod http;
+mod service;
+mod views;
+
+use axum::Router;
+use axum::routing::{get, patch, post};
+use kernel::AppState;
+
+/// The recurring-transactions routes, as Sure's `resources :recurring_transactions` and its
+/// collection and member routes.
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/recurring_transactions",
+            get(controller::index).post(controller::create),
+        )
+        .route("/recurring_transactions/new", get(controller::new))
+        .route("/recurring_transactions/identify", post(controller::identify))
+        .route("/recurring_transactions/cleanup", post(controller::cleanup))
+        .route(
+            "/recurring_transactions/update_settings",
+            patch(controller::update_settings),
+        )
+        .route(
+            "/recurring_transactions/{id}/edit",
+            get(controller::edit),
+        )
+        .route(
+            "/recurring_transactions/{id}",
+            patch(controller::update)
+                .put(controller::update)
+                .delete(controller::destroy),
+        )
+        .route(
+            "/recurring_transactions/{id}/toggle_status",
+            post(controller::toggle_status),
+        )
+        .route(
+            "/recurring_transactions/{id}/confirm",
+            post(controller::confirm),
+        )
+        .route(
+            "/recurring_transactions/{id}/dismiss",
+            post(controller::dismiss),
+        )
+}
