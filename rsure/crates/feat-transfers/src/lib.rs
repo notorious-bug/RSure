@@ -17,6 +17,7 @@ pub mod model;
 pub mod pending_match;
 pub mod reconciler;
 pub mod search;
+pub mod transfer_match_partial;
 mod transfers;
 
 use kernel::AppState;
