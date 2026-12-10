@@ -1,0 +1,352 @@
+//! Test helpers for the matcher port (Sure's `test/models/recurring_transaction/matcher_test.rb`).
+//! Series and occurrences come from the t4 helpers (the create callback and its generator), entries
+//! from t5. The bits the matcher reads that those helpers do not write (merchant, extra, notes,
+//! transfer legs, rejections, raw allocations) are written here with SQL.
+#![allow(dead_code)]
+
+use chrono::NaiveDate;
+use feat_recurring::engine::matcher::Matcher;
+use feat_recurring::engine::occurrence_generator::Clock;
+use kernel::db::Db;
+use kernel::models::{BillType, Entry, RecurringOccurrence, RecurringTransaction};
+use kernel::test_support::TestDb;
+use rust_decimal::Decimal;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::common::{dylan_family, fixture_db, label, today};
+use crate::t4;
+use crate::t5;
+
+/// Sure's `setup`: the fixtures, with the family's series destroyed first.
+pub async fn start() -> TestDb {
+    let db = fixture_db().await;
+    let pool: &Db = &db;
+    sqlx::query("DELETE FROM recurring_transactions WHERE family_id = $1")
+        .bind(dylan_family())
+        .execute(pool)
+        .await
+        .expect("family series destroyed");
+    db
+}
+
+pub fn clock() -> Clock {
+    t5::clock()
+}
+
+/// The family's `depository` account, Sure's `@account`.
+pub fn account() -> Uuid {
+    label("depository")
+}
+
+/// The fixture merchant `netflix`.
+pub fn netflix() -> Uuid {
+    label("netflix")
+}
+
+/// The fixture merchant `amazon`.
+pub fn amazon() -> Uuid {
+    label("amazon")
+}
+
+/// `create_series`' options. `day_offset` is the due date relative to today.
+pub struct Bill<'a> {
+    pub name: &'a str,
+    pub merchant: Option<Uuid>,
+    pub amount: Decimal,
+    pub day_offset: i64,
+    pub dedup: &'a str,
+    pub account: Option<Uuid>,
+    pub hints: Value,
+    pub destination: Option<Uuid>,
+    pub income: bool,
+}
+
+impl<'a> Bill<'a> {
+    /// A monthly bill of `name` for `amount`, due `day_offset` days from today.
+    pub fn new(name: &'a str, amount: Decimal, day_offset: i64) -> Self {
+        Self {
+            name,
+            merchant: None,
+            amount,
+            day_offset,
+            dedup: "",
+            account: Some(account()),
+            hints: json!({}),
+            destination: None,
+            income: false,
+        }
+    }
+
+    pub fn merchant(mut self, merchant: Uuid) -> Self {
+        self.merchant = Some(merchant);
+        self
+    }
+
+    pub fn dedup(mut self, dedup: &'a str) -> Self {
+        self.dedup = dedup;
+        self
+    }
+
+    pub fn hints(mut self, hints: Value) -> Self {
+        self.hints = hints;
+        self
+    }
+
+    pub fn destination(mut self, account: Uuid) -> Self {
+        self.destination = Some(account);
+        self
+    }
+
+    pub fn income(mut self) -> Self {
+        self.income = true;
+        self
+    }
+
+    pub fn unscoped(mut self) -> Self {
+        self.account = None;
+        self
+    }
+}
+
+/// Sure's `create_series`: creates the series and generates its occurrences.
+pub async fn bill(db: &Db, spec: Bill<'_>) -> RecurringTransaction {
+    let due = today() + chrono::Duration::days(spec.day_offset);
+    let mut row = t4::new_row(
+        dylan_family(),
+        spec.account,
+        spec.name,
+        spec.amount,
+        "USD",
+        due,
+        t5::now(),
+    );
+    row.merchant_id = spec.merchant;
+    row.dedup_scope = spec.dedup.to_string();
+    row.matcher_hints = spec.hints;
+    row.destination_account_id = spec.destination;
+    if spec.income {
+        row.bill_type = BillType::Income;
+    }
+    t4::create(db, clock(), &row, &[]).await;
+    t4::load(db, row.id).await
+}
+
+/// `series.occurrences.order(:due_on).first`.
+pub async fn first_occurrence(db: &Db, series_id: Uuid) -> RecurringOccurrence {
+    let mut occurrences = t4::occurrences(db, series_id).await;
+    occurrences.sort_by_key(|occ| occ.due_on);
+    occurrences
+        .into_iter()
+        .next()
+        .expect("series has an occurrence")
+}
+
+/// `create_entry`' options. Defaults: the depository account, a standard transaction, no merchant.
+pub struct Charge<'a> {
+    pub amount: Decimal,
+    pub date: NaiveDate,
+    pub name: &'a str,
+    pub merchant: Option<Uuid>,
+    pub extra: Option<Value>,
+    pub notes: Option<&'a str>,
+    pub account: Uuid,
+}
+
+impl<'a> Charge<'a> {
+    pub fn new(amount: Decimal, date: NaiveDate, name: &'a str) -> Self {
+        Self {
+            amount,
+            date,
+            name,
+            merchant: None,
+            extra: None,
+            notes: None,
+            account: account(),
+        }
+    }
+
+    pub fn merchant(mut self, merchant: Uuid) -> Self {
+        self.merchant = Some(merchant);
+        self
+    }
+
+    pub fn extra(mut self, extra: Value) -> Self {
+        self.extra = Some(extra);
+        self
+    }
+
+    pub fn notes(mut self, notes: &'a str) -> Self {
+        self.notes = Some(notes);
+        self
+    }
+
+    pub fn account(mut self, account: Uuid) -> Self {
+        self.account = account;
+        self
+    }
+}
+
+/// Sure's `create_entry`.
+pub async fn charge(db: &Db, spec: Charge<'_>) -> Entry {
+    let inserted = t5::insert_entry(db, spec.account, spec.date, spec.amount, "USD", spec.name).await;
+    let pool: &Db = db;
+    sqlx::query("UPDATE transactions SET merchant_id = $2, extra = $3 WHERE id = $1")
+        .bind(inserted.entryable_id)
+        .bind(spec.merchant)
+        .bind(spec.extra.unwrap_or_else(|| json!({})))
+        .execute(pool)
+        .await
+        .expect("transaction updated");
+    if let Some(notes) = spec.notes {
+        sqlx::query("UPDATE entries SET notes = $2 WHERE id = $1")
+            .bind(inserted.id)
+            .bind(notes)
+            .execute(pool)
+            .await
+            .expect("notes set");
+    }
+    t5::entry(db, inserted.id).await
+}
+
+/// Sure's `split!`: the parent is excluded and each child copies the parent's merchant unless the
+/// part names its own (t5's split copies only the account, date and currency).
+pub async fn split(db: &Db, parent: &Entry, parts: &[t5::Part<'_>]) -> Vec<Entry> {
+    let children = t5::split(db, parent, parts).await;
+    let parent_tx = t5::transaction_of(db, parent).await;
+    let child_transactions: Vec<Uuid> = children.iter().filter_map(|c| c.entryable_id).collect();
+    let pool: &Db = db;
+    sqlx::query("UPDATE transactions SET merchant_id = $2 WHERE id = ANY($1) AND merchant_id IS NULL")
+        .bind(child_transactions)
+        .bind(parent_tx.merchant_id)
+        .execute(pool)
+        .await
+        .expect("children take the parent's merchant");
+    children
+}
+
+/// Sure's `create_transfer`: the outflow (a loan payment on `from`) and its inflow (a funds movement
+/// on `to`, same amount, opposite sign). Returns the outflow.
+pub async fn transfer(
+    db: &Db,
+    amount: Decimal,
+    date: NaiveDate,
+    to: Uuid,
+    name: &str,
+    notes: Option<&str>,
+    inflow_notes: Option<&str>,
+) -> Entry {
+    let outflow = charge(
+        db,
+        Charge {
+            amount,
+            date,
+            name,
+            merchant: None,
+            extra: None,
+            notes,
+            account: account(),
+        },
+    )
+    .await;
+    t5::set_transaction_kind(db, &outflow, "loan_payment").await;
+
+    let inflow = charge(
+        db,
+        Charge {
+            amount: -amount,
+            date,
+            name,
+            merchant: None,
+            extra: None,
+            notes: inflow_notes,
+            account: to,
+        },
+    )
+    .await;
+    t5::set_transaction_kind(db, &inflow, "funds_movement").await;
+
+    let pool: &Db = db;
+    sqlx::query(
+        "INSERT INTO transfers (amount, inflow_transaction_id, outflow_transaction_id, status, created_at, updated_at) \
+         VALUES ($1, $2, $3, 'confirmed', $4, $4)",
+    )
+    .bind(amount)
+    .bind(inflow.entryable_id)
+    .bind(outflow.entryable_id)
+    .bind(t5::now())
+    .execute(pool)
+    .await
+    .expect("transfer inserted");
+    outflow
+}
+
+/// Sure's `RecurringMatchRejection.create!`.
+pub async fn reject(db: &Db, series_id: Uuid, entry_id: Uuid) {
+    let pool: &Db = db;
+    sqlx::query(
+        "INSERT INTO recurring_match_rejections (recurring_transaction_id, entry_id, created_at, updated_at) \
+         VALUES ($1, $2, $3, $3)",
+    )
+    .bind(series_id)
+    .bind(entry_id)
+    .bind(t5::now())
+    .execute(pool)
+    .await
+    .expect("rejection inserted");
+}
+
+/// Sure's `allocations.create!` on an entry: a raw allocation with its state, source and signals.
+pub async fn link(
+    db: &Db,
+    occurrence_id: Uuid,
+    entry: &Entry,
+    amount: Decimal,
+    state: &str,
+    source: &str,
+    signals: Value,
+) -> Uuid {
+    let pool: &Db = db;
+    sqlx::query_scalar(
+        "INSERT INTO recurring_allocations (recurring_occurrence_id, entry_id, allocated_amount, currency, \
+         state, source, paid_on, match_confidence, match_signals, created_at, updated_at) \
+         VALUES ($1, $2, $3, 'USD', $4, $5, $6, 0.9, $7, $8, $8) RETURNING id",
+    )
+    .bind(occurrence_id)
+    .bind(entry.id)
+    .bind(amount)
+    .bind(state)
+    .bind(source)
+    .bind(entry.date)
+    .bind(signals)
+    .bind(t5::now())
+    .fetch_one(pool)
+    .await
+    .expect("allocation linked")
+}
+
+/// Sure's `Matcher.new(family).run!`.
+pub async fn run(db: &Db) -> u64 {
+    Matcher::new(db, dylan_family(), clock())
+        .run()
+        .await
+        .expect("matcher run")
+}
+
+/// Sure's `Matcher.new(family).run_backfill!`.
+pub async fn backfill(db: &Db) -> u64 {
+    Matcher::new(db, dylan_family(), clock())
+        .run_backfill()
+        .await
+        .expect("matcher backfill")
+}
+
+/// All allocations of an occurrence, for assertions.
+pub async fn allocations(db: &Db, occurrence_id: Uuid) -> Vec<kernel::models::RecurringAllocation> {
+    t5::allocations_of(db, occurrence_id).await
+}
+
+/// The amount of an occurrence's expected payment, as the series row states it.
+pub async fn series_amount(db: &Db, id: Uuid) -> Decimal {
+    t5::series_row(db, id).await.amount
+}
