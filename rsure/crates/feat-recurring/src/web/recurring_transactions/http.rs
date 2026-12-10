@@ -85,6 +85,7 @@ pub(crate) fn turbo_stream_redirect(path: &str) -> Response {
 }
 
 /// `layout "settings"` for the settings page: the same as `page`, through the settings layout.
+#[allow(clippy::too_many_arguments)] // Mirrors the layout inputs of Sure's settings layout; a struct would only rename them.
 pub(crate) async fn settings_page(
     state: &AppState,
     current: &CurrentUser,

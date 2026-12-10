@@ -1047,7 +1047,6 @@ dependencies = [
  "axum",
  "axum-extra",
  "chrono",
- "feat-entries",
  "insta",
  "kernel",
  "md-5",

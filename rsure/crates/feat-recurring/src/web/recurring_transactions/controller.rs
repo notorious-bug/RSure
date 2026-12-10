@@ -1,4 +1,4 @@
-//! `RecurringTransactionsController`: the settings page and the actions behind it (identify,
+﻿//! `RecurringTransactionsController`: the settings page and the actions behind it (identify,
 //! cleanup, settings, pause and resume, confirm, dismiss and delete). Each action answers HTML as
 //! Sure's `respond_to` blocks do.
 //!
@@ -32,16 +32,16 @@ const RECURRING_PATH: &str = "/recurring_transactions";
 const BILLS_PATH: &str = "/bills";
 
 /// A failure the handler cannot answer with a page: a database or internal error.
-pub(super) fn internal<E: std::error::Error + Send + Sync + 'static>(error: E) -> AppError {
+pub(crate) fn internal<E: std::error::Error + Send + Sync + 'static>(error: E) -> AppError {
     AppError(anyhow::Error::new(error))
 }
 
-pub(super) fn not_found() -> Response {
+pub(crate) fn not_found() -> Response {
     StatusCode::NOT_FOUND.into_response()
 }
 
 /// Sure's `Date.current` and `Time.current` for this family.
-pub(super) fn clock_for(current: &CurrentUser) -> Clock {
+pub(crate) fn clock_for(current: &CurrentUser) -> Clock {
     Clock {
         today: kernel::period::today_in(current.family.timezone.as_deref().unwrap_or("UTC")),
         now: Utc::now().naive_utc(),
@@ -50,7 +50,7 @@ pub(super) fn clock_for(current: &CurrentUser) -> Clock {
 
 /// `ensure_recurring_enabled`: the preview gate (`require_preview_features!`, which flashes an alert
 /// and sends the user to the home page), then the family's switch. `None` lets the request on.
-pub(super) fn ensure_recurring_enabled(
+pub(crate) fn ensure_recurring_enabled(
     current: &CurrentUser,
     jar: SignedCookieJar,
 ) -> Option<Response> {

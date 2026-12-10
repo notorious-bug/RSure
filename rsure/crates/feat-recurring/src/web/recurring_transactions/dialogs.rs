@@ -820,9 +820,7 @@ fn apply_frequency(
     errors: &mut Vec<String>,
 ) -> Option<Vec<kernel::models::RecurrenceRule>> {
     let text = |name: &str| present(field(fields, name));
-    let Some(preset) = text("recurring_transaction[frequency_preset]") else {
-        return None;
-    };
+    let preset = text("recurring_transaction[frequency_preset]")?;
     let number = |name: &str| text(name).and_then(|value| value.parse::<i32>().ok());
     let input = PresetInput {
         preset,

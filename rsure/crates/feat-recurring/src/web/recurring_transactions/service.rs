@@ -300,3 +300,55 @@ pub async fn entry_row(db: &Db, entry_id: Uuid) -> sqlx::Result<Option<Entry>> {
         .fetch_optional(db)
         .await
 }
+
+/// The entry of a transaction, when the family owns its account.
+pub async fn entry_of_owned_transaction(
+    db: &Db,
+    family_id: Uuid,
+    transaction_id: Uuid,
+) -> sqlx::Result<Option<series_create::EntryRow>> {
+    let entry_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT e.id FROM entries e \
+         JOIN accounts a ON a.id = e.account_id \
+         WHERE e.entryable_id = $1 AND e.entryable_type = 'Transaction' AND a.family_id = $2 \
+         LIMIT 1",
+    )
+    .bind(transaction_id)
+    .bind(family_id)
+    .fetch_optional(db)
+    .await?;
+    match entry_id {
+        Some(id) => series_create::load_entry(db, id).await,
+        None => Ok(None),
+    }
+}
+
+/// The two accounts of a transfer, when the family owns its outflow.
+pub struct TransferLegs {
+    pub from: Option<Uuid>,
+    pub to: Option<Uuid>,
+}
+
+pub async fn transfer_accounts(
+    db: &Db,
+    family_id: Uuid,
+    transfer_id: Uuid,
+) -> sqlx::Result<Option<TransferLegs>> {
+    let row: Option<(Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+        "SELECT \
+           (SELECT e.account_id FROM entries e WHERE e.entryable_id = tr.outflow_transaction_id \
+              AND e.entryable_type = 'Transaction' LIMIT 1), \
+           (SELECT e.account_id FROM entries e WHERE e.entryable_id = tr.inflow_transaction_id \
+              AND e.entryable_type = 'Transaction' LIMIT 1) \
+         FROM transfers tr \
+         WHERE tr.id = $1 AND EXISTS ( \
+           SELECT 1 FROM entries e JOIN accounts a ON a.id = e.account_id \
+           WHERE e.entryable_id = tr.outflow_transaction_id AND e.entryable_type = 'Transaction' \
+             AND a.family_id = $2)",
+    )
+    .bind(transfer_id)
+    .bind(family_id)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(|(from, to)| TransferLegs { from, to }))
+}

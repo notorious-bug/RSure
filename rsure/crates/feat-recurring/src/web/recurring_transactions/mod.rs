@@ -1,4 +1,4 @@
-//! `RecurringTransactionsController` and its views (WS-23b): the settings page, the add and edit
+﻿//! `RecurringTransactionsController` and its views (WS-23b): the settings page, the add and edit
 //! dialogs, the picker, and the status, pause, confirm, dismiss and identify actions.
 //!
 //! The feature guard (`RecurringFeatureGuardable`) runs in `controller::ensure_recurring_enabled` on
@@ -9,8 +9,11 @@ mod dialogs;
 mod form;
 mod helper;
 mod http;
-mod service;
+pub(crate) mod service;
 mod views;
+
+pub(crate) use controller::{clock_for, internal, not_found};
+pub(crate) use http::{back_or, redirect};
 
 use axum::Router;
 use axum::routing::{get, patch, post};

@@ -111,6 +111,14 @@ pub async fn create_series(db: &Db, family_id: Uuid, args: SeriesArgs<'_>) -> Uu
     .expect("series inserted")
 }
 
+/// The transaction behind an entry.
+pub async fn transaction_of(db: &Db, entry_id: Uuid) -> Uuid {
+    sqlx::query_scalar("SELECT entryable_id FROM entries WHERE id = $1")
+        .bind(entry_id)
+        .fetch_one(db)
+        .await
+        .expect("entry row")
+}
 /// Sets the family's category lock, which the category selects read from their data attribute.
 pub async fn set_categories_locked(db: &Db, family_id: Uuid, locked: bool) {
     sqlx::query("UPDATE families SET categories_locked = $1 WHERE id = $2")
