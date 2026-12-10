@@ -59,7 +59,7 @@ fn subtype(fields: &Fields) -> Option<String> {
 }
 
 /// The form's values as submitted, to show again after a refused submit.
-fn values_from(fields: &Fields) -> FormValues {
+pub(crate) fn values_from(fields: &Fields) -> FormValues {
     let text = |name: &str| account_field(fields, name).unwrap_or_default().to_string();
     FormValues {
         // A refused submit shows the form as typed; the page's own return_to is not in its query.
@@ -280,6 +280,27 @@ async fn render_form(
     values: &FormValues,
     error: Option<Invalid>,
 ) -> Response {
+    let text = error.as_ref().map(invalid_message);
+    render_message(
+        state,
+        current,
+        kind,
+        id,
+        values,
+        text.as_deref().map(forms::FormMessage::Error),
+    )
+    .await
+}
+
+/// The form page with `message` above its fields. An error answers 422, a notice 200.
+pub(crate) async fn render_message(
+    state: &AppState,
+    current: &CurrentUser,
+    kind: AccountableType,
+    id: Option<Uuid>,
+    values: &FormValues,
+    message: Option<forms::FormMessage<'_>>,
+) -> Response {
     let base = collection_path(kind);
     let action = match id {
         Some(id) => format!("{base}/{id}"),
@@ -292,8 +313,7 @@ async fn render_form(
     } else {
         "accounts.form.edit_title"
     };
-    let message = error.as_ref().map(invalid_message);
-    let form = forms::account_form(kind, &action, method, values, message.as_deref(), creating);
+    let form = forms::account_form(kind, &action, method, values, message, creating);
     let body = match id {
         Some(id) if kind == AccountableType::Property => {
             forms::with_property_tabs(id, "overview", form)
@@ -301,7 +321,7 @@ async fn render_form(
         _ => form,
     };
     let page = forms::form_page(state, current, kind, title_key, &action, body).await;
-    let status = if error.is_some() {
+    let status = if matches!(message, Some(forms::FormMessage::Error(_))) {
         StatusCode::UNPROCESSABLE_ENTITY
     } else {
         StatusCode::OK
@@ -403,18 +423,17 @@ pub(crate) async fn create_with(
     Ok((flash::set(jar, &notice), redirect(&location)).into_response())
 }
 
-pub(crate) async fn edit_of(
-    state: AppState,
-    current: CurrentUser,
+/// The stored values of account `id` as its edit form shows them, with the `return_to` of the
+/// request. `None` when the family has no account of this kind with that id.
+pub(crate) async fn stored_values(
+    db: &kernel::db::Db,
+    family_id: Uuid,
     kind: AccountableType,
     id: Uuid,
-    headers: HeaderMap,
-    query: Fields,
-) -> Result<Response, kernel::AppError> {
-    let Some(edit) =
-        accounts::find_edit_fields(&state.db, current.family.id, id, kind.table()).await?
-    else {
-        return Ok(StatusCode::NOT_FOUND.into_response());
+    query: &Fields,
+) -> Result<Option<FormValues>, kernel::AppError> {
+    let Some(edit) = accounts::find_edit_fields(db, family_id, id, kind.table()).await? else {
+        return Ok(None);
     };
     let values = FormValues {
         name: edit.name,
@@ -449,13 +468,88 @@ pub(crate) async fn edit_of(
             .purchase_date
             .map(|d| d.to_string())
             .unwrap_or_default(),
-        return_to: return_to::query_value(&query)
+        return_to: return_to::query_value(query)
             .unwrap_or_default()
             .to_string(),
         ..FormValues::default()
     };
+    Ok(Some(values))
+}
+
+pub(crate) async fn edit_of(
+    state: AppState,
+    current: CurrentUser,
+    kind: AccountableType,
+    id: Uuid,
+    headers: HeaderMap,
+    query: Fields,
+) -> Result<Response, kernel::AppError> {
+    let Some(values) = stored_values(&state.db, current.family.id, kind, id, &query).await? else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
     let response = render_form(&state, &current, kind, Some(id), &values, None).await;
     Ok(return_to::store(&state, &headers, &query, response))
+}
+
+/// What a submitted update of an account did: saved, refused with the reason the form shows, or
+/// found no account of the family.
+pub(crate) enum Written {
+    Saved,
+    Refused(Invalid),
+    NotFound,
+}
+
+/// Validates the submitted fields and writes them to account `id`, as Sure's `update` does.
+pub(crate) async fn write_update(
+    state: &AppState,
+    current: &CurrentUser,
+    kind: AccountableType,
+    id: Uuid,
+    fields: &Fields,
+) -> Result<Written, kernel::AppError> {
+    // Sure's update assigns the balance only when it is present, so a blank one keeps the balance.
+    let balance = account_field(fields, "balance")
+        .filter(|b| decimal_input::is_present(b))
+        .map(decimal_input::to_d);
+    let name = match service::validate_name(account_field(fields, "name")) {
+        Ok(name) => name,
+        Err(error) => {
+            return Ok(Written::Refused(error));
+        }
+    };
+    if let Some(message) = statement_day_error(fields) {
+        return Ok(Written::Refused(Invalid::StatementDay(message)));
+    }
+    if non_blank(accountable_field(fields, "purchase_date"))
+        .is_some_and(|date| chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").is_err())
+    {
+        let message = service::purchase_date_message(&t("errors.messages.invalid"));
+        return Ok(Written::Refused(Invalid::PurchaseDate(message)));
+    }
+    let edit = AccountEdit {
+        name,
+        balance,
+        subtype: subtype(fields),
+        notes: non_blank(account_field(fields, "notes")),
+        institution_name: non_blank(account_field(fields, "institution_name")),
+        institution_domain: non_blank(account_field(fields, "institution_domain")),
+        exclude_from_reports: account_field(fields, "exclude_from_reports") == Some("1"),
+        currency: non_blank(account_field(fields, "currency")).map(|c| c.to_ascii_uppercase()),
+        property: (kind == AccountableType::Property).then(|| property_columns(fields)),
+        vehicle: (kind == AccountableType::Vehicle).then(|| VehicleEdit {
+            columns: vehicle_columns(fields),
+            purchase: purchase_edit(fields),
+        }),
+        credit_card: (kind == AccountableType::CreditCard).then(|| credit_card_columns(fields)),
+    };
+    let today = current.family.local_date(Utc::now());
+    match update::update_account(state, current.family.id, id, kind, today, edit).await? {
+        update::Outcome::Saved => Ok(Written::Saved),
+        update::Outcome::NotFound => Ok(Written::NotFound),
+        update::Outcome::PurchaseDate(message) => {
+            Ok(Written::Refused(Invalid::PurchaseDate(message)))
+        }
+    }
 }
 
 pub(crate) async fn update_of(
@@ -466,85 +560,24 @@ pub(crate) async fn update_of(
     id: Uuid,
     fields: Fields,
 ) -> Result<Response, kernel::AppError> {
-    // Sure's update assigns the balance only when it is present, so a blank one keeps the balance.
-    let balance = account_field(&fields, "balance")
-        .filter(|b| decimal_input::is_present(b))
-        .map(decimal_input::to_d);
-    let name = match service::validate_name(account_field(&fields, "name")) {
-        Ok(name) => name,
-        Err(error) => {
+    match write_update(&state, &current, kind, id, &fields).await? {
+        Written::NotFound => Ok(StatusCode::NOT_FOUND.into_response()),
+        Written::Refused(error) => {
             let values = values_from(&fields);
-            return Ok(render_form(&state, &current, kind, Some(id), &values, Some(error)).await);
+            Ok(render_form(&state, &current, kind, Some(id), &values, Some(error)).await)
         }
-    };
-    if let Some(message) = statement_day_error(&fields) {
-        let values = values_from(&fields);
-        return Ok(render_form(
-            &state,
-            &current,
-            kind,
-            Some(id),
-            &values,
-            Some(Invalid::StatementDay(message)),
-        )
-        .await);
-    }
-    if non_blank(accountable_field(&fields, "purchase_date"))
-        .is_some_and(|date| chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").is_err())
-    {
-        let values = values_from(&fields);
-        let message = service::purchase_date_message(&t("errors.messages.invalid"));
-        return Ok(render_form(
-            &state,
-            &current,
-            kind,
-            Some(id),
-            &values,
-            Some(Invalid::PurchaseDate(message)),
-        )
-        .await);
-    }
-    let edit = AccountEdit {
-        name,
-        balance,
-        subtype: subtype(&fields),
-        notes: non_blank(account_field(&fields, "notes")),
-        institution_name: non_blank(account_field(&fields, "institution_name")),
-        institution_domain: non_blank(account_field(&fields, "institution_domain")),
-        exclude_from_reports: account_field(&fields, "exclude_from_reports") == Some("1"),
-        currency: non_blank(account_field(&fields, "currency")).map(|c| c.to_ascii_uppercase()),
-        property: (kind == AccountableType::Property).then(|| property_columns(&fields)),
-        vehicle: (kind == AccountableType::Vehicle).then(|| VehicleEdit {
-            columns: vehicle_columns(&fields),
-            purchase: purchase_edit(&fields),
-        }),
-        credit_card: (kind == AccountableType::CreditCard).then(|| credit_card_columns(&fields)),
-    };
-    let today = current.family.local_date(Utc::now());
-    match update::update_account(&state, current.family.id, id, kind, today, edit).await? {
-        update::Outcome::Saved => {}
-        update::Outcome::NotFound => return Ok(StatusCode::NOT_FOUND.into_response()),
-        update::Outcome::PurchaseDate(message) => {
-            let values = values_from(&fields);
-            return Ok(render_form(
-                &state,
-                &current,
-                kind,
-                Some(id),
-                &values,
-                Some(Invalid::PurchaseDate(message)),
-            )
-            .await);
+        Written::Saved => {
+            let notice = Flash::notice(forms::notice_message("accounts.update.success", kind));
+            let jar = flash::set(cookies(&headers, &state), &notice);
+            // Sure's `redirect_back_or_to`: the page the form was opened on, else the account page.
+            let target =
+                turbo::same_host_referer(&headers).unwrap_or_else(|| format!("/accounts/{id}"));
+            if turbo::accepts_stream(&headers) {
+                return Ok((jar, turbo::redirect_stream(&target)).into_response());
+            }
+            Ok((jar, redirect(&target)).into_response())
         }
     }
-    let notice = Flash::notice(forms::notice_message("accounts.update.success", kind));
-    let jar = flash::set(cookies(&headers, &state), &notice);
-    // Sure's `redirect_back_or_to`: the page the form was opened on, else the account page.
-    let target = turbo::same_host_referer(&headers).unwrap_or_else(|| format!("/accounts/{id}"));
-    if turbo::accepts_stream(&headers) {
-        return Ok((jar, turbo::redirect_stream(&target)).into_response());
-    }
-    Ok((jar, redirect(&target)).into_response())
 }
 
 pub async fn new_depository(

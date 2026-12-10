@@ -72,7 +72,7 @@ async fn accepts_alphanumeric_postal_codes() {
         )
         .await;
 
-    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(response.status(), StatusCode::OK);
     let stored: String = sqlx::query_scalar(
         "SELECT postal_code FROM addresses WHERE addressable_type = 'Property'            AND addressable_id = (SELECT accountable_id FROM accounts WHERE id = $1)",
     )

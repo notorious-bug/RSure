@@ -199,7 +199,7 @@ async fn updates_address_tab() {
         )
         .await;
 
-    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(response.status(), StatusCode::OK);
     let line1: String = sqlx::query_scalar(
         "SELECT a.line1 FROM addresses a JOIN properties p ON p.id = a.addressable_id \
           JOIN accounts acc ON acc.accountable_id = p.id WHERE acc.id = $1 AND a.addressable_type = 'Property'",

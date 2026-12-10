@@ -11,7 +11,6 @@ use axum::response::{Html as HtmlResponse, IntoResponse, Response};
 use chrono::{NaiveDate, Utc};
 use kernel::AppState;
 use kernel::auth::CurrentUser;
-use kernel::auth::flash::{self, Flash};
 use kernel::db::Db;
 use kernel::hooks::{EntryChange, EntryChanged};
 use kernel::models::AccountableType;
@@ -52,14 +51,6 @@ fn address_value(fields: &Fields, name: &str) -> String {
         .find(|(k, _)| *k == key)
         .map(|(_, v)| v.trim().to_string())
         .unwrap_or_default()
-}
-
-fn redirect(id: Uuid) -> Response {
-    (
-        StatusCode::FOUND,
-        [(header::LOCATION, format!("/accounts/{id}"))],
-    )
-        .into_response()
 }
 
 /// The accountable id of the account `id`, which is the `properties` row and the address owner.
@@ -106,14 +97,44 @@ pub async fn edit_property(
     handlers::edit_of(state, current, KIND, id, headers, query).await
 }
 
+/// `PATCH /properties/:id`. An active property answers with its overview form and the notice; a
+/// draft goes on to its balances step. A refused update answers with Sure's message and a 422.
 pub async fn update_property(
     State(state): State<AppState>,
     current: CurrentUser,
-    headers: HeaderMap,
     Path(id): Path<Uuid>,
     Form(fields): Form<Fields>,
 ) -> Result<Response, kernel::AppError> {
-    handlers::update_of(state, current, headers, KIND, id, fields).await
+    let Some(account) = find_property(&state.db, current.family.id, id).await? else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    match handlers::write_update(&state, &current, KIND, id, &fields).await? {
+        handlers::Written::NotFound => Ok(StatusCode::NOT_FOUND.into_response()),
+        handlers::Written::Refused(_) => {
+            let values = handlers::values_from(&fields);
+            let message = forms::FormMessage::Error("Unable to update property details.");
+            Ok(
+                handlers::render_message(&state, &current, KIND, Some(id), &values, Some(message))
+                    .await,
+            )
+        }
+        handlers::Written::Saved if account.status == "draft" => {
+            Ok(redirect_to(&format!("/properties/{id}/balances")))
+        }
+        handlers::Written::Saved => {
+            let Some(values) =
+                handlers::stored_values(&state.db, current.family.id, KIND, id, &Fields::new())
+                    .await?
+            else {
+                return Ok(StatusCode::NOT_FOUND.into_response());
+            };
+            let message = forms::FormMessage::Notice("Property details updated successfully.");
+            Ok(
+                handlers::render_message(&state, &current, KIND, Some(id), &values, Some(message))
+                    .await,
+            )
+        }
+    }
 }
 
 /// `GET /properties/:id/balances`: the value step of a draft (its purchase price and date), or
@@ -171,11 +192,11 @@ async fn balances_page(
     id: Uuid,
     draft: bool,
     values: &BalanceValues,
-    error: Option<&str>,
+    message: Option<forms::FormMessage<'_>>,
     status: StatusCode,
 ) -> Response {
     let path = format!("/properties/{id}/balances");
-    let form = forms::balances_form(&path, draft, values, error);
+    let form = forms::balances_form(&path, draft, values, message);
     let body = forms::with_property_tabs(id, "value", form);
     let page = forms::form_page(
         state,
@@ -204,7 +225,7 @@ async fn rejected(
         id,
         draft,
         &values,
-        Some(&message),
+        Some(forms::FormMessage::Error(&message)),
         StatusCode::UNPROCESSABLE_ENTITY,
     )
     .await
@@ -227,7 +248,6 @@ fn shown_balance(submitted: &str, saved: Decimal) -> String {
 pub async fn update_balances(
     State(state): State<AppState>,
     current: CurrentUser,
-    headers: HeaderMap,
     Path(id): Path<Uuid>,
     Form(fields): Form<Fields>,
 ) -> Result<Response, kernel::AppError> {
@@ -304,7 +324,7 @@ pub async fn update_balances(
     let currency = (!submitted_currency.is_empty()).then(|| submitted_currency.clone());
 
     let Some(purchase_date) = purchase_date else {
-        return update_market_value(&state, &current, headers, id, edit, (currency, balance)).await;
+        return update_market_value(&state, &current, id, edit, (currency, balance)).await;
     };
     let now = Utc::now().naive_utc();
     let mut tx = state.db.begin().await?;
@@ -379,7 +399,6 @@ pub async fn update_balances(
 async fn update_market_value(
     state: &AppState,
     current: &CurrentUser,
-    headers: HeaderMap,
     id: Uuid,
     edit: accounts::EditFields,
     (currency, balance): (Option<String>, Decimal),
@@ -414,8 +433,25 @@ async fn update_market_value(
             return Ok(StatusCode::UNPROCESSABLE_ENTITY.into_response());
         }
     }
-    let notice = Flash::notice(forms::notice_message("accounts.update.success", KIND));
-    Ok((flash::set(cookies(&headers, state), &notice), redirect(id)).into_response())
+    let Some(account) = find_property(&state.db, current.family.id, id).await? else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    let values = BalanceValues {
+        balance: account.balance.to_string(),
+        currency: account.currency.clone(),
+        purchase_date: String::new(),
+    };
+    let message = forms::FormMessage::Notice("Balance updated successfully.");
+    Ok(balances_page(
+        state,
+        current,
+        id,
+        false,
+        &values,
+        Some(message),
+        StatusCode::OK,
+    )
+    .await)
 }
 
 fn redirect_to(path: &str) -> Response {
@@ -441,28 +477,36 @@ pub async fn address(
         Some(owner) => find_address(&state.db, owner).await?,
         None => AddressValues::default(),
     };
+    let response = address_page(&state, &current, id, &values, None).await;
+    Ok(return_to::store(&state, &headers, &query, response))
+}
+
+/// The address screen of property `id` with `values`, and `message` above its fields.
+async fn address_page(
+    state: &AppState,
+    current: &CurrentUser,
+    id: Uuid,
+    values: &AddressValues,
+    message: Option<forms::FormMessage<'_>>,
+) -> Response {
     let path = format!("/properties/{id}/address");
-    let form = forms::address_form(&path, &values);
+    let form = forms::address_form(&path, values, message);
     let body = forms::with_property_tabs(id, "address", form);
     let page = forms::form_page(
-        &state,
-        &current,
+        state,
+        current,
         KIND,
         "accounts.form.address_title",
         &path,
         body,
     )
     .await;
-    Ok(return_to::store(
-        &state,
-        &headers,
-        &query,
-        HtmlResponse(page.0).into_response(),
-    ))
+    HtmlResponse(page.0).into_response()
 }
 
-/// `PATCH /properties/:id/address`: stores the address for the property. A draft's address step
-/// activates it; either way the page returns to the property.
+/// `PATCH /properties/:id/address`. A draft's address step activates it and goes back to the
+/// return_to the wizard was opened with, which the session kept; it is consumed here, so it cannot
+/// reach a later flow. An active property's address screen answers with its notice.
 pub async fn update_address(
     State(state): State<AppState>,
     current: CurrentUser,
@@ -486,20 +530,13 @@ pub async fn update_address(
         county: address_value(&fields, "county"),
     };
     save_address(&state.db, owner, &values).await?;
-    let draft = account.status == "draft";
-    if draft {
-        activate(&state.db, id).await?;
+    if account.status != "draft" {
+        let message = forms::FormMessage::Notice("Address updated successfully.");
+        return Ok(address_page(&state, &current, id, &values, Some(message)).await);
     }
-    let notice = Flash::notice(forms::notice_message("accounts.update.success", KIND));
-    let jar = flash::set(cookies(&headers, &state), &notice);
-    // Sure's wizard: a draft's address step goes back to the return_to the wizard was opened with,
-    // which the session kept. It is consumed here, so it cannot reach a later flow.
-    let (jar, target) = if draft {
-        let (jar, stored) = return_to::take(jar);
-        (jar, stored.unwrap_or_else(|| format!("/accounts/{id}")))
-    } else {
-        (jar, format!("/accounts/{id}"))
-    };
+    activate(&state.db, id).await?;
+    let (jar, stored) = return_to::take(cookies(&headers, &state));
+    let target = stored.unwrap_or_else(|| format!("/accounts/{id}"));
     if turbo::accepts_stream(&headers) {
         return Ok((jar, turbo::redirect_stream(&target)).into_response());
     }
