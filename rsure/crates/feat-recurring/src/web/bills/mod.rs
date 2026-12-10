@@ -41,9 +41,13 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/bills", get(controller::index))
         .route("/bills/{id}", get(controller::show))
-        .route("/bills/detect", post(controller::detect))
+        // GET on a collection action falls through to `show` in Sure, which 404s on the action's name.
+        .route(
+            "/bills/detect",
+            post(controller::detect).get(controller::not_a_bill),
+        )
         .route(
             "/bills/reset_feed_token",
-            post(controller::reset_feed_token),
+            post(controller::reset_feed_token).get(controller::not_a_bill),
         )
 }

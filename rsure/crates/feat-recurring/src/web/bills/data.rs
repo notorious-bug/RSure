@@ -7,8 +7,8 @@ use std::collections::{BTreeSet, HashMap};
 use chrono::{Datelike, NaiveDate};
 use kernel::db::Db;
 use kernel::models::{
-    AllocationSource, RecurrenceRule, RecurringAllocation, RecurringOccurrence,
-    RecurringPriceChange, RecurringTransaction,
+    AllocationSource, BillType, RecurrenceRule, RecurringAllocation, RecurringOccurrence,
+    RecurringPriceChange, RecurringStatus, RecurringTransaction,
 };
 use kernel::money::Money;
 use rust_decimal::Decimal;
@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use crate::engine::occurrence;
 use crate::web::bills::row::Row;
+use crate::web::recurring_transactions::service::{SeriesView, series_views};
 
 /// How far past today the overview lists open bills (Sure's `payable_occurrences`).
 pub const LIST_HORIZON_DAYS: i64 = 90;
@@ -292,15 +293,22 @@ pub async fn has_transaction_history(db: &Db, family_id: Uuid) -> sqlx::Result<b
     .await
 }
 
-/// The number of suggested series that are bills (not income), and whether there are any.
-pub async fn suggested_series_count(db: &Db, family_id: Uuid) -> sqlx::Result<i64> {
-    sqlx::query_scalar(
-        "SELECT COUNT(*) FROM recurring_transactions \
-         WHERE family_id = $1 AND status = 'suggested' AND bill_type <> 'income'",
-    )
-    .bind(family_id)
-    .fetch_one(db)
-    .await
+/// `accessible_suggested_series.order(next_expected_date: :asc)`: the detected bills still waiting for
+/// a confirm or dismiss, soonest first. Income is reviewed in Settings, so it stays out.
+pub async fn suggested_series(
+    db: &Db,
+    family_id: Uuid,
+    locale: &str,
+) -> sqlx::Result<Vec<SeriesView>> {
+    let mut views: Vec<SeriesView> = series_views(db, family_id, locale)
+        .await?
+        .into_iter()
+        .filter(|view| {
+            view.row.status == RecurringStatus::Suggested && view.row.bill_type != BillType::Income
+        })
+        .collect();
+    views.sort_by_key(|view| view.row.next_expected_date);
+    Ok(views)
 }
 
 /// `Date#year` helper for the rail and the headings.

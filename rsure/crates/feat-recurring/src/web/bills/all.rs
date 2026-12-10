@@ -11,12 +11,15 @@ use kernel::AppError;
 use kernel::auth::CurrentUser;
 use kernel::db::Db;
 use kernel::i18n::{l_date, t, t_with};
-use kernel::models::{BillType, RecurringPriceChange, RecurringStatus, RecurringTransaction};
+use kernel::models::{
+    BillType, RecurrenceRule, RecurringPriceChange, RecurringStatus, RecurringTransaction,
+};
 use kernel::money::Money;
 use rust_decimal::Decimal;
 use ui::ds::pill::Pill;
+use ui::ds::table::{Column, Table};
 use ui::helpers::format_money;
-use ui::html::{Html, escape};
+use ui::html::{Attrs, Html, escape};
 use uuid::Uuid;
 
 use super::data::rows_for;
@@ -27,6 +30,7 @@ use super::row::Row;
 use crate::engine::occurrence_generator::Clock;
 use crate::engine::schedule::Schedule;
 use crate::engine::series;
+use crate::web::recurring_transactions::service::{all_rules, merchant_names};
 
 /// Payment-state filters: read from the current cycle, not from a column.
 const PAYMENT_FILTERS: [&str; 4] = ["overdue", "due", "partial", "paid"];
@@ -61,12 +65,16 @@ pub async fn page(
         series.retain(|row| bill_type_key(row.bill_type) == bill_type);
     }
     if !search.is_empty() {
+        // Sure's ILIKE over the bill's own name and its merchant's name, as a literal substring.
         let needle = search.to_lowercase();
+        let merchants = merchant_names(db, family).await?;
+        let matches = |text: &str| text.to_lowercase().contains(&needle);
         series.retain(|row| {
-            series::display_name(row, None)
-                .unwrap_or_default()
-                .to_lowercase()
-                .contains(&needle)
+            row.name.as_deref().is_some_and(&matches)
+                || row
+                    .merchant_id
+                    .and_then(|id| merchants.get(&id))
+                    .is_some_and(|name| matches(name))
         });
     }
 
@@ -104,9 +112,12 @@ pub async fn page(
                 .then(a.0.amount.cmp(&b.0.amount))
         }),
         "amount" => listed.sort_by_key(|row| std::cmp::Reverse(row.0.amount)),
+        // `order(status: :asc, next_expected_date: :asc)`: the status is a string column, so the
+        // order is the stored value's, alphabetically.
         _ => listed.sort_by(|a, b| {
-            status_rank(a.0.status)
-                .cmp(&status_rank(b.0.status))
+            a.0.status
+                .as_str()
+                .cmp(b.0.status.as_str())
                 .then(a.0.next_expected_date.cmp(&b.0.next_expected_date))
         }),
     }
@@ -147,11 +158,12 @@ pub async fn page(
                 .0
         });
     } else {
-        out.push_str("<div class=\"@container\">");
-        for (row, current) in &listed {
-            out.push_str(&list_row(row, current.as_ref(), today));
-        }
-        out.push_str("</div>");
+        let rules = all_rules(db, family).await?;
+        let items: Vec<Listed> = listed
+            .iter()
+            .map(|(series, current)| Listed::new(series, current.as_ref(), &rules))
+            .collect();
+        out.push_str(&list(items, today));
     }
     out.push_str("</div>");
 
@@ -190,17 +202,6 @@ async fn has_ended(db: &Db, family: Uuid) -> sqlx::Result<bool> {
     .bind(family)
     .fetch_one(db)
     .await
-}
-
-/// Sort rank of a lifecycle status (`order(status: :asc)`): live bills first.
-fn status_rank(status: RecurringStatus) -> u8 {
-    match status {
-        RecurringStatus::Active => 0,
-        RecurringStatus::Suggested => 1,
-        RecurringStatus::Paused => 2,
-        RecurringStatus::Inactive => 3,
-        RecurringStatus::Ended => 4,
-    }
 }
 
 /// The stored key of a bill type (`RecurringTransaction.bill_types`).
@@ -274,31 +275,60 @@ fn filter_form(search: &str, status: &str, bill_type: &str, sort: &str) -> Strin
     )
 }
 
-/// One bill's row: the face, its name over its schedule, the figure and the date or the status, with
-/// the actions menu. A click anywhere on the row opens the drawer.
-fn list_row(series: &RecurringTransaction, current: Option<&Row>, today: NaiveDate) -> String {
-    let row = match current {
-        Some(row) => row.clone(),
-        None => Row::for_series(series),
-    };
-    let name = series_name(series);
-    let amount =
-        format_money(Some(&Money::new(series.amount.abs(), &series.currency))).unwrap_or_default();
+/// One listed bill with what its cells read: its row for the face and tones, and its monthly equivalent
+/// (`monthly_equivalent_amount`, which is the amount itself when the schedule cannot be read).
+#[derive(Clone)]
+struct Listed {
+    series: RecurringTransaction,
+    row: Row,
+    monthly: Decimal,
+    one_off: bool,
+}
+
+impl Listed {
+    fn new(series: &RecurringTransaction, current: Option<&Row>, rules: &[RecurrenceRule]) -> Self {
+        let own: Vec<RecurrenceRule> = rules
+            .iter()
+            .filter(|rule| rule.recurring_transaction_id == series.id)
+            .cloned()
+            .collect();
+        let one_off = series::one_off(series, &own);
+        let amount = series.amount.abs();
+        let monthly = match Schedule::from_row(series, &own) {
+            Ok(schedule) => series::monthly_equivalent_amount(amount, one_off, &schedule),
+            Err(_) => amount,
+        };
+        Listed {
+            series: series.clone(),
+            row: current.cloned().unwrap_or_else(|| Row::for_series(series)),
+            monthly,
+            one_off,
+        }
+    }
+}
+
+/// `bills/all.html.erb`'s list: the same rows as a phone list below `@2xl` and as the desktop table from
+/// there up, the two swapped by the container width.
+fn list(items: Vec<Listed>, today: NaiveDate) -> String {
+    let phone: String = items.iter().map(|item| phone_row(item, today)).collect();
+    format!(
+        "<div class=\"@container\"><div class=\"@2xl:hidden\">{phone}</div>{table}</div>",
+        table = desktop_table(items, today).0,
+    )
+}
+
+/// The phone row: the face, the name over its schedule, the figure and the date or the status, with the
+/// actions menu. A click anywhere on the row opens the drawer.
+fn phone_row(item: &Listed, today: NaiveDate) -> String {
+    let series = &item.series;
+    let amount = money_text(&Money::new(series.amount.abs(), &series.currency));
     let trailing = if series.status == RecurringStatus::Active {
         format!(
             "<p class=\"text-xs text-secondary\">{}</p>",
             escape(&helper::upcoming_date(series.next_expected_date, today))
         )
     } else {
-        let pill = Pill::new()
-            .label(&t(&format!(
-                "recurring_transactions.status.{}",
-                series.status.as_str()
-            )))
-            .tone("neutral")
-            .marker(false)
-            .render();
-        format!("<p class=\"text-xs\">{}</p>", pill.0)
+        format!("<p class=\"text-xs\">{}</p>", status_pill(series).0)
     };
     format!(
         "<div class=\"flex items-center gap-3 py-3\" data-controller=\"clickable-row\" \
@@ -318,15 +348,116 @@ fn list_row(series: &RecurringTransaction, current: Option<&Row>, today: NaiveDa
           </a>\
           <div class=\"shrink-0\">{menu}</div>\
         </div>",
-        href = escape(&partials::bill_drawer_path(series.id, None)),
-        avatar = partials::series_avatar(&row),
-        tone = helper::series_tone(&row),
-        name = escape(&name),
-        subline = escape(&helper::series_subline(&row)),
-        amount_tone = helper::series_amount_tone(&row),
+        href = escape(&bill_path(series)),
+        avatar = partials::series_avatar(&item.row),
+        tone = helper::series_tone(&item.row),
+        name = escape(&series_name(series)),
+        subline = escape(&helper::series_subline(&item.row)),
+        amount_tone = helper::series_amount_tone(&item.row),
         amount = escape(&amount),
-        menu = partials::series_menu(&row).0,
+        menu = partials::series_menu(&item.row).0,
     )
+}
+
+/// `DS::Table` of the All view, `@2xl` and up: name, next due, amount and the actions menu. Each row is
+/// a clickable row that opens the drawer.
+fn desktop_table(items: Vec<Listed>, today: NaiveDate) -> Html {
+    Table::new(items)
+        .column(
+            Column::new(&t("bills.all.col_name"), |item: &Listed, _| {
+                Html(format!(
+                    "<div class=\"flex items-center gap-3 @lg:gap-4\">{avatar}\
+                       <div class=\"min-w-0\">\
+                         <a href=\"{href}\" data-turbo-frame=\"drawer\" data-turbo-prefetch=\"false\" \
+                           data-clickable-row-target=\"link\" \
+                           class=\"block truncate font-medium {tone} hover:underline\">{name}</a>\
+                         <p class=\"text-xs text-secondary truncate\">{subline}</p>\
+                       </div>\
+                     </div>",
+                    avatar = partials::series_avatar(&item.row),
+                    href = escape(&bill_path(&item.series)),
+                    tone = helper::series_tone(&item.row),
+                    name = escape(&series_name(&item.series)),
+                    subline = escape(&helper::series_subline(&item.row)),
+                ))
+            })
+            .class("w-full max-w-0"),
+        )
+        .column(
+            Column::new(&t("bills.all.col_next"), move |item: &Listed, _| {
+                if item.series.status == RecurringStatus::Active {
+                    Html::text(helper::upcoming_date(item.series.next_expected_date, today))
+                } else {
+                    status_pill(&item.series)
+                }
+            })
+            .class("text-secondary"),
+        )
+        .column(
+            Column::new(&t("bills.all.col_amount"), |item: &Listed, _| {
+                let amount = money_text(&Money::new(item.series.amount.abs(), &item.series.currency));
+                let mut out = format!(
+                    "<span class=\"font-medium {tone}\">{amount}</span>",
+                    tone = helper::series_amount_tone(&item.row),
+                    amount = escape(&amount),
+                );
+                let plain = item.series.amount.abs();
+                if !item.one_off && item.monthly != plain {
+                    out.push_str(&format!(
+                        "<p class=\"text-xs text-secondary\">{}</p>",
+                        escape(&t_with(
+                            "bills.all.monthly_equivalent",
+                            &[("amount", &money_text(&Money::new(item.monthly, &item.series.currency)))],
+                        )),
+                    ));
+                }
+                Html(out)
+            })
+            .numeric()
+            .class("privacy-sensitive"),
+        )
+        .column(
+            Column::new(&t("bills.all.col_actions"), |item: &Listed, _| {
+                partials::series_menu(&item.row)
+            })
+            .align("right"),
+        )
+        .inset()
+        .label(&t("bills.views.all"))
+        .class("hidden @2xl:block")
+        .row_opts(|_| {
+            Attrs::new()
+                .data("controller", "clickable-row")
+                .data("action", "click->clickable-row#open")
+        })
+        .render()
+}
+
+/// `DS::Pill` of a series that is not active: the status word, toned by status.
+fn status_pill(series: &RecurringTransaction) -> Html {
+    let tone = match series.status {
+        RecurringStatus::Active => "success",
+        RecurringStatus::Suggested => "warning",
+        _ => "neutral",
+    };
+    Pill::new()
+        .label(&t(&format!(
+            "recurring_transactions.status.{}",
+            series.status.as_str()
+        )))
+        .tone(tone)
+        .marker(false)
+        .render()
+}
+
+/// The bill's own page path (`bill_path(series)`).
+fn bill_path(series: &RecurringTransaction) -> String {
+    format!("/bills/{}", series.id)
+}
+
+/// A money value as the lists print it.
+fn money_text(money: &Money) -> String {
+    format_money(Some(money)).unwrap_or_default()
 }
 
 /// The subscription rollup: the monthly and yearly cost of the active subscriptions, and how many there

@@ -158,6 +158,16 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) || !text.is_ascii() {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&text[index..index + 2], 16).ok())
+        .collect()
+}
+
 fn mac_for(secret: &str) -> Hmac<Sha256> {
     // Sure derives the verifier key from the app secret and the purpose; HMAC takes keys of any length.
     let mut key_mac =
@@ -184,9 +194,11 @@ pub fn token_for(secret: &str, user_id: Uuid, family_token: &str) -> String {
 /// Checks a feed token and returns the member and stamp it names; `None` for a forged or old token.
 pub fn verify(secret: &str, token: &str) -> Option<(Uuid, String)> {
     let (payload, signature) = token.rsplit_once("--")?;
-    if sign(secret, payload) != signature {
-        return None;
-    }
+    // Constant-time comparison (`ActiveSupport::SecurityUtils.secure_compare` in Sure).
+    let signature = unhex(signature)?;
+    let mut mac = mac_for(secret);
+    mac.update(payload.as_bytes());
+    mac.verify_slice(&signature).ok()?;
     let decoded = URL_SAFE_NO_PAD.decode(payload).ok()?;
     let value: serde_json::Value = serde_json::from_slice(&decoded).ok()?;
     let items = value.as_array()?;

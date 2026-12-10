@@ -10,7 +10,7 @@ mod form;
 mod helper;
 mod http;
 pub(crate) mod service;
-mod views;
+pub(crate) mod views;
 
 pub(crate) use controller::{clock_for, internal, not_found};
 pub(crate) use http::{back_or, redirect};

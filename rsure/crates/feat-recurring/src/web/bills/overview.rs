@@ -24,6 +24,8 @@ use crate::engine::occurrence::DerivedState;
 use crate::engine::paycheck_planner::Period;
 use crate::engine::price_change;
 use crate::web::bills::BILLS_PATH;
+use crate::web::recurring_transactions::service::SeriesView;
+use crate::web::recurring_transactions::views::suggested_series as suggested_series_strip;
 
 /// Enough to answer "what happens next" without becoming a second bill list.
 pub const NEXT_UP_LIMIT: usize = 4;
@@ -84,7 +86,8 @@ pub struct Overview {
     pub currency: String,
     pub detected_awaiting_review: i64,
     pub has_history: bool,
-    pub suggested_series_count: i64,
+    /// `@suggested_series`: detected bills awaiting a confirm or dismiss, soonest first.
+    pub suggested_series: Vec<SeriesView>,
     pub overdue: Vec<Row>,
     pub month_rows: Vec<Row>,
     pub later: Vec<Row>,
@@ -544,7 +547,7 @@ pub fn render(overview: &Overview) -> Html {
     }
 
     if bill_rows_empty {
-        if overview.suggested_series_count == 0 {
+        if overview.suggested_series.is_empty() {
             body.push_str(&empty_state(overview));
         }
     } else {
@@ -552,6 +555,9 @@ pub fn render(overview: &Overview) -> Html {
     }
 
     body.push_str(&review_queue(overview, ctx));
+    if !overview.suggested_series.is_empty() {
+        body.push_str(&suggested_series_strip(&overview.suggested_series, false).0);
+    }
 
     if !overview.notices.is_empty() {
         body.push_str(&notices(overview));
