@@ -10,6 +10,7 @@
 pub mod auto_match;
 pub mod candidates;
 pub mod creator;
+mod exchange_rate;
 pub mod helpers;
 pub mod matcher;
 mod matches;
@@ -27,6 +28,7 @@ pub fn routes() -> axum::Router<AppState> {
     axum::Router::new()
         .merge(transfers::routes())
         .merge(matches::routes())
+        .merge(exchange_rate::routes())
 }
 
 pub fn register_jobs(registry: &mut kernel::jobs::Registry) {
