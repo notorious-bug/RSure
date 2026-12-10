@@ -38,6 +38,44 @@ pub struct Row {
 }
 
 impl Row {
+    /// The schedule-only row of a bill with no open cycle (the drawer's summary reads the schedule from
+    /// it): a stand-in cycle due on the series' next expected date, never listed or paid.
+    pub fn for_series(series: &RecurringTransaction) -> Row {
+        let due_on = series.next_expected_date;
+        let occurrence = RecurringOccurrence {
+            id: uuid::Uuid::nil(),
+            closed_at: None,
+            closed_source: None,
+            created_at: series.created_at,
+            currency: series.currency.clone(),
+            due_on,
+            expected_amount: None,
+            family_id: series.family_id,
+            notes: None,
+            original_due_on: due_on,
+            recurring_transaction_id: series.id,
+            snoozed_until: None,
+            status: OccurrenceStatus::Scheduled,
+            updated_at: series.updated_at,
+        };
+        Row {
+            occurrence,
+            series: series.clone(),
+            merchant_name: None,
+            account_name: None,
+            rules: Vec::new(),
+            price_changes: Vec::new(),
+            expected: series.amount.abs(),
+            confirmed: Decimal::ZERO,
+            paid_count: 0,
+            converted_expected: None,
+            converted_remaining: None,
+            converted_paid: None,
+        }
+    }
+}
+
+impl Row {
     /// `effective_due_on`: the snoozed date when a snooze moved it past the due date.
     pub fn effective_due_on(&self) -> NaiveDate {
         occurrence::effective_due_on(self.occurrence.due_on, self.occurrence.snoozed_until)

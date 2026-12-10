@@ -1,4 +1,4 @@
-//! Port of Sure's `test/controllers/bills_feeds_controller_test.rb` (WS-23b, task P2c).
+﻿//! Port of Sure's `test/controllers/bills_feeds_controller_test.rb` (WS-23b, task P2c).
 //!
 //! The feed token is not Rails' `message_verifier`: it is an HMAC over `[member, stamp]` under a key
 //! derived from the app secret (see `bills_feed`). The observable behaviour is the same: a member's
@@ -69,8 +69,7 @@ impl Ctx {
 async fn a_member_token_serves_the_feed_without_a_session() {
     let ctx = setup().await;
 
-    let response = anonymous_get(
-        &ctx.app,
+    let response = anonymous_get(&ctx.app.state,
         &format!("/bills_feed/{}", ctx.token_for(ctx.user)),
     )
     .await;
@@ -85,7 +84,7 @@ async fn a_member_token_serves_the_feed_without_a_session() {
 async fn an_unknown_token_is_not_found() {
     let ctx = setup().await;
 
-    let response = anonymous_get(&ctx.app, "/bills_feed/nonsense").await;
+    let response = anonymous_get(&ctx.app.state, "/bills_feed/nonsense").await;
 
     assert_eq!(StatusCode::NOT_FOUND, status(&response));
 }
@@ -98,7 +97,7 @@ async fn an_old_style_signed_token_no_longer_works() {
     let old_payload = base64_url(&format!("\"{}\"", ctx.family));
     let old_style = format!("{old_payload}--{}", "0".repeat(64));
 
-    let response = anonymous_get(&ctx.app, &format!("/bills_feed/{old_style}")).await;
+    let response = anonymous_get(&ctx.app.state, &format!("/bills_feed/{old_style}")).await;
 
     assert_eq!(StatusCode::NOT_FOUND, status(&response));
 }
@@ -113,7 +112,7 @@ fn base64_url(text: &str) -> String {
 async fn the_raw_family_secret_is_not_itself_a_feed_token() {
     let ctx = setup().await;
 
-    let response = anonymous_get(&ctx.app, &format!("/bills_feed/{}", ctx.family_token)).await;
+    let response = anonymous_get(&ctx.app.state, &format!("/bills_feed/{}", ctx.family_token)).await;
 
     assert_eq!(StatusCode::NOT_FOUND, status(&response));
 }
@@ -132,11 +131,10 @@ async fn resetting_the_token_revokes_every_member_url_and_freshly_minted_ones_wo
         .await
         .expect("token reset");
 
-    let response = anonymous_get(&ctx.app, &format!("/bills_feed/{old_token}")).await;
+    let response = anonymous_get(&ctx.app.state, &format!("/bills_feed/{old_token}")).await;
     assert_eq!(StatusCode::NOT_FOUND, status(&response));
 
-    let response = anonymous_get(
-        &ctx.app,
+    let response = anonymous_get(&ctx.app.state,
         &format!("/bills_feed/{}", ctx.token_for(ctx.user)),
     )
     .await;
@@ -151,11 +149,11 @@ async fn a_retained_url_stops_working_when_the_member_opts_out_of_preview() {
     let token = ctx.token_for(ctx.user);
 
     set_preview(&ctx.app.db, ctx.user, false).await;
-    let response = anonymous_get(&ctx.app, &format!("/bills_feed/{token}")).await;
+    let response = anonymous_get(&ctx.app.state, &format!("/bills_feed/{token}")).await;
     assert_eq!(StatusCode::NOT_FOUND, status(&response));
 
     set_preview(&ctx.app.db, ctx.user, true).await;
-    let response = anonymous_get(&ctx.app, &format!("/bills_feed/{token}")).await;
+    let response = anonymous_get(&ctx.app.state, &format!("/bills_feed/{token}")).await;
     assert_eq!(StatusCode::OK, status(&response));
 }
 
@@ -165,7 +163,7 @@ async fn the_feed_honors_the_family_recurring_switch() {
     let token = ctx.token_for(ctx.user);
     set_recurring_disabled(&ctx.app.db, ctx.family, true).await;
 
-    let response = anonymous_get(&ctx.app, &format!("/bills_feed/{token}")).await;
+    let response = anonymous_get(&ctx.app.state, &format!("/bills_feed/{token}")).await;
 
     assert_eq!(StatusCode::NOT_FOUND, status(&response));
 }

@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum_extra::extract::cookie::SignedCookieJar;
@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use super::data;
 use super::overview::{self, Notice, NoticeKind, Overview};
-use super::{BILLS_PATH, all, calendar, drawer, history, paycheck};
+use super::{BILLS_PATH, ClockOverride, all, calendar, drawer, history, paycheck};
 use crate::engine::occurrence_generator::{Clock, OccurrenceGenerator};
 use crate::engine::paycheck_planner::{PaycheckPlanner, Period};
 use crate::engine::pipeline::Pipeline;
@@ -30,6 +30,18 @@ use crate::web::occurrences::{family_clock, page, recurring_guard, redirect};
 
 /// Six covers a month of weekly paydays with room for a leading bridge.
 pub const PAY_PERIOD_LIMIT: usize = 6;
+
+/// The clock of the request: the family's day, or the day a test travelled to (`travel_to`).
+pub fn clock_at(current: &CurrentUser, over: Option<&ClockOverride>) -> Clock {
+    let travelled = over.and_then(|over| over.0.read().ok().and_then(|now| *now));
+    match travelled {
+        Some(now) => Clock {
+            today: now.date(),
+            now,
+        },
+        None => family_clock(current),
+    }
+}
 
 /// The page's internal failure, answered as a server error.
 pub(crate) fn internal<E: std::error::Error + Send + Sync + 'static>(error: E) -> AppError {
@@ -62,6 +74,7 @@ pub async fn index(
     current: CurrentUser,
     jar: SignedCookieJar,
     Query(query): Query<Vec<(String, String)>>,
+    travel: Option<Extension<ClockOverride>>,
 ) -> Result<Response, AppError> {
     if let Some(response) = recurring_guard(&current, jar.clone()) {
         return Ok(response);
@@ -70,7 +83,7 @@ pub async fn index(
     if view == "subscriptions" {
         return Ok(redirect("/bills?q%5Bbill_type%5D=subscription&view=all"));
     }
-    let clock = family_clock(&current);
+    let clock = clock_at(&current, travel.as_ref().map(|travel| &travel.0));
     materialize_missing(&state.db, &current, clock).await?;
 
     let (path, body) = match view.as_str() {
@@ -102,11 +115,12 @@ pub async fn show(
     Path(id): Path<Uuid>,
     Query(query): Query<Vec<(String, String)>>,
     headers: HeaderMap,
+    travel: Option<Extension<ClockOverride>>,
 ) -> Result<Response, AppError> {
     if let Some(response) = recurring_guard(&current, jar.clone()) {
         return Ok(response);
     }
-    let clock = family_clock(&current);
+    let clock = clock_at(&current, travel.as_ref().map(|travel| &travel.0));
     let Some(series) = series_of_family(&state.db, current.family.id, id).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
@@ -145,9 +159,10 @@ pub async fn detect(
     State(state): State<AppState>,
     current: CurrentUser,
     jar: SignedCookieJar,
+    travel: Option<Extension<ClockOverride>>,
 ) -> Result<Response, AppError> {
     let family = current.family.id;
-    let clock = family_clock(&current);
+    let clock = clock_at(&current, travel.as_ref().map(|travel| &travel.0));
     let before = suggested_bill_ids(&state.db, family).await?;
     let result = Pipeline::new(&state.db, family, clock)
         .run_with_lock(true)

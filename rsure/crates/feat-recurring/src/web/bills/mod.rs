@@ -16,12 +16,20 @@ pub mod pay_period_marker;
 pub mod paycheck;
 pub mod row;
 
+use std::sync::{Arc, RwLock};
+
 use axum::Router;
 use axum::routing::{get, post};
+use chrono::NaiveDateTime;
 use kernel::AppState;
 
 /// Where the bills overview lives (`bills_path`).
 pub const BILLS_PATH: &str = "/bills";
+
+/// Sure's `travel_to` for tests: when a test layer installs one, the bills pages read their day from
+/// it instead of the wall clock. Production never installs it, so the pages keep reading the clock.
+#[derive(Debug, Clone, Default)]
+pub struct ClockOverride(pub Arc<RwLock<Option<NaiveDateTime>>>);
 
 /// The bills routes: `index`, `show` (the drawer), `detect` and `reset_feed_token`.
 pub fn routes() -> Router<AppState> {
