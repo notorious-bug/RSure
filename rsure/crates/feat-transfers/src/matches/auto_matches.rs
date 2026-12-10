@@ -74,7 +74,7 @@ pub(super) async fn index(
         .await?;
 
     let today = chrono::Utc::now().date_naive();
-    let body = index_body(&current, &rows, total, today);
+    let body = index_body(&current, &rows, total, today, page_number);
     Ok(settings_page(&state, &current, &headers, body).await)
 }
 
@@ -248,7 +248,13 @@ pub(super) async fn bulk_update(
 }
 
 /// The page: the toggle card and the pending-transfer table with its bulk actions.
-fn index_body(current: &CurrentUser, rows: &[PendingRow], total: i64, today: NaiveDate) -> Html {
+fn index_body(
+    current: &CurrentUser,
+    rows: &[PendingRow],
+    total: i64,
+    today: NaiveDate,
+    page_number: i64,
+) -> Html {
     let enabled = !current.family.auto_match_transfers_disabled;
     let toggle = ui::ds::controls::Toggle::new("auto_match_transfers_enabled")
         .name("toggle_display")
@@ -261,6 +267,21 @@ fn index_body(current: &CurrentUser, rows: &[PendingRow], total: i64, today: Nai
             .0
     } else {
         let body: String = rows.iter().map(|row| row_html(row, today)).collect();
+        let pagy = ui::pagination::Pagy::new(
+            u64::try_from(total).unwrap_or(0),
+            u32::try_from(page_number).unwrap_or(1),
+            PER_PAGE as u32,
+        );
+        let pagination = if pagy.last() > 1 {
+            format!(
+                "<div class=\"px-2 py-2\">{}</div>",
+                ui::pagination::Pagination::new(pagy)
+                    .path("/auto_matches")
+                    .render()
+            )
+        } else {
+            String::new()
+        };
         format!(
             "<div class=\"rounded-xl bg-container-inset space-y-1 p-1\" data-controller=\"auto-match-bulk-select\">\
              <div class=\"flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-secondary uppercase\">\
@@ -282,7 +303,7 @@ fn index_body(current: &CurrentUser, rows: &[PendingRow], total: i64, today: Nai
              data-action=\"auto-match-bulk-select#toggleAll\" aria-label=\"{select_all}\"></th>\
              <th class=\"text-left py-3 px-2\">{from}</th><th class=\"text-left py-3 px-2\">{to}</th>\
              <th class=\"text-left py-3 px-2\">{date}</th><th class=\"text-right py-3 px-2\">{actions}</th>\
-             </tr></thead><tbody>{body}</tbody></table></div></div>",
+             </tr></thead><tbody>{body}</tbody></table></div>{pagination}</div>",
             title = escape(&t("auto_matches.title")),
             separator = escape(&t("auto_matches.table.separator")),
             total = total,
@@ -296,6 +317,7 @@ fn index_body(current: &CurrentUser, rows: &[PendingRow], total: i64, today: Nai
             actions = escape(&t("auto_matches.table.actions")),
             csrf = csrf_field(),
             body = body,
+            pagination = pagination,
         )
     };
     Html(format!(

@@ -11,6 +11,7 @@ fn redacted() -> insta::Settings {
         r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
         "[uuid]",
     );
+    settings.add_filter(r"tailwind-[0-9a-f]+\.css", "tailwind-[hash].css");
     settings.add_filter(r"\d{4}-\d{2}-\d{2}", "[date]");
     settings.add_filter(r#"value="[A-Za-z0-9+/=_-]{40,}""#, r#"value="[token]""#);
     settings.add_filter(

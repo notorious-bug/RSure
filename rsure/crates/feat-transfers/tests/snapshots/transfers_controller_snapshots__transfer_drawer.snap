@@ -1,10 +1,9 @@
 ---
 source: crates/feat-transfers/tests/transfers_controller_snapshots.rs
-assertion_line: 39
 expression: html
 ---
 <!DOCTYPE html>
-<html lang="en" data-theme="system" data-controller="theme viewport" data-theme-user-preference-value="system" class="h-[var(--app-height, 100dvh)] text-primary bg-surface overflow-hidden overscroll-none font-sans "><head><title>Overview</title><meta name="csrf-param" content="authenticity_token" /><meta name="csrf-token" content="[token]" /><link rel="stylesheet" href="/assets/tailwind-dc29d2d5.css" data-turbo-track="reload" /><link rel="stylesheet" href="/assets/hotwire_combobox-7cd5cc65.css" /><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover"><script nonce="">
+<html lang="en" data-theme="system" data-controller="theme viewport" data-theme-user-preference-value="system" class="h-[var(--app-height, 100dvh)] text-primary bg-surface overflow-hidden overscroll-none font-sans "><head><title>Overview</title><meta name="csrf-param" content="authenticity_token" /><meta name="csrf-token" content="[token]" /><link rel="stylesheet" href="/assets/tailwind-[hash].css" data-turbo-track="reload" /><link rel="stylesheet" href="/assets/hotwire_combobox-7cd5cc65.css" /><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover"><script nonce="">
     (function () {
       var apply = function () {
         var open = { left: true, right: false };
