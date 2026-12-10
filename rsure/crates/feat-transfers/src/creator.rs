@@ -463,7 +463,7 @@ impl Creator {
 
 /// `Money::exchange_to`'s stored-rate lookup, inside the caller's connection: the rate for the
 /// day, or the nearest earlier one within the lookback window (`kernel::fx::find_rate`).
-async fn stored_rate(
+pub(crate) async fn stored_rate(
     conn: &mut PgConnection,
     from: &str,
     to: &str,
