@@ -1915,6 +1915,254 @@ async fn notices_surface_trials_renewals_and_price_changes() {
     assert!(html.contains("changed price"));
 }
 
+// Notices speak for the bills the overview lists: ended and income series raise no price notice.
+#[tokio::test]
+async fn ended_and_income_series_raise_no_price_notice() {
+    let s = setup().await;
+    let family = s.family;
+    let old = s
+        .bills
+        .create_bill(family, "Old Streaming", dec("20"), |row| {
+            row.status = RecurringStatus::Ended;
+        })
+        .await;
+    s.bills
+        .price_change_on(old.id, s.bills.today() - chrono::Duration::days(5), dec("15"), dec("20"), "detected")
+        .await;
+    let payroll = s
+        .bills
+        .create_bill(family, "ACME PAYROLL", dec("-2400"), |row| {
+            row.bill_type = BillType::Income;
+        })
+        .await;
+    s.bills
+        .price_change_on(payroll.id, s.bills.today() - chrono::Duration::days(5), dec("-2300"), dec("-2400"), "detected")
+        .await;
+
+    let html = body(s.client.get("/bills").await).await;
+
+    assert!(html.contains(&t("bills.index.empty.title")));
+    assert!(!html.contains("changed price"));
+}
+
+#[tokio::test]
+async fn reset_feed_token_rotates_the_family_token_and_returns_to_the_calendar() {
+    let s = setup().await;
+    let old_token = feat_recurring::web::bills_feed::ensure_token(&s.bills.db, s.family)
+        .await
+        .expect("a feed token");
+
+    let response = s.client.post("/bills/reset_feed_token", "").await;
+
+    assert_eq!(StatusCode::FOUND, status(&response));
+    assert_eq!("/bills?view=calendar", location(&response));
+    assert_eq!(Some(t("bills.reset_feed_token.done")), s.client.notice());
+    let new_token = feat_recurring::web::bills_feed::ensure_token(&s.bills.db, s.family)
+        .await
+        .expect("a feed token");
+    assert_ne!(old_token, new_token);
+}
+
+// Sure's GET falls through to `show` (id "reset_feed_token") and 404s. The port's reset route is
+// POST-only, so GET is answered 405; in both the reset action is never reached.
+#[tokio::test]
+async fn reset_feed_token_refuses_get() {
+    let s = setup().await;
+
+    let response = s.client.get("/bills/reset_feed_token").await;
+
+    assert_eq!(StatusCode::METHOD_NOT_ALLOWED, status(&response));
+}
+
+// AI prompts and the review button are out of scope for the Rust port (WS-23b is the bills core).
+#[tokio::test]
+#[ignore = "out of scope (AI): the review button and AI prompts"]
+async fn a_page_without_bill_rows_shows_the_empty_state_not_the_month_pulse_or_the_ai_prompts() {}
+
+// A cancellation date does not stop the schedule; the drawer admits that and offers the action that stops it.
+#[tokio::test]
+async fn a_cancelled_but_still_scheduled_bill_says_so_with_the_action_that_stops_it() {
+    let s = setup().await;
+    let family = s.family;
+    let cancelled = s.bills.today() - chrono::Duration::days(3);
+    let bill = s
+        .bills
+        .create_bill(family, "Streamly", dec("15"), |row| {
+            row.bill_type = BillType::Subscription;
+            row.cancelled_on = Some(cancelled);
+        })
+        .await;
+
+    let html = body(
+        s.client
+            .get_frame(&format!("/bills/{}?display=drawer", bill.id))
+            .await,
+    )
+    .await;
+
+    assert!(html.contains(&kernel::i18n::t_with(
+        "bills.cancelled_still_scheduled",
+        &[("date", &kernel::i18n::l_date(cancelled, "short"))]
+    )));
+    assert!(html.contains(&format!("/recurring_transactions/{}/toggle_status", bill.id)));
+}
+
+#[tokio::test]
+async fn a_paused_bill_does_not_repeat_the_cancellation_notice() {
+    let s = setup().await;
+    let family = s.family;
+    let cancelled = s.bills.today() - chrono::Duration::days(3);
+    let bill = s
+        .bills
+        .create_bill(family, "Streamly", dec("15"), |row| {
+            row.bill_type = BillType::Subscription;
+            row.cancelled_on = Some(cancelled);
+            row.status = RecurringStatus::Paused;
+        })
+        .await;
+
+    let html = body(
+        s.client
+            .get_frame(&format!("/bills/{}?display=drawer", bill.id))
+            .await,
+    )
+    .await;
+
+    assert!(!html.contains(&kernel::i18n::t_with(
+        "bills.cancelled_still_scheduled",
+        &[("date", &kernel::i18n::l_date(cancelled, "short"))]
+    )));
+}
+
+// The row carries one line of context, so the paid-from account shows only when it tells rows apart.
+#[tokio::test]
+async fn the_paid_from_account_is_quiet_when_every_bill_uses_the_same_one() {
+    let s = setup().await;
+    let family = s.family;
+    s.bills.create_bill(family, "Netflix", dec("15.99"), |_| {}).await;
+    s.bills.create_bill(family, "Spotify", dec("11.99"), |_| {}).await;
+
+    let html = body(s.client.get("/bills").await).await;
+
+    let depository = account_name(&s.bills.db, label("depository")).await;
+    assert!(
+        !html.contains(&t_with_account("bills.paid_from", &depository)),
+        "repeating one account name down every row says nothing"
+    );
+}
+
+#[tokio::test]
+async fn the_paid_from_account_returns_as_soon_as_it_tells_rows_apart() {
+    let s = setup().await;
+    let family = s.family;
+    s.bills.create_bill(family, "Netflix", dec("15.99"), |_| {}).await;
+    s.bills
+        .create_bill_on(family, "Amex bill", dec("40"), Some(label("credit_card")), |_| {})
+        .await;
+
+    let html = body(s.client.get("/bills").await).await;
+
+    let depository = account_name(&s.bills.db, label("depository")).await;
+    let card = account_name(&s.bills.db, label("credit_card")).await;
+    assert!(html.contains(&t_with_account("bills.paid_from", &depository)));
+    assert!(html.contains(&t_with_account("bills.paid_from", &card)));
+}
+
+// Autopay is a state on the bill's line, not a row action; the portal is one tap away in the drawer.
+#[tokio::test]
+async fn autopay_reads_on_the_bills_line_rather_than_in_the_action_slot() {
+    let s = setup().await;
+    let family = s.family;
+    let bill = s
+        .bills
+        .create_bill(family, "Netflix", dec("15.99"), |row| {
+            row.autopay = true;
+            row.payment_url = Some("https://example.com/pay".to_owned());
+        })
+        .await;
+
+    let html = body(s.client.get("/bills").await).await;
+    assert!(html.contains(&t("recurring_transactions.pay_action.autopay")));
+    assert!(!html.contains("refresh-cw"), "autopay is a state; the row's action belongs to a verb");
+    assert!(
+        !html.contains("https://example.com/pay"),
+        "an autopay bill on schedule needs nothing from you, so its row offers no portal"
+    );
+
+    let html = body(
+        s.client
+            .get_frame(&format!("/bills/{}?display=drawer", bill.id))
+            .await,
+    )
+    .await;
+    assert!(html.contains("https://example.com/pay"), "the portal stays one tap away");
+}
+
+#[tokio::test]
+#[ignore = "asserts the DS::Table cell and row-text classes; the port renders one responsive row list"]
+async fn an_autopay_row_recedes_through_its_text_colour_not_opacity() {}
+
+// Pause, inactive and paused were three words for one thing; the filter asks for what Pause writes.
+#[tokio::test]
+async fn a_bill_you_paused_is_findable_under_paused() {
+    let s = setup().await;
+    let family = s.family;
+    let bill = s.bills.create_bill(family, "Gym", dec("40"), |_| {}).await;
+    let response = s
+        .client
+        .post(&format!("/recurring_transactions/{}/toggle_status", bill.id), "")
+        .await;
+    assert!(status(&response).is_redirection());
+    assert_eq!(
+        RecurringStatus::Inactive,
+        s.bills.series(bill.id).await.status,
+        "premise: the Pause button stores inactive, not paused"
+    );
+
+    let html = body(s.client.get("/bills?view=all&q%5Bstatus%5D=paused").await).await;
+
+    assert!(html.contains("Gym"), "the filter has to ask for what the button actually writes");
+}
+
+#[tokio::test]
+async fn the_word_for_a_paused_bill_is_the_same_everywhere_the_user_sees_it() {
+    let s = setup().await;
+    let family = s.family;
+    let bill = s.bills.create_bill(family, "Gym", dec("40"), |_| {}).await;
+    s.client
+        .post(&format!("/recurring_transactions/{}/toggle_status", bill.id), "")
+        .await;
+
+    // The badge, the filter option and the confirmation all have to agree. "Pause" stays the verb on the
+    // button; "Paused" is the state.
+    let state = t("recurring_transactions.status.inactive");
+    assert_eq!("Paused", state);
+    assert_eq!(state, t("bills.all.status_filters.paused"));
+    assert!(t("recurring_transactions.marked_inactive").contains(&state));
+}
+
+// toggle_status is shared with Settings > Recurring, which manages income and transfers too.
+#[tokio::test]
+async fn the_pause_confirmation_does_not_assume_the_record_is_a_bill() {
+    for key in [
+        "recurring_transactions.marked_inactive",
+        "recurring_transactions.marked_active",
+    ] {
+        let text = t(key);
+        assert!(
+            !text.to_lowercase().contains("bill"),
+            "{key} is shown on the shared Recurring surface as well as Bills"
+        );
+    }
+}
+
+// `ended` only comes from dismissing a suggestion, so it is labelled for what produced it.
+#[tokio::test]
+async fn the_status_filter_does_not_offer_words_for_states_nobody_can_reach() {
+    assert_eq!("Dismissed", t("bills.all.status_filters.ended"));
+    assert_eq!("Dismissed", t("recurring_transactions.status.ended"));
+}
+
 #[tokio::test]
 async fn overdue_bills_are_lifted_out_of_the_month_list_into_their_own_section() {
     let s = setup().await;
