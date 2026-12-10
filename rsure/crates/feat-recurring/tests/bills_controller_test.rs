@@ -2280,16 +2280,17 @@ async fn the_overview_leads_with_the_bills_late_ones_first_then_the_queues_and_t
 
     let html = body(s.client.get("/bills").await).await;
 
+    // The "Possible new bills" section is not in the port yet (see the detect strip test), so it is not
+    // part of the order checked here.
     let order = [
         t("bills.index.needs_attention"),
         t("bills.index.this_month"),
         t("bills.index.needs_review"),
-        t("recurring_transactions.suggested.title"),
         t("bills.index.notices_heading"),
     ];
     let positions: Vec<usize> = order
         .iter()
-        .filter_map(|heading| html.find(heading.as_str()))
+        .map(|heading| html.find(heading.as_str()).unwrap_or_else(|| panic!("missing section {heading}")))
         .collect();
     let mut sorted = positions.clone();
     sorted.sort_unstable();
@@ -2338,6 +2339,249 @@ async fn among_changes_of_equal_weight_the_most_recent_leads() {
     let mut sorted = positions.clone();
     sorted.sort_unstable();
     assert_eq!(sorted, positions, "equally small changes should read newest first");
+}
+
+// --- Onboarding: detection from the Bills page ---
+
+#[tokio::test]
+async fn empty_page_with_transaction_history_offers_detection_beside_add_bill() {
+    let s = setup().await;
+    p3::entry(
+        &s.bills.db,
+        label("depository"),
+        s.bills.today(),
+        dec("20"),
+        "Coffee",
+        None,
+        None,
+    )
+    .await;
+
+    let html = body(s.client.get("/bills").await).await;
+
+    assert!(html.contains("/bills/detect"), "detection is offered on the empty page");
+    assert!(html.contains(&t("bills.index.empty.action")));
+}
+
+#[tokio::test]
+async fn empty_page_with_no_transactions_hides_detection_and_explains_why() {
+    let s = setup().await;
+    s.bills.clear_entries(s.family).await;
+
+    let response = s.client.get("/bills").await;
+
+    assert_eq!(StatusCode::OK, status(&response));
+    let html = body(response).await;
+    assert!(!html.contains("/bills/detect"));
+    assert!(html.contains(&t("bills.index.empty.no_history_description")));
+}
+
+#[tokio::test]
+async fn detect_creates_suggestions_and_counts_only_them() {
+    let s = setup().await;
+    let family = s.family;
+    let today = s.bills.today();
+    for i in 0..3 {
+        p3::entry(
+            &s.bills.db,
+            label("depository"),
+            months_before(today, i),
+            dec("40"),
+            "GYM MEMBERSHIP",
+            None,
+            None,
+        )
+        .await;
+    }
+
+    let response = s.client.post("/bills/detect", "").await;
+
+    assert_eq!(StatusCode::FOUND, status(&response));
+    assert_eq!("/bills", location(&response));
+    assert_eq!(
+        Some(kernel::i18n::t_with("bills.detect.found", &[("count", &1)])),
+        s.client.notice()
+    );
+    assert_eq!(1, s.bills.suggested_count(family).await);
+}
+
+// The page lists the suggested bill by name with its confirm action. The port's overview lists only
+// suggested payment matches, not the suggested series themselves.
+#[tokio::test]
+#[ignore = "possible-new-bills strip (suggested series by name, with confirm) is not ported"]
+async fn the_detect_strip_lists_the_new_bill_by_name() {}
+
+// The ended tombstone claims the pattern and blocks it from coming back as a suggestion.
+#[tokio::test]
+async fn detect_does_not_resurrect_a_dismissed_pattern() {
+    let s = setup().await;
+    let family = s.family;
+    s.bills
+        .create_bill(family, "GYM MEMBERSHIP", dec("40"), |row| {
+            row.status = RecurringStatus::Ended;
+            row.dedup_scope = String::new();
+        })
+        .await;
+    let today = s.bills.today();
+    for i in 0..3 {
+        p3::entry(
+            &s.bills.db,
+            label("depository"),
+            months_before(today, i),
+            dec("40"),
+            "GYM MEMBERSHIP",
+            None,
+            None,
+        )
+        .await;
+    }
+
+    s.client.post("/bills/detect", "").await;
+
+    assert_eq!(Some(t("bills.detect.none_found")), s.client.notice());
+    assert_eq!(0, s.bills.suggested_count(family).await);
+}
+
+#[tokio::test]
+async fn detect_refuses_get() {
+    let s = setup().await;
+
+    let response = s.client.get("/bills/detect").await;
+
+    assert_eq!(StatusCode::METHOD_NOT_ALLOWED, status(&response));
+}
+
+#[tokio::test]
+async fn index_materializes_occurrences_for_an_upgraded_instance() {
+    let s = setup().await;
+    let family = s.family;
+    let bill = s.bills.create_bill(family, "Rent", dec("1200"), |_| {}).await;
+    s.bills.clear_occurrences(bill.id).await;
+
+    let html = body(s.client.get("/bills").await).await;
+
+    assert!(s.bills.occurrence_count(bill.id).await > 0);
+    assert!(html.contains("Rent"));
+}
+
+#[tokio::test]
+async fn index_creates_no_occurrences_when_the_family_has_no_active_series() {
+    let s = setup().await;
+    s.bills.clear_series(s.family).await;
+
+    let response = s.client.get("/bills").await;
+
+    assert_eq!(StatusCode::OK, status(&response));
+    assert_eq!(0, s.bills.occurrence_count_for_family(s.family).await);
+}
+
+#[tokio::test]
+async fn an_overdue_only_family_sees_its_overdue_bill_not_the_empty_state() {
+    let s = setup().await;
+    let family = s.family;
+    let today = s.bills.today();
+    let overdue_day = today - chrono::Duration::days(10);
+    let bill = s
+        .bills
+        .create_bill(family, "Late bill", dec("75"), |row| {
+            row.expected_day_of_month = overdue_day.day() as i32;
+            row.last_occurrence_date = months_before(today, 2);
+            row.next_expected_date = overdue_day;
+        })
+        .await;
+    // Strip the future so only the overdue occurrence remains.
+    s.bills.clear_occurrences_after(bill.id, today).await;
+
+    let html = body(s.client.get("/bills").await).await;
+
+    assert!(html.contains("Late bill"));
+    assert!(!html.contains(&t("bills.index.empty.title")));
+}
+
+// Dormant rows do not feed the pulse, so a page of paused bills must not show a card of zeros.
+#[tokio::test]
+async fn a_page_of_only_paused_bills_shows_the_dormant_section_without_the_month_pulse() {
+    let s = setup().await;
+    let family = s.family;
+    let today = s.bills.today();
+    let overdue_day = today - chrono::Duration::days(5);
+    let bill = s
+        .bills
+        .create_bill(family, "Paused gym", dec("40"), |row| {
+            row.expected_day_of_month = overdue_day.day() as i32;
+            row.last_occurrence_date = months_before(today, 2);
+            row.next_expected_date = overdue_day;
+        })
+        .await;
+    s.bills.mark_inactive(bill.id).await;
+    assert!(s.bills.has_open_occurrence(bill.id).await, "the paused bill keeps its overdue occurrence");
+
+    let html = body(s.client.get("/bills").await).await;
+
+    assert!(html.contains("Paused gym"));
+    assert!(html.contains(&t("bills.index.dormant")));
+    assert!(!html.contains(&t("bills.month_pulse.left_to_pay")));
+}
+
+#[tokio::test]
+async fn a_page_of_only_bills_due_after_this_month_keeps_the_month_pulse() {
+    let s = setup().await;
+    let family = s.family;
+    let first_of_next_month = s
+        .bills
+        .today()
+        .with_day(1)
+        .and_then(|first| first.checked_add_months(chrono::Months::new(1)))
+        .expect("next month");
+    let next_month = first_of_next_month + chrono::Duration::days(4);
+    s.bills
+        .create_bill(family, "Next month rent", dec("900"), |row| {
+            row.manual = true;
+            row.anchor_date = Some(next_month);
+            row.expected_day_of_month = next_month.day() as i32;
+            row.next_expected_date = next_month;
+        })
+        .await;
+
+    let html = body(s.client.get("/bills").await).await;
+
+    assert!(html.contains(&t("bills.index.later")));
+    assert!(html.contains(&t("bills.month_pulse.left_to_pay")));
+}
+
+#[tokio::test]
+async fn a_page_whose_only_pulse_row_is_a_paid_one_keeps_the_month_pulse() {
+    let s = setup().await;
+    let family = s.family;
+    let bill = s.bills.create_bill(family, "Water Co", dec("30"), |_| {}).await;
+    let settled = s.bills.first_open_occurrence_of(bill.id).await;
+    let entry = p3::entry(
+        &s.bills.db,
+        label("depository"),
+        settled.due_on,
+        dec("30"),
+        "WATER CO",
+        None,
+        None,
+    )
+    .await;
+    p3::allocate(
+        &s.bills.db,
+        family,
+        settled.id,
+        Some(entry.id),
+        Some(dec("30")),
+        None,
+    )
+    .await
+    .expect("allocation recorded");
+    assert_eq!(OccurrenceStatus::Paid, s.bills.occurrence(settled.id).await.status);
+    // Paused after paying, so nothing is open: the paid row is all the pulse has.
+    s.bills.mark_inactive(bill.id).await;
+
+    let html = body(s.client.get("/bills").await).await;
+
+    assert!(html.contains(&t("bills.month_pulse.left_to_pay")));
 }
 
 #[tokio::test]

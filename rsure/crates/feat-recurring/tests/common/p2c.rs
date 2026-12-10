@@ -626,6 +626,78 @@ impl Bills {
         .await
         .expect("series found")
     }
+
+    /// `family.entries.delete_all` (through the family's accounts): a family with no history.
+    pub async fn clear_entries(&self, family: Uuid) {
+        sqlx::query(
+            "DELETE FROM entries WHERE account_id IN (SELECT id FROM accounts WHERE family_id = $1)",
+        )
+        .bind(family)
+        .execute(&*self.db)
+        .await
+        .expect("entries deleted");
+    }
+
+    /// `bill.recurring_occurrences.delete_all`.
+    pub async fn clear_occurrences(&self, series: Uuid) {
+        sqlx::query("DELETE FROM recurring_occurrences WHERE recurring_transaction_id = $1")
+            .bind(series)
+            .execute(&*self.db)
+            .await
+            .expect("occurrences deleted");
+    }
+
+    /// `bill.recurring_occurrences.where("due_on > ?", date).delete_all`.
+    pub async fn clear_occurrences_after(&self, series: Uuid, date: NaiveDate) {
+        sqlx::query(
+            "DELETE FROM recurring_occurrences WHERE recurring_transaction_id = $1 AND due_on > $2",
+        )
+        .bind(series)
+        .bind(date)
+        .execute(&*self.db)
+        .await
+        .expect("occurrences deleted");
+    }
+
+    /// `bill.recurring_occurrences.count`.
+    pub async fn occurrence_count(&self, series: Uuid) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM recurring_occurrences WHERE recurring_transaction_id = $1")
+            .bind(series)
+            .fetch_one(&*self.db)
+            .await
+            .expect("occurrences counted")
+    }
+
+    /// `family.recurring_occurrences.count`.
+    pub async fn occurrence_count_for_family(&self, family: Uuid) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM recurring_occurrences WHERE family_id = $1")
+            .bind(family)
+            .fetch_one(&*self.db)
+            .await
+            .expect("occurrences counted")
+    }
+
+    /// `family.recurring_transactions.suggested.count`.
+    pub async fn suggested_count(&self, family: Uuid) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM recurring_transactions WHERE family_id = $1 AND status = 'suggested'",
+        )
+        .bind(family)
+        .fetch_one(&*self.db)
+        .await
+        .expect("suggestions counted")
+    }
+
+    /// `bill.recurring_occurrences.open_status.exists?`.
+    pub async fn has_open_occurrence(&self, series: Uuid) -> bool {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM recurring_occurrences WHERE recurring_transaction_id = $1 AND status = 'scheduled')",
+        )
+        .bind(series)
+        .fetch_one(&*self.db)
+        .await
+        .expect("open occurrence checked")
+    }
 }
 
 /// `n.months.ago` from `date`.
