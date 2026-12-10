@@ -5,6 +5,7 @@
 #![allow(dead_code)]
 
 use chrono::NaiveDate;
+use feat_recurring::engine::allocator::{AllocateInput, Allocator};
 use feat_recurring::engine::matcher::Matcher;
 use feat_recurring::engine::occurrence::{self, DerivedState};
 use feat_recurring::engine::occurrence_generator::{Clock, OccurrenceGenerator};
@@ -61,6 +62,7 @@ pub struct Bill<'a> {
     pub hints: Value,
     pub destination: Option<Uuid>,
     pub income: bool,
+    pub transfer: bool,
 }
 
 impl<'a> Bill<'a> {
@@ -76,7 +78,14 @@ impl<'a> Bill<'a> {
             hints: json!({}),
             destination: None,
             income: false,
+            transfer: false,
         }
+    }
+
+    /// A recurring transfer (`bill_type: transfer`).
+    pub fn transfer(mut self) -> Self {
+        self.transfer = true;
+        self
     }
 
     pub fn merchant(mut self, merchant: Uuid) -> Self {
@@ -128,6 +137,9 @@ pub async fn bill(db: &Db, spec: Bill<'_>) -> RecurringTransaction {
     row.destination_account_id = spec.destination;
     if spec.income {
         row.bill_type = BillType::Income;
+    }
+    if spec.transfer {
+        row.bill_type = BillType::Transfer;
     }
     t4::create(db, clock(), &row, &[]).await;
     t4::load(db, row.id).await
@@ -384,6 +396,36 @@ pub fn overdue(occ: &RecurringOccurrence, series: &RecurringTransaction) -> bool
         ),
         DerivedState::Overdue
     )
+}
+
+/// Sure's `Matcher.new(family).explain(occurrence, entry)`.
+pub async fn explain(
+    db: &Db,
+    occurrence_id: Uuid,
+    entry_id: Uuid,
+) -> Option<feat_recurring::engine::matcher::Explanation> {
+    Matcher::new(db, dylan_family(), clock())
+        .explain(occurrence_id, entry_id)
+        .await
+        .expect("explain")
+}
+
+/// Sure's `Allocator.new(occurrence).allocate!(entry:)`: a manual payment from an entry.
+pub async fn manual_allocate(db: &Db, occurrence_id: Uuid, entry: &Entry) {
+    Allocator::new(dylan_family(), occurrence_id, clock())
+        .allocate(
+            db,
+            AllocateInput {
+                entry_id: Some(entry.id),
+                amount: None,
+                paid_on: None,
+                source: None,
+                cap_at_remaining: false,
+                categorize: false,
+            },
+        )
+        .await
+        .expect("manual payment allocated");
 }
 
 /// Sure's `Matcher.new(family).run!`.

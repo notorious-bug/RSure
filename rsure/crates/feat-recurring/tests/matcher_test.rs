@@ -13,7 +13,7 @@ mod t6;
 use common::{label, today};
 use feat_recurring::engine::allocator::Allocator;
 use t5::Part;
-use t6::{Bill, Charge, bill, charge, first_occurrence, netflix, run, start};
+use t6::{Bill, Charge, amazon, bill, charge, first_occurrence, netflix, run, start};
 
 fn days(offset: i64) -> chrono::NaiveDate {
     today() + chrono::Duration::days(offset)
@@ -635,4 +635,404 @@ async fn repair_re_attaches_a_recurring_transfers_payment_by_its_account_pair_no
         t6::allocations(&db, occurrence.id).await[0].entry_id,
         Some(replacement.id)
     );
+}
+
+#[tokio::test]
+async fn candidate_collection_looks_up_no_transfer_per_ordinary_charge() {
+    use kernel::test_support::capture_sql;
+
+    let db = start().await;
+    let loan = label("loan");
+    bill(&db, Bill::new("Payment to Loan", "500".parse().unwrap(), 0).destination(loan)).await;
+    t6::transfer(&db, "500".parse().unwrap(), today(), loan, "LOAN TRANSFER", None, None).await;
+    for i in 0..3 {
+        let name = format!("charge {i}");
+        charge(
+            &db,
+            Charge::new("500".parse().unwrap(), today() - chrono::Duration::days(i), &name),
+        )
+        .await;
+    }
+
+    let (_, statements) = capture_sql(t6::run(&db)).await;
+
+    let lookups = statements
+        .iter()
+        .filter(|sql| sql.contains("FROM transfers") && sql.contains("LIMIT"))
+        .count();
+    assert_eq!(lookups, 0, "the batch preload already answers every entry in the window");
+}
+
+#[tokio::test]
+async fn manually_attaching_an_alien_named_entry_teaches_an_alias() {
+    let db = start().await;
+    let series = bill(&db, Bill::new("Watson Property", "2150".parse().unwrap(), 5)).await;
+    let occurrence = first_occurrence(&db, series.id).await;
+    let entry = charge(
+        &db,
+        Charge::new("2150".parse().unwrap(), today() + chrono::Duration::days(4), "WPM LLC WEB PMT"),
+    )
+    .await;
+
+    t6::manual_allocate(&db, occurrence.id, &entry).await;
+
+    let reloaded = t5::series_row(&db, series.id).await;
+    let aliases = reloaded
+        .matcher_hints
+        .get("name_aliases")
+        .and_then(|value| value.as_array())
+        .expect("name aliases recorded");
+    assert!(aliases.iter().any(|alias| alias == "WPM LLC WEB PMT"));
+}
+
+#[tokio::test]
+async fn a_single_out_of_band_settlement_widens_the_learned_tolerance_a_partial_teaches_nothing() {
+    let db = start().await;
+    let series = bill(&db, Bill::new("POWER CO", "100".parse().unwrap(), 5)).await;
+    let occurrence = first_occurrence(&db, series.id).await;
+    let settlement = charge(
+        &db,
+        Charge::new("118".parse().unwrap(), today() + chrono::Duration::days(4), "POWER CO"),
+    )
+    .await;
+    t6::manual_allocate(&db, occurrence.id, &settlement).await;
+
+    let learned = t5::series_row(&db, series.id)
+        .await
+        .matcher_hints
+        .get("learned_tolerance_pct")
+        .and_then(|value| value.as_f64())
+        .expect("learned tolerance recorded");
+    assert!((learned - 18.0).abs() < 0.1);
+
+    let rent = bill(&db, Bill::new("BIG RENT", "2150".parse().unwrap(), 5)).await;
+    let rent_occurrence = first_occurrence(&db, rent.id).await;
+    let partial = charge(
+        &db,
+        Charge::new("537.50".parse().unwrap(), today() + chrono::Duration::days(4), "BIG RENT"),
+    )
+    .await;
+    t6::manual_allocate(&db, rent_occurrence.id, &partial).await;
+
+    let rent_hints = t5::series_row(&db, rent.id).await.matcher_hints;
+    assert!(
+        rent_hints.get("learned_tolerance_pct").is_none_or(|value| value.is_null()),
+        "a rent installment is not evidence rent varies"
+    );
+}
+
+#[tokio::test]
+async fn confirming_a_suggestion_settles_the_bill() {
+    let db = start().await;
+    let series = bill(&db, Bill::new("CITY WATER", "80".parse().unwrap(), -7)).await;
+    let occurrence = first_occurrence(&db, series.id).await;
+    charge(&db, Charge::new("85.50".parse().unwrap(), today(), "CITY WATER")).await;
+    run(&db).await;
+
+    let suggestion = t6::allocations(&db, occurrence.id).await.remove(0);
+    Allocator::new(dylan_family_id(), occurrence.id, t6::clock())
+        .confirm_suggestion(&db, suggestion.id, true)
+        .await
+        .expect("suggestion confirmed");
+
+    assert_eq!(t5::occurrence(&db, occurrence.id).await.status.as_str(), "paid");
+    let allocations = t6::allocations(&db, occurrence.id).await;
+    assert_eq!(allocations.len(), 1);
+    assert_eq!(allocations[0].source.as_str(), "user_confirmed");
+}
+
+// explain is what lets a surface show a person WHY something matched.
+#[tokio::test]
+async fn explain_returns_the_signals_behind_a_strong_match() {
+    let db = start().await;
+    let series = bill(&db, Bill::new("", "15.99".parse().unwrap(), 0).merchant(netflix())).await;
+    let occurrence = first_occurrence(&db, series.id).await;
+    let entry = charge(
+        &db,
+        Charge::new("15.99".parse().unwrap(), occurrence.due_on, "Netflix").merchant(netflix()),
+    )
+    .await;
+
+    let explanation = t6::explain(&db, occurrence.id, entry.id)
+        .await
+        .expect("a strong match is explained");
+
+    assert_eq!(explanation.signals.score("merchant"), Some(t5::dec("0.40")));
+    assert_eq!(
+        explanation.signals.score("amount"),
+        Some(t5::dec("0.30")),
+        "an exact amount scores the full 0.30"
+    );
+    assert_eq!(
+        explanation.signals.score("date"),
+        Some(t5::dec("0.20")),
+        "landing on the due date scores the full 0.20"
+    );
+    assert!(explanation.confidence >= feat_recurring::engine::matcher::EXACT_TIER);
+}
+
+#[tokio::test]
+async fn explain_refuses_an_entry_from_another_merchant_outright() {
+    let db = start().await;
+    let series = bill(&db, Bill::new("", "15.99".parse().unwrap(), 0).merchant(netflix())).await;
+    let occurrence = first_occurrence(&db, series.id).await;
+    let other = charge(
+        &db,
+        Charge::new("15.99".parse().unwrap(), occurrence.due_on, "Amazon").merchant(amazon()),
+    )
+    .await;
+
+    assert!(
+        t6::explain(&db, occurrence.id, other.id).await.is_none(),
+        "a same-amount same-day charge from a different merchant is not a weak match, it is not a match"
+    );
+}
+
+#[tokio::test]
+async fn explain_refuses_an_entry_outside_the_date_window() {
+    let db = start().await;
+    let series = bill(&db, Bill::new("CITY WATER", "80".parse().unwrap(), 0)).await;
+    let occurrence = first_occurrence(&db, series.id).await;
+    let entry = charge(
+        &db,
+        Charge::new("80".parse().unwrap(), occurrence.due_on - chrono::Duration::days(60), "CITY WATER"),
+    )
+    .await;
+
+    assert!(t6::explain(&db, occurrence.id, entry.id).await.is_none());
+}
+
+#[tokio::test]
+async fn explain_refuses_an_amount_outside_the_tolerance_band() {
+    let db = start().await;
+    let series = bill(&db, Bill::new("CITY WATER", "80".parse().unwrap(), 0)).await;
+    let occurrence = first_occurrence(&db, series.id).await;
+    let entry = charge(
+        &db,
+        Charge::new("400".parse().unwrap(), occurrence.due_on, "CITY WATER"),
+    )
+    .await;
+
+    assert!(
+        t6::explain(&db, occurrence.id, entry.id).await.is_none(),
+        "outside tolerance the score is a flat zero, and zero must not reach a picker"
+    );
+}
+
+// Allocations store magnitudes, entries store signs. A magnitude-only lookup never matched a
+// reposted paycheck, so orphaned income stayed orphaned.
+#[tokio::test]
+async fn repair_finds_a_reposted_income_entry_by_its_signed_amount() {
+    let db = start().await;
+    let series = bill(&db, Bill::new("PAYCHECK CO", "-1840".parse().unwrap(), 0).income()).await;
+    let occurrence = first_occurrence(&db, series.id).await;
+    let original = charge(&db, Charge::new("-1840".parse().unwrap(), today(), "PAYCHECK CO")).await;
+    run(&db).await;
+    let allocation = t6::allocations(&db, occurrence.id).await.remove(0);
+
+    t5::delete_entry(&db, original.id).await;
+    assert_eq!(t6::allocations(&db, occurrence.id).await[0].entry_id, None);
+
+    let replacement = charge(
+        &db,
+        Charge::new("-1840".parse().unwrap(), allocation.paid_on.expect("paid on"), "PAYCHECK CO POSTED"),
+    )
+    .await;
+    t6::repair(&db).await;
+
+    assert_eq!(
+        t6::allocations(&db, occurrence.id).await[0].entry_id,
+        Some(replacement.id)
+    );
+}
+
+// Same day, same amount, different merchant is a coincidental twin, not the bill's own repost.
+#[tokio::test]
+async fn repair_refuses_a_same_amount_entry_that_is_not_the_series_identity() {
+    let db = start().await;
+    let series = bill(&db, Bill::new("POWER CO", "60".parse().unwrap(), 0)).await;
+    let occurrence = first_occurrence(&db, series.id).await;
+    let original = charge(&db, Charge::new("60".parse().unwrap(), today(), "POWER CO")).await;
+    run(&db).await;
+    let allocation = t6::allocations(&db, occurrence.id).await.remove(0);
+
+    t5::delete_entry(&db, original.id).await;
+    charge(
+        &db,
+        Charge::new("60".parse().unwrap(), allocation.paid_on.expect("paid on"), "SUSHI PALACE"),
+    )
+    .await;
+
+    t6::repair(&db).await;
+
+    assert_eq!(
+        t6::allocations(&db, occurrence.id).await[0].entry_id,
+        None,
+        "a stranger with the same price is not the bill"
+    );
+}
+
+#[tokio::test]
+async fn a_recurring_transfer_is_paid_by_the_transfer_into_its_destination_account() {
+    let db = start().await;
+    let loan = label("loan");
+    let series = bill(&db, Bill::new("Payment to Loan", "500".parse().unwrap(), 0).destination(loan)).await;
+    let occurrence = first_occurrence(&db, series.id).await;
+    let outflow =
+        t6::transfer(&db, "500".parse().unwrap(), today(), loan, "LOAN TRANSFER", None, None).await;
+
+    assert_eq!(run(&db).await, 1);
+
+    let allocations = t6::allocations(&db, occurrence.id).await;
+    assert_eq!(allocations.len(), 1);
+    assert_eq!(allocations[0].state.as_str(), "confirmed");
+    assert_eq!(allocations[0].entry_id, Some(outflow.id));
+    assert!(allocations[0].match_signals.get("transfer").is_some());
+    assert_eq!(t5::occurrence(&db, occurrence.id).await.status.as_str(), "paid");
+}
+
+#[tokio::test]
+async fn a_recurring_transfer_ignores_transfers_into_another_account_and_plain_charges() {
+    let db = start().await;
+    let loan = label("loan");
+    let credit_card = label("credit_card");
+    let series = bill(&db, Bill::new("Payment to Loan", "500".parse().unwrap(), 0).destination(loan)).await;
+    t6::transfer(&db, "500".parse().unwrap(), today(), credit_card, "CARD PAYMENT", None, None).await;
+    charge(&db, Charge::new("500".parse().unwrap(), today(), "Payment to Loan")).await;
+
+    assert_eq!(run(&db).await, 0);
+    for occurrence in t6::occurrences_sorted(&db, series.id).await {
+        assert!(t6::allocations(&db, occurrence.id).await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn an_ordinary_bill_never_matches_a_transfer_leg_even_with_the_same_name() {
+    let db = start().await;
+    let loan = label("loan");
+    let series = bill(&db, Bill::new("MORTGAGE DD", "500".parse().unwrap(), 0)).await;
+    t6::transfer(&db, "500".parse().unwrap(), today(), loan, "MORTGAGE DD", None, None).await;
+
+    assert_eq!(run(&db).await, 0);
+    for occurrence in t6::occurrences_sorted(&db, series.id).await {
+        assert!(t6::allocations(&db, occurrence.id).await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn backfill_closes_a_recurring_transfers_past_occurrence_from_its_transfer() {
+    let db = start().await;
+    let loan = label("loan");
+    let series = bill(&db, Bill::new("Payment to Loan", "500".parse().unwrap(), -30).destination(loan)).await;
+    let occurrence = first_occurrence(&db, series.id).await;
+    t6::transfer(&db, "500".parse().unwrap(), occurrence.due_on, loan, "LOAN TRANSFER", None, None).await;
+
+    t6::backfill(&db).await;
+
+    assert_eq!(t5::occurrence(&db, occurrence.id).await.status.as_str(), "paid");
+}
+
+#[tokio::test]
+async fn explain_scores_a_recurring_transfers_own_transfer_and_refuses_others() {
+    let db = start().await;
+    let loan = label("loan");
+    let credit_card = label("credit_card");
+    let series = bill(&db, Bill::new("Payment to Loan", "500".parse().unwrap(), 0).destination(loan)).await;
+    let occurrence = first_occurrence(&db, series.id).await;
+    let own = t6::transfer(&db, "500".parse().unwrap(), today(), loan, "LOAN TRANSFER", None, None).await;
+    let other =
+        t6::transfer(&db, "500".parse().unwrap(), today(), credit_card, "CARD PAYMENT", None, None).await;
+
+    let explanation = t6::explain(&db, occurrence.id, own.id)
+        .await
+        .expect("the own transfer is explained");
+    assert!(explanation.confidence >= feat_recurring::engine::matcher::EXACT_TIER);
+    assert!(explanation.signals.contains("transfer"));
+    assert!(t6::explain(&db, occurrence.id, other.id).await.is_none());
+}
+
+// An ended series (a deleted or dismissed bill) is a tombstone: the payments it holds stay with it
+// as history, but an active series can link the same payments again.
+#[tokio::test]
+async fn an_active_transfer_series_links_the_payments_an_ended_detected_twin_holds() {
+    let db = start().await;
+    let loan = label("loan");
+    let detected = bill(
+        &db,
+        Bill::new("Allowance", "250".parse().unwrap(), -10).destination(loan).transfer().dedup("detected"),
+    )
+    .await;
+    let active = bill(
+        &db,
+        Bill::new("Allowance", "250".parse().unwrap(), -10).destination(loan).transfer().dedup("manual"),
+    )
+    .await;
+    t6::backfill_occurrences(&db, &detected, today() - chrono::Duration::days(130)).await;
+    t6::backfill_occurrences(&db, &active, today() - chrono::Duration::days(130)).await;
+
+    let cycles: Vec<_> = t6::occurrences_sorted(&db, detected.id)
+        .await
+        .into_iter()
+        .take(3)
+        .collect();
+    let mut entries = Vec::new();
+    let mut held = Vec::new();
+    for cycle in &cycles {
+        let entry = t6::transfer(
+            &db,
+            "250".parse().unwrap(),
+            cycle.due_on,
+            loan,
+            "Allowance",
+            None,
+            None,
+        )
+        .await;
+        let allocation_id = t6::link(
+            &db,
+            cycle.id,
+            &entry,
+            "250".parse().unwrap(),
+            "confirmed",
+            "auto_matched",
+            serde_json::json!({ "transfer": true }),
+        )
+        .await;
+        held.push(allocation_id);
+        entries.push(entry);
+    }
+    t5::set_series_status(&db, detected.id, "ended").await;
+
+    t6::backfill(&db).await;
+
+    let mut linked: Vec<_> = series_allocations(&db, active.id)
+        .await
+        .into_iter()
+        .filter_map(|allocation| allocation.entry_id)
+        .collect();
+    linked.sort();
+    let mut expected: Vec<_> = entries.iter().map(|entry| entry.id).collect();
+    expected.sort();
+    assert_eq!(linked, expected);
+
+    let mut held_now: Vec<_> = series_allocations(&db, detected.id)
+        .await
+        .into_iter()
+        .map(|allocation| allocation.id)
+        .collect();
+    held_now.sort();
+    held.sort();
+    assert_eq!(held_now, held);
+}
+
+/// Every allocation on a series' occurrences.
+async fn series_allocations(
+    db: &kernel::db::Db,
+    series_id: uuid::Uuid,
+) -> Vec<kernel::models::RecurringAllocation> {
+    let mut all = Vec::new();
+    for occurrence in t6::occurrences_sorted(db, series_id).await {
+        all.extend(t6::allocations(db, occurrence.id).await);
+    }
+    all
 }
