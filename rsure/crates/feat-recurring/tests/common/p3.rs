@@ -32,12 +32,9 @@ use uuid::Uuid;
 /// The flash cookie's name, as `kernel::auth::flash` writes it.
 const FLASH_COOKIE: &str = "_rsure_flash=";
 
-/// The clock the fixtures are computed from (Sure's `travel_to` in the fixture tests).
+/// The real clock: fixtures and tests are today-relative, as Sure's are.
 pub fn now() -> NaiveDateTime {
-    NaiveDate::from_ymd_opt(2026, 12, 7)
-        .expect("a valid date")
-        .and_hms_opt(10, 0, 0)
-        .expect("a valid time")
+    chrono::Utc::now().naive_utc()
 }
 
 /// Sure's `Date.current` in the tests.
