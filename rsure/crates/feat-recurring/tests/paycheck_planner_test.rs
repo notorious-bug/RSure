@@ -9,6 +9,8 @@ mod t4;
 use chrono::{Duration, NaiveDate};
 use feat_recurring::engine::occurrence_generator::Clock;
 use feat_recurring::engine::paycheck_planner::{Item, PaycheckPlanner, Period};
+use feat_recurring::web::bills::data;
+use feat_recurring::web::bills::helper::pay_period_markers;
 use kernel::db::Db;
 use kernel::models::{Family, RecurringOccurrence, RecurringTransaction};
 use rust_decimal::Decimal;
@@ -135,7 +137,7 @@ fn sum_shares<'a>(items: impl IntoIterator<Item = &'a Item>) -> Decimal {
 }
 
 #[tokio::test]
-#[ignore = "open: Sure expects one 400 Insurance occurrence in the last window, but the port generates three monthly ones (1200) inside the 90-day one-off window; not resolved without running Sure"]
+#[ignore = "open: the final window sums three monthly Insurance occurrences (1200) where Sure expects one (400); the podman image localhost/sure-schema-dump has no app runtime, so Sure's behaviour could not be run here"]
 async fn a_lone_one_off_income_is_credited_in_a_window_of_its_own() {
     let db = fixture_db().await;
     destroy_all_series(&db).await;
@@ -828,9 +830,6 @@ async fn a_past_due_open_bill_lands_whole_in_the_leading_window() {
 }
 
 // Snoozing moves the day a bill falls due. A bill snoozed past payday is due in that payday's window.
-//
-// Not ported: the final assertion reads `ApplicationController.helpers.bills_pay_period_markers`, a
-// WS-23b overview helper that does not exist in this crate yet.
 #[tokio::test]
 async fn a_bill_snoozed_past_payday_is_due_in_that_paydays_window() {
     let db = fixture_db().await;
@@ -875,6 +874,32 @@ async fn a_bill_snoozed_past_payday_is_due_in_that_paydays_window() {
             "Water".to_string()
         ],
         "payday's window carries both, in the order of the dates they were snoozed to"
+    );
+
+    // The overview's pay-period markers file the snoozed bill under the same paycheck.
+    let power_occurrence = first_open(&db, power.id).await;
+    let rows = data::rows_for(
+        &db,
+        dylan_family(),
+        vec![power_occurrence.clone()],
+        today(),
+        "USD",
+    )
+    .await
+    .expect("rows build");
+    let bounds: Vec<(NaiveDate, NaiveDate)> = plan
+        .iter()
+        .map(|period| (period.starts_on, period.ends_on))
+        .collect();
+    let markers = pay_period_markers(&rows, &bounds, &rows);
+    let marker = markers
+        .iter()
+        .find(|(id, _)| *id == power_occurrence.id)
+        .map(|(_, marker)| marker.clone())
+        .expect("the overview marks the snoozed bill");
+    assert_eq!(
+        marker.period, 1,
+        "the overview marks it under the same paycheck"
     );
 }
 

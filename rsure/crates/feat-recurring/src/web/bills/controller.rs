@@ -93,7 +93,7 @@ pub async fn index(
         ),
         "calendar" => (
             "/bills?view=calendar".to_string(),
-            calendar::page(&state.db, &current, &query, clock).await?,
+            calendar::page(&state, &current, &query, clock).await?,
         ),
         "paycheck" => (
             "/bills?view=paycheck".to_string(),

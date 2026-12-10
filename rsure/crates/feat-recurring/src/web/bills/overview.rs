@@ -18,6 +18,7 @@ use uuid::Uuid;
 use super::data::Suggestion;
 use super::helper::{self, Ctx, next_up_date};
 use super::partials;
+use super::pay_period_marker;
 use super::row::Row;
 use crate::engine::occurrence::DerivedState;
 use crate::engine::paycheck_planner::Period;
@@ -633,6 +634,20 @@ fn list_sections(overview: &Overview, ctx: Ctx) -> String {
     let dormant: Vec<&Row> = overview.dormant.iter().collect();
 
     let no_markers = std::collections::HashMap::new();
+    // Markers divide the month by paycheck; they count the paid and open rows, as Sure's
+    // `pay_period_occurrences` does.
+    let counted: Vec<Row> = overview
+        .paid_this_month
+        .iter()
+        .chain(overview.open_upcoming.iter())
+        .cloned()
+        .collect();
+    let month_markers = pay_period_marker::markers_for(
+        &overview.month_rows,
+        &overview.month_pay_periods,
+        &counted,
+        &overview.currency,
+    );
     let mut out = String::from("<div class=\"rounded-xl bg-surface-inset space-y-1 p-1\">");
     out.push_str(&partials::occurrence_section(
         &t("bills.index.needs_attention"),
@@ -648,7 +663,7 @@ fn list_sections(overview: &Overview, ctx: Ctx) -> String {
         &suggestions,
         ctx,
         None,
-        &no_markers,
+        &month_markers,
     ));
     out.push_str(&partials::occurrence_section(
         &t("bills.index.later"),
