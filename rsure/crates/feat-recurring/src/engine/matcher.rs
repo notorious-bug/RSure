@@ -18,7 +18,7 @@ use chrono::NaiveDate;
 use kernel::db::{self, Db, lock_namespace};
 use kernel::models::{
     AllocationState, BillType, Entry, OccurrenceStatus, RecurrenceRule as Row, RecurringAllocation,
-    RecurringOccurrence, RecurringTransaction, RecurringStatus,
+    RecurringOccurrence, RecurringStatus, RecurringTransaction,
 };
 use kernel::money;
 use rust_decimal::Decimal;
@@ -153,7 +153,10 @@ impl Signals {
     pub fn to_json(&self) -> Value {
         let mut map = Map::new();
         for (key, value) in &self.scores {
-            map.insert((*key).to_string(), json!(value.to_f64().unwrap_or_default()));
+            map.insert(
+                (*key).to_string(),
+                json!(value.to_f64().unwrap_or_default()),
+            );
         }
         if let Some(reference) = &self.reference {
             map.insert("reference".to_string(), json!(reference));
@@ -191,7 +194,10 @@ fn like_pattern(needle: &str) -> String {
         .replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_");
-    format!("%{}%", escaped.split_whitespace().collect::<Vec<_>>().join("%"))
+    format!(
+        "%{}%",
+        escaped.split_whitespace().collect::<Vec<_>>().join("%")
+    )
 }
 
 /// A series as the matcher reads it: its row and its cycle length in days.
@@ -419,7 +425,10 @@ impl<'a> Matcher<'a> {
 
         let mut repaired = 0;
         for allocation in orphans {
-            let Some(occ) = self.occurrence_of(allocation.recurring_occurrence_id).await? else {
+            let Some(occ) = self
+                .occurrence_of(allocation.recurring_occurrence_id)
+                .await?
+            else {
                 continue;
             };
             let series = occ.series.row.clone();
@@ -472,12 +481,14 @@ impl<'a> Matcher<'a> {
                 continue;
             };
 
-            sqlx::query("UPDATE recurring_allocations SET entry_id = $2, updated_at = $3 WHERE id = $1")
-                .bind(allocation.id)
-                .bind(replacement.row.id)
-                .bind(self.clock.now)
-                .execute(self.db)
-                .await?;
+            sqlx::query(
+                "UPDATE recurring_allocations SET entry_id = $2, updated_at = $3 WHERE id = $1",
+            )
+            .bind(allocation.id)
+            .bind(replacement.row.id)
+            .bind(self.clock.now)
+            .execute(self.db)
+            .await?;
             Allocator::new(self.family_id, occ.id(), self.clock)
                 .categorize_reattached(self.db, allocation.id)
                 .await?;
@@ -560,7 +571,10 @@ impl<'a> Matcher<'a> {
 
         self.series.clear();
         for row in rows {
-            let series_rules = rules_by_series.get(&row.id).map(Vec::as_slice).unwrap_or(&[]);
+            let series_rules = rules_by_series
+                .get(&row.id)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
             let per_year = Schedule::from_row(&row, series_rules)?.occurrences_per_year();
             let info = SeriesInfo {
                 cycle_days: cycle_length(per_year),
@@ -608,13 +622,12 @@ impl<'a> Matcher<'a> {
 
     /// The family's entry with the given id, as the matcher reads it.
     async fn entry_of(&self, entry_id: Uuid) -> Result<Option<EntryView>, MatcherError> {
-        let row: Option<EntryRow> = sqlx::query_as(candidate_entry_sql!(
-            "WHERE a.family_id = $1 AND e.id = $2"
-        ))
-        .bind(self.family_id)
-        .bind(entry_id)
-        .fetch_optional(self.db)
-        .await?;
+        let row: Option<EntryRow> =
+            sqlx::query_as(candidate_entry_sql!("WHERE a.family_id = $1 AND e.id = $2"))
+                .bind(self.family_id)
+                .bind(entry_id)
+                .fetch_optional(self.db)
+                .await?;
         Ok(row.and_then(EntryView::from_row))
     }
 
@@ -641,7 +654,8 @@ impl<'a> Matcher<'a> {
         &self,
         include_closed_window: bool,
     ) -> Result<Vec<Occ>, MatcherError> {
-        let floor = self.clock.today - chrono::Duration::days(REFERENCE_LOOKBACK_DAYS + MAX_CYCLE_DAYS);
+        let floor =
+            self.clock.today - chrono::Duration::days(REFERENCE_LOOKBACK_DAYS + MAX_CYCLE_DAYS);
         let rows: Vec<RecurringOccurrence> = sqlx::query_as(
             "SELECT o.* FROM recurring_occurrences o \
              JOIN recurring_transactions rt ON rt.id = o.recurring_transaction_id \
@@ -706,7 +720,10 @@ impl<'a> Matcher<'a> {
         include_closed_window: bool,
     ) -> Result<Vec<Candidate>, MatcherError> {
         let mut occurrences = self.open_occurrences().await?;
-        occurrences.extend(self.paid_reference_occurrences(include_closed_window).await?);
+        occurrences.extend(
+            self.paid_reference_occurrences(include_closed_window)
+                .await?,
+        );
         if occurrences.is_empty() {
             return Ok(Vec::new());
         }
@@ -788,8 +805,16 @@ impl<'a> Matcher<'a> {
     ) -> Result<Vec<EntryView>, MatcherError> {
         let today = self.clock.today;
         let windows: Vec<Window> = occurrences.iter().map(|occ| self.window_for(occ)).collect();
-        let window_min = windows.iter().map(|window| window.start).min().unwrap_or(today);
-        let mut window_max = windows.iter().map(|window| window.end).max().unwrap_or(today);
+        let window_min = windows
+            .iter()
+            .map(|window| window.start)
+            .min()
+            .unwrap_or(today);
+        let mut window_max = windows
+            .iter()
+            .map(|window| window.end)
+            .max()
+            .unwrap_or(today);
         if !include_closed_window && window_max > today {
             window_max = today;
         }
@@ -842,10 +867,11 @@ impl<'a> Matcher<'a> {
         .fetch_all(self.db)
         .await?;
         for row in by_window {
-            if let Some(entry) = EntryView::from_row(row) {
-                if seen.insert(entry.row.id) {
-                    entries.push(entry);
-                }
+            let Some(entry) = EntryView::from_row(row) else {
+                continue;
+            };
+            if seen.insert(entry.row.id) {
+                entries.push(entry);
             }
         }
 
@@ -950,7 +976,8 @@ impl<'a> Matcher<'a> {
         .fetch_all(self.db)
         .await?;
         for (outflow_id, account_id, notes) in rows {
-            self.transfer_destinations.insert(outflow_id, Some(account_id));
+            self.transfer_destinations
+                .insert(outflow_id, Some(account_id));
             self.transfer_inflow_notes.insert(outflow_id, notes);
         }
         Ok(())
@@ -958,7 +985,10 @@ impl<'a> Matcher<'a> {
 
     /// `transfer_destination`: the account the entry pays into when it is a transfer outflow. Read
     /// from the preload when it ran; otherwise looked up on demand.
-    async fn transfer_destination(&mut self, entry: &EntryView) -> Result<Option<Uuid>, MatcherError> {
+    async fn transfer_destination(
+        &mut self,
+        entry: &EntryView,
+    ) -> Result<Option<Uuid>, MatcherError> {
         let Some(transaction_id) = entry.transaction_id() else {
             return Ok(None);
         };
@@ -987,7 +1017,11 @@ impl<'a> Matcher<'a> {
 
     /// `apply`: writes the candidates in order of reference, confidence and id, each entry at most
     /// once per run and each occurrence once, except that reference matches may add more payments.
-    async fn apply(&mut self, candidates: Vec<Candidate>, suggest: bool) -> Result<u64, MatcherError> {
+    async fn apply(
+        &mut self,
+        candidates: Vec<Candidate>,
+        suggest: bool,
+    ) -> Result<u64, MatcherError> {
         let pruned = self.prune_to_nearest_per_series(candidates);
         let candidate_entry_ids: HashSet<Uuid> = pruned.iter().map(|c| c.entry.row.id).collect();
         let mut ordered = pruned;
@@ -1033,7 +1067,11 @@ impl<'a> Matcher<'a> {
     }
 
     /// `write_allocation`: false when the occurrence should stay open to the next candidate.
-    async fn write_allocation(&self, candidate: &Candidate, tier: Tier) -> Result<bool, MatcherError> {
+    async fn write_allocation(
+        &self,
+        candidate: &Candidate,
+        tier: Tier,
+    ) -> Result<bool, MatcherError> {
         let allocator = Allocator::new(self.family_id, candidate.occ.id(), self.clock);
         let input = MatchInput {
             entry_id: candidate.entry.row.id,
@@ -1129,7 +1167,10 @@ impl<'a> Matcher<'a> {
                         .await?;
                 }
             } else if json_present(item.allocation.match_signals.get("reference"))
-                && self.matched_reference(&series, &item.entry).await?.is_some()
+                && self
+                    .matched_reference(&series, &item.entry)
+                    .await?
+                    .is_some()
             {
                 rehomes.push(item);
             }
@@ -1151,7 +1192,8 @@ impl<'a> Matcher<'a> {
     /// Whether some active bill carries a bank reference.
     fn reference_bills(&self) -> bool {
         self.series.values().any(|info| {
-            info.row.status == RecurringStatus::Active && series::bank_reference(&info.row).is_some()
+            info.row.status == RecurringStatus::Active
+                && series::bank_reference(&info.row).is_some()
         })
     }
 
@@ -1197,7 +1239,10 @@ impl<'a> Matcher<'a> {
 
         let mut items = Vec::new();
         for allocation in allocations {
-            let Some(occ) = self.occurrence_of(allocation.recurring_occurrence_id).await? else {
+            let Some(occ) = self
+                .occurrence_of(allocation.recurring_occurrence_id)
+                .await?
+            else {
                 continue;
             };
             let Some(entry_id) = allocation.entry_id else {
@@ -1232,13 +1277,20 @@ impl<'a> Matcher<'a> {
     /// history.
     fn releasable_cycle(&self, occ: &Occ) -> bool {
         occ.scheduled()
-            || occ.effective_due() > self.clock.today - chrono::Duration::days(occ.series.cycle_days)
+            || occ.effective_due()
+                > self.clock.today - chrono::Duration::days(occ.series.cycle_days)
     }
 
     /// `rehome_reference_allocation!`: moves a reference payment to the cycle the reference picks.
-    async fn rehome_reference_allocation(&mut self, item: &Reconcilable) -> Result<(), MatcherError> {
+    async fn rehome_reference_allocation(
+        &mut self,
+        item: &Reconcilable,
+    ) -> Result<(), MatcherError> {
         let current = &item.occ;
-        let Some(target) = self.target_cycle(&current.series.clone(), &item.entry).await? else {
+        let Some(target) = self
+            .target_cycle(&current.series.clone(), &item.entry)
+            .await?
+        else {
             return Ok(());
         };
         if target.id() == current.id() {
@@ -1318,17 +1370,25 @@ impl<'a> Matcher<'a> {
         entry: &EntryView,
     ) -> Result<(), MatcherError> {
         let mut tx = self.db.begin().await?;
-        sqlx::query("SELECT id FROM recurring_occurrences WHERE id = ANY($1) ORDER BY id FOR UPDATE")
-            .bind([from.id(), to.id()].as_slice())
-            .fetch_all(&mut *tx)
-            .await?;
-        db::advisory_xact_lock_ints(&mut tx, lock_namespace::RECURRING_ENTRY, entry_lock_id(&entry.row))
-            .await?;
+        sqlx::query(
+            "SELECT id FROM recurring_occurrences WHERE id = ANY($1) ORDER BY id FOR UPDATE",
+        )
+        .bind([from.id(), to.id()].as_slice())
+        .fetch_all(&mut *tx)
+        .await?;
+        db::advisory_xact_lock_ints(
+            &mut tx,
+            lock_namespace::RECURRING_ENTRY,
+            entry_lock_id(&entry.row),
+        )
+        .await?;
         // Suggestions the entry holds are dropped first: a confirmed payment replaces them.
-        sqlx::query("DELETE FROM recurring_allocations WHERE entry_id = $1 AND state = 'suggested'")
-            .bind(entry.row.id)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "DELETE FROM recurring_allocations WHERE entry_id = $1 AND state = 'suggested'",
+        )
+        .bind(entry.row.id)
+        .execute(&mut *tx)
+        .await?;
         sqlx::query("UPDATE recurring_allocations SET recurring_occurrence_id = $2, updated_at = $3 WHERE id = $1")
             .bind(allocation.id)
             .bind(to.id())
@@ -1374,7 +1434,10 @@ impl<'a> Matcher<'a> {
         if entry.row.currency.as_deref() != Some(row.currency.as_str()) {
             return Ok(false);
         }
-        if row.account_id.is_some_and(|account| entry.row.account_id != account) {
+        if row
+            .account_id
+            .is_some_and(|account| entry.row.account_id != account)
+        {
             return Ok(false);
         }
         if (row.amount > Decimal::ZERO) != (entry.row.amount > Decimal::ZERO) {
@@ -1454,12 +1517,15 @@ impl<'a> Matcher<'a> {
         if self.reference_identity(row, entry).await? {
             return Ok(true);
         }
-        if let (Some(series_merchant), Some(entry_merchant)) = (row.merchant_id, entry.merchant_id) {
+        if let (Some(series_merchant), Some(entry_merchant)) = (row.merchant_id, entry.merchant_id)
+        {
             return Ok(entry_merchant == series_merchant);
         }
         let candidate = normalize_name(&entry.row.name);
         Ok(series::known_names(row).iter().any(|known| {
-            candidate == *known || candidate.starts_with(known.as_str()) || known.starts_with(&candidate)
+            candidate == *known
+                || candidate.starts_with(known.as_str())
+                || known.starts_with(&candidate)
         }))
     }
 
@@ -1481,7 +1547,10 @@ impl<'a> Matcher<'a> {
             return Ok(None);
         }
         let texts = self.note_texts(row, entry).await?;
-        if texts.iter().any(|text| normalize_name(text).contains(&needle)) {
+        if texts
+            .iter()
+            .any(|text| normalize_name(text).contains(&needle))
+        {
             Ok(Some(reference.to_string()))
         } else {
             Ok(None)
@@ -1523,12 +1592,11 @@ impl<'a> Matcher<'a> {
             texts.push(notes.clone());
         }
         if series::is_transfer(row) && self.transfer_destination(entry).await?.is_some() {
-            if let Some(Some(notes)) = entry
+            let inflow = entry
                 .transaction_id()
                 .and_then(|transaction_id| self.transfer_inflow_notes.get(&transaction_id).cloned())
-            {
-                texts.push(notes);
-            }
+                .flatten();
+            texts.extend(inflow);
         }
         texts.retain(|text| !text.trim().is_empty());
         Ok(texts)
@@ -1548,7 +1616,11 @@ impl<'a> Matcher<'a> {
 
     /// `score`: the confidence of an entry against an occurrence and the signals behind it. A zero
     /// means the amount fell outside tolerance, or another bill's reference excludes the pairing.
-    async fn score(&mut self, occ: &Occ, entry: &EntryView) -> Result<(Decimal, Signals), MatcherError> {
+    async fn score(
+        &mut self,
+        occ: &Occ,
+        entry: &EntryView,
+    ) -> Result<(Decimal, Signals), MatcherError> {
         let mut signals = Signals::default();
         let row = occ.series.row.clone();
         let expected = self.expected_for(occ).await?;
@@ -1644,14 +1716,16 @@ impl<'a> Matcher<'a> {
 
     /// `before_first_cycle?`: more than one cycle before the series' first cycle is a payment from
     /// before the bill existed in this app.
-    fn before_first_cycle(&self, row: &RecurringTransaction, entry: &EntryView, earliest: Option<NaiveDate>) -> bool {
+    fn before_first_cycle(
+        &self,
+        row: &RecurringTransaction,
+        entry: &EntryView,
+        earliest: Option<NaiveDate>,
+    ) -> bool {
         let Some(earliest) = earliest else {
             return false;
         };
-        let cycle_days = self
-            .series
-            .get(&row.id)
-            .map_or(365, |info| info.cycle_days);
+        let cycle_days = self.series.get(&row.id).map_or(365, |info| info.cycle_days);
         entry.date < earliest - chrono::Duration::days(cycle_days)
     }
 }
@@ -1680,7 +1754,9 @@ fn nearest_candidate(group: &[Candidate]) -> Candidate {
         .iter()
         .min_by_key(|candidate| {
             (
-                (candidate.entry.date - candidate.occ.effective_due()).num_days().abs(),
+                (candidate.entry.date - candidate.occ.effective_due())
+                    .num_days()
+                    .abs(),
                 u8::from(candidate.occ.paid()),
             )
         })
@@ -1696,7 +1772,9 @@ fn tier_for(candidate: &Candidate, ordered: &[Candidate]) -> Option<Tier> {
         && unambiguous(candidate, ordered)
     {
         Some(Tier::Exact)
-    } else if candidate.confidence >= HIGH_TIER && candidate.occ.series.row.bill_type != BillType::Income {
+    } else if candidate.confidence >= HIGH_TIER
+        && candidate.occ.series.row.bill_type != BillType::Income
+    {
         Some(Tier::High)
     } else {
         None
@@ -1716,7 +1794,8 @@ fn unambiguous(candidate: &Candidate, ordered: &[Candidate]) -> bool {
     }
     if candidate.reference_matched() {
         // Two bills that match by the same reference are told apart by how well the payment fits.
-        return candidate.signals.reference_fit() - runner_up.signals.reference_fit() >= AMBIGUITY_MARGIN;
+        return candidate.signals.reference_fit() - runner_up.signals.reference_fit()
+            >= AMBIGUITY_MARGIN;
     }
     candidate.confidence - runner_up.confidence >= AMBIGUITY_MARGIN
 }
@@ -1736,7 +1815,6 @@ fn json_present(value: Option<&Value>) -> bool {
 fn is_unique_violation(error: &sqlx::Error) -> bool {
     matches!(error, sqlx::Error::Database(db) if db.code().as_deref() == Some("23505"))
 }
-
 
 /// `refresh_close_state!` (Sure's `Allocator`): closes an open occurrence that now qualifies,
 /// reopens an auto-closed one that no longer does. User-closed occurrences never auto-reopen.
@@ -1792,11 +1870,15 @@ async fn close_worthy(
         return Ok(true);
     }
     if confirmed.len() == 1 {
-        let tolerance = expected * (series::effective_amount_tolerance_pct(series) / Decimal::from(100));
+        let tolerance =
+            expected * (series::effective_amount_tolerance_pct(series) / Decimal::from(100));
         if (first.allocated_amount - expected).abs() <= tolerance {
             return Ok(true);
         }
     }
-    let total: Decimal = confirmed.iter().map(|allocation| allocation.allocated_amount).sum();
+    let total: Decimal = confirmed
+        .iter()
+        .map(|allocation| allocation.allocated_amount)
+        .sum();
     Ok(total >= expected - CLOSE_EPSILON)
 }

@@ -33,12 +33,16 @@ pub fn register_hooks(hooks: &mut kernel::hooks::Hooks) {
 /// Matches new and synced entries to due occurrences. A changed entry and a synced family both
 /// re-run the family's matcher, as Sure's entry and sync callbacks do.
 pub fn register_matcher_hooks(hooks: &mut kernel::hooks::Hooks) {
-    hooks.on_entry_changed(|state: AppState, event: kernel::hooks::EntryChanged| async move {
-        run_matcher_for_family(&state.db, event.family_id).await
-    });
-    hooks.on_family_synced(|state: AppState, event: kernel::hooks::FamilySynced| async move {
-        run_matcher_for_family(&state.db, event.family_id).await
-    });
+    hooks.on_entry_changed(
+        |state: AppState, event: kernel::hooks::EntryChanged| async move {
+            run_matcher_for_family(&state.db, event.family_id).await
+        },
+    );
+    hooks.on_family_synced(
+        |state: AppState, event: kernel::hooks::FamilySynced| async move {
+            run_matcher_for_family(&state.db, event.family_id).await
+        },
+    );
 }
 
 /// Sure's `Matcher#run!` under the family's pipeline lock. A family whose lock is held by another

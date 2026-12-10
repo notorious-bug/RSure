@@ -202,7 +202,8 @@ impl<'a> Charge<'a> {
 
 /// Sure's `create_entry`.
 pub async fn charge(db: &Db, spec: Charge<'_>) -> Entry {
-    let inserted = t5::insert_entry(db, spec.account, spec.date, spec.amount, "USD", spec.name).await;
+    let inserted =
+        t5::insert_entry(db, spec.account, spec.date, spec.amount, "USD", spec.name).await;
     let pool: &Db = db;
     sqlx::query("UPDATE transactions SET merchant_id = $2, extra = $3 WHERE id = $1")
         .bind(inserted.entryable_id)
@@ -229,12 +230,14 @@ pub async fn split(db: &Db, parent: &Entry, parts: &[t5::Part<'_>]) -> Vec<Entry
     let parent_tx = t5::transaction_of(db, parent).await;
     let child_transactions: Vec<Uuid> = children.iter().filter_map(|c| c.entryable_id).collect();
     let pool: &Db = db;
-    sqlx::query("UPDATE transactions SET merchant_id = $2 WHERE id = ANY($1) AND merchant_id IS NULL")
-        .bind(child_transactions)
-        .bind(parent_tx.merchant_id)
-        .execute(pool)
-        .await
-        .expect("children take the parent's merchant");
+    sqlx::query(
+        "UPDATE transactions SET merchant_id = $2 WHERE id = ANY($1) AND merchant_id IS NULL",
+    )
+    .bind(child_transactions)
+    .bind(parent_tx.merchant_id)
+    .execute(pool)
+    .await
+    .expect("children take the parent's merchant");
     children
 }
 
@@ -453,7 +456,12 @@ pub async fn allocate_matched(
 }
 
 /// Sure's `occurrence.close!(status, source:)`.
-pub async fn close_cycle(db: &Db, occurrence_id: Uuid, status: kernel::models::OccurrenceStatus, source: &str) {
+pub async fn close_cycle(
+    db: &Db,
+    occurrence_id: Uuid,
+    status: kernel::models::OccurrenceStatus,
+    source: &str,
+) {
     occurrence::close(db, dylan_family(), occurrence_id, status, source, clock())
         .await
         .expect("occurrence closed");
