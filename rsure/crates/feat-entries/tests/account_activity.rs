@@ -27,6 +27,8 @@ async fn activity_html(app: &SignedIn, family: uuid::Uuid) -> String {
             family_id: family,
             account_id: identify("depository"),
             query: Vec::new(),
+            user_id: None,
+            session_id: None,
         },
     )
     .await
@@ -95,6 +97,8 @@ async fn activity_with(app: &SignedIn, query: &[(&str, &str)]) -> String {
                 .iter()
                 .map(|(key, value)| (key.to_string(), value.to_string()))
                 .collect(),
+            user_id: None,
+            session_id: None,
         },
     )
     .await
@@ -397,6 +401,8 @@ async fn the_projection_starts_after_the_familys_local_today() {
             family_id: family_id(),
             account_id: identify("depository"),
             query: Vec::new(),
+            user_id: None,
+            session_id: None,
         },
         now,
     )

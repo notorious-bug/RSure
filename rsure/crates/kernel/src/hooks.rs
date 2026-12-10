@@ -59,6 +59,10 @@ pub struct AccountContext {
     /// The account page's query pairs, such as `page`, `per_page` and `q[...]` filters. Empty when
     /// the tab is rendered without a request.
     pub query: Vec<(String, String)>,
+    /// The signed-in user and their session, for the preferences a tab keeps (the activity feed's
+    /// balance-update preference and remembered page size). None when there is no request.
+    pub user_id: Option<Uuid>,
+    pub session_id: Option<Uuid>,
 }
 
 /// What a broadcast after a sync is rendered for: no user, as the stream reaches every member.

@@ -5,6 +5,7 @@
 
 use askama::Template;
 use axum::extract::{Query, State};
+use axum::http::{StatusCode, header};
 use axum::response::{Html as HtmlResponse, IntoResponse, Response};
 use axum_extra::extract::cookie::SignedCookieJar;
 use chrono::NaiveDate;
@@ -17,6 +18,9 @@ use sqlx::{Postgres, QueryBuilder};
 use std::str::FromStr;
 use ui::html::Html;
 use ui::i18n::t;
+
+use crate::account_search;
+use crate::per_page;
 use ui::layouts::{Layout, Page};
 use ui::pagination::{Pagination, Pagy};
 use uuid::Uuid;
@@ -78,7 +82,7 @@ pub struct Filters {
 }
 
 /// The reconciliation statuses of `Entry.reconciled_statuses` in Sure, in their order.
-const RECONCILE_STATUSES: [&str; 3] = ["unreconciled", "cleared", "reconciled"];
+pub(crate) const RECONCILE_STATUSES: [&str; 3] = ["unreconciled", "cleared", "reconciled"];
 
 /// Sure's `amount_operator`: the absolute amount equals (within a cent), is less than, or is
 /// greater than the filter amount.
@@ -260,123 +264,7 @@ fn push_scope(qb: &mut QueryBuilder<Postgres>, family_id: Uuid, filters: &Filter
     .push_bind(family_id)
     .push(" AND e.entryable_type = 'Transaction'");
 
-    if !filters.search.is_empty() {
-        // Sure's EntrySearch.apply_search_filter: a case-insensitive match on the name or the
-        // notes, or on the merchant's name when `search_merchant_names` is on.
-        qb.push(" AND (strpos(lower(e.name), lower(")
-            .push_bind(filters.search.clone())
-            .push(")) > 0 OR strpos(lower(e.notes), lower(")
-            .push_bind(filters.search.clone())
-            .push(")) > 0");
-        if filters.search_merchant_names {
-            qb.push(" OR strpos(lower(m.name), lower(")
-                .push_bind(filters.search.clone())
-                .push(")) > 0");
-        }
-        qb.push(")");
-    }
-    if filters.active_accounts_only {
-        qb.push(" AND a.status IN ('draft', 'active')");
-    }
-    if !filters.reconcile_statuses.is_empty() {
-        // Sure's Transaction::Search.apply_reconcile_status_filter: manual accounts only, so a
-        // linked account (which defaults to unreconciled) never matches.
-        qb.push(" AND e.reconciled_status = ANY(")
-            .push_bind(filters.reconcile_statuses.clone())
-            .push(") AND a.plaid_account_id IS NULL AND a.simplefin_account_id IS NULL")
-            .push(
-                " AND NOT EXISTS (SELECT 1 FROM account_providers ap WHERE ap.account_id = a.id)",
-            );
-    }
-    if let Some(start) = filters.start_date {
-        qb.push(" AND e.date >= ").push_bind(start);
-    }
-    if let Some(end) = filters.end_date {
-        qb.push(" AND e.date <= ").push_bind(end);
-    }
-    if !filters.accounts.is_empty() {
-        qb.push(" AND a.name = ANY(")
-            .push_bind(filters.accounts.clone())
-            .push(")");
-    }
-    if !filters.types.is_empty() {
-        qb.push(" AND (");
-        for (index, kind) in filters.types.iter().enumerate() {
-            if index > 0 {
-                qb.push(" OR ");
-            }
-            match kind {
-                // Sure's NATURE_CONDITIONS and the expense rule: `amount >= 0` is expense.
-                TypeFilter::Expense => qb.push(format!(
-                    "(e.amount >= 0 AND t.kind NOT IN {TRANSFER_KINDS_SQL})"
-                )),
-                TypeFilter::Income => qb.push(format!(
-                    "(e.amount < 0 AND t.kind NOT IN {TRANSFER_KINDS_SQL})"
-                )),
-                TypeFilter::Transfer => qb.push(format!("t.kind IN {TRANSFER_KINDS_SQL}")),
-            };
-        }
-        qb.push(")");
-    }
-    if let Some((operator, amount)) = filters.amount {
-        // Sure's EntrySearch.apply_amount_filter: compares the absolute amount.
-        match operator {
-            AmountOperator::Equal => qb
-                .push(" AND ABS(ABS(e.amount) - ")
-                .push_bind(amount)
-                .push(") <= 0.01"),
-            AmountOperator::Less => qb.push(" AND ABS(e.amount) < ").push_bind(amount),
-            AmountOperator::Greater => qb.push(" AND ABS(e.amount) > ").push_bind(amount),
-        };
-    }
-    if !filters.categories.is_empty() {
-        // Sure's Transaction::Search.apply_category_filter: a named category matches its
-        // children too, and the Uncategorized bucket is the rows with no category.
-        let include_uncategorized = filters
-            .categories
-            .iter()
-            .any(|name| name == UNCATEGORIZED_FILTER_VALUE);
-        let names: Vec<String> = filters
-            .categories
-            .iter()
-            .filter(|name| name.as_str() != UNCATEGORIZED_FILTER_VALUE)
-            .cloned()
-            .collect();
-        qb.push(" AND (c.name = ANY(")
-            .push_bind(names.clone())
-            .push(") OR c.parent_id IN (SELECT pc.id FROM categories pc WHERE pc.family_id = ")
-            .push_bind(family_id)
-            .push(" AND pc.name = ANY(")
-            .push_bind(names)
-            .push("))");
-        if include_uncategorized {
-            qb.push(format!(
-                " OR (c.id IS NULL AND t.kind NOT IN {UNCATEGORIZED_EXCLUDED_KINDS_SQL})"
-            ));
-        }
-        qb.push(")");
-    }
-    if !filters.merchants.is_empty() {
-        // Sure's Transaction::Search.apply_merchant_filter: the No merchant bucket is the rows
-        // without a merchant.
-        let include_no_merchant = filters
-            .merchants
-            .iter()
-            .any(|name| name == NO_MERCHANT_FILTER_VALUE);
-        let names: Vec<String> = filters
-            .merchants
-            .iter()
-            .filter(|name| name.as_str() != NO_MERCHANT_FILTER_VALUE)
-            .cloned()
-            .collect();
-        if include_no_merchant {
-            qb.push(" AND (m.name = ANY(")
-                .push_bind(names)
-                .push(") OR m.id IS NULL)");
-        } else {
-            qb.push(" AND m.name = ANY(").push_bind(names).push(")");
-        }
-    }
+    push_filter_predicates(qb, family_id, filters);
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -731,6 +619,18 @@ pub async fn index(
     jar: SignedCookieJar,
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Result<Response, kernel::AppError> {
+    // Sure's TransactionsController#store_params!: a visit with no query goes back to the page
+    // size the user last chose, here or on an account's activity.
+    if pairs.is_empty()
+        && let Some(stored) = per_page::remembered(&state, Some(current.session.id)).await?
+    {
+        let location = format!("/transactions?page=1&per_page={stored}");
+        return Ok((StatusCode::FOUND, [(header::LOCATION, location)]).into_response());
+    }
+    if account_search::value(&pairs, "per_page").is_some() {
+        let (_, size) = paging(&pairs);
+        per_page::remember(&state, Some(current.session.id), size).await?;
+    }
     let (jar, flash) = flash::take(jar);
     let filters = Filters::from_pairs(&pairs);
     let (page, per_page) = paging(&pairs);
@@ -975,4 +875,130 @@ struct IndexView {
     end_date: String,
     type_options: Vec<TypeOption>,
     pagination: Html,
+}
+
+/// The predicates of the list's filters on the entries, transaction joins and aliases as push_scope sets them up:
+/// shared with the account activity feed, which joins the same tables under the same names.
+pub(crate) fn push_filter_predicates(
+    qb: &mut QueryBuilder<Postgres>,
+    family_id: Uuid,
+    filters: &Filters,
+) {
+    if !filters.search.is_empty() {
+        // Sure's EntrySearch.apply_search_filter: a case-insensitive match on the name or the
+        // notes, or on the merchant's name when `search_merchant_names` is on.
+        qb.push(" AND (strpos(lower(e.name), lower(")
+            .push_bind(filters.search.clone())
+            .push(")) > 0 OR strpos(lower(e.notes), lower(")
+            .push_bind(filters.search.clone())
+            .push(")) > 0");
+        if filters.search_merchant_names {
+            qb.push(" OR strpos(lower(m.name), lower(")
+                .push_bind(filters.search.clone())
+                .push(")) > 0");
+        }
+        qb.push(")");
+    }
+    if filters.active_accounts_only {
+        qb.push(" AND a.status IN ('draft', 'active')");
+    }
+    if !filters.reconcile_statuses.is_empty() {
+        // Sure's Transaction::Search.apply_reconcile_status_filter: manual accounts only, so a
+        // linked account (which defaults to unreconciled) never matches.
+        qb.push(" AND e.reconciled_status = ANY(")
+            .push_bind(filters.reconcile_statuses.clone())
+            .push(") AND a.plaid_account_id IS NULL AND a.simplefin_account_id IS NULL")
+            .push(
+                " AND NOT EXISTS (SELECT 1 FROM account_providers ap WHERE ap.account_id = a.id)",
+            );
+    }
+    if let Some(start) = filters.start_date {
+        qb.push(" AND e.date >= ").push_bind(start);
+    }
+    if let Some(end) = filters.end_date {
+        qb.push(" AND e.date <= ").push_bind(end);
+    }
+    if !filters.accounts.is_empty() {
+        qb.push(" AND a.name = ANY(")
+            .push_bind(filters.accounts.clone())
+            .push(")");
+    }
+    if !filters.types.is_empty() {
+        qb.push(" AND (");
+        for (index, kind) in filters.types.iter().enumerate() {
+            if index > 0 {
+                qb.push(" OR ");
+            }
+            match kind {
+                // Sure's NATURE_CONDITIONS and the expense rule: `amount >= 0` is expense.
+                TypeFilter::Expense => qb.push(format!(
+                    "(e.amount >= 0 AND t.kind NOT IN {TRANSFER_KINDS_SQL})"
+                )),
+                TypeFilter::Income => qb.push(format!(
+                    "(e.amount < 0 AND t.kind NOT IN {TRANSFER_KINDS_SQL})"
+                )),
+                TypeFilter::Transfer => qb.push(format!("t.kind IN {TRANSFER_KINDS_SQL}")),
+            };
+        }
+        qb.push(")");
+    }
+    if let Some((operator, amount)) = filters.amount {
+        // Sure's EntrySearch.apply_amount_filter: compares the absolute amount.
+        match operator {
+            AmountOperator::Equal => qb
+                .push(" AND ABS(ABS(e.amount) - ")
+                .push_bind(amount)
+                .push(") <= 0.01"),
+            AmountOperator::Less => qb.push(" AND ABS(e.amount) < ").push_bind(amount),
+            AmountOperator::Greater => qb.push(" AND ABS(e.amount) > ").push_bind(amount),
+        };
+    }
+    if !filters.categories.is_empty() {
+        // Sure's Transaction::Search.apply_category_filter: a named category matches its
+        // children too, and the Uncategorized bucket is the rows with no category.
+        let include_uncategorized = filters
+            .categories
+            .iter()
+            .any(|name| name == UNCATEGORIZED_FILTER_VALUE);
+        let names: Vec<String> = filters
+            .categories
+            .iter()
+            .filter(|name| name.as_str() != UNCATEGORIZED_FILTER_VALUE)
+            .cloned()
+            .collect();
+        qb.push(" AND (c.name = ANY(")
+            .push_bind(names.clone())
+            .push(") OR c.parent_id IN (SELECT pc.id FROM categories pc WHERE pc.family_id = ")
+            .push_bind(family_id)
+            .push(" AND pc.name = ANY(")
+            .push_bind(names)
+            .push("))");
+        if include_uncategorized {
+            qb.push(format!(
+                " OR (c.id IS NULL AND t.kind NOT IN {UNCATEGORIZED_EXCLUDED_KINDS_SQL})"
+            ));
+        }
+        qb.push(")");
+    }
+    if !filters.merchants.is_empty() {
+        // Sure's Transaction::Search.apply_merchant_filter: the No merchant bucket is the rows
+        // without a merchant.
+        let include_no_merchant = filters
+            .merchants
+            .iter()
+            .any(|name| name == NO_MERCHANT_FILTER_VALUE);
+        let names: Vec<String> = filters
+            .merchants
+            .iter()
+            .filter(|name| name.as_str() != NO_MERCHANT_FILTER_VALUE)
+            .cloned()
+            .collect();
+        if include_no_merchant {
+            qb.push(" AND (m.name = ANY(")
+                .push_bind(names)
+                .push(") OR m.id IS NULL)");
+        } else {
+            qb.push(" AND m.name = ANY(").push_bind(names).push(")");
+        }
+    }
 }

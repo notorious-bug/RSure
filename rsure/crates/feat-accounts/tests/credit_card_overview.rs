@@ -108,6 +108,8 @@ async fn overview_at(app: &SignedIn, account: Uuid, now: DateTime<Utc>) -> Strin
             family_id: common::family_id(),
             account_id: account,
             query: Vec::new(),
+            user_id: None,
+            session_id: None,
         },
         now,
     )

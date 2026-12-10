@@ -1,8 +1,9 @@
-//! The account page's activity tab (Sure's account activity list): the account's transactions and
-//! balance updates, newest first, paged, and grouped by day. Each day shows its end-of-day balance:
-//! the materialized `balances` row, or a projection for a future date that has none. It is
-//! registered with the account-tab hook, so feat-accounts shows it on the account page without
-//! knowing about it.
+//! The account page's activity tab (Sure's `accounts/show/_activity` and `UI::Account::ActivityFeed`):
+//! the search box, the Filter menu, the active filters as removable badges, and the account's
+//! transactions and balance updates, newest first, paged and grouped by day. Each day shows its
+//! end-of-day balance: the materialized `balances` row, or a projection for a future date that has
+//! none. It is registered with the account-tab hook, so feat-accounts shows it on the account page
+//! without knowing about it.
 
 use std::collections::HashMap;
 
@@ -12,12 +13,16 @@ use kernel::AppState;
 use kernel::hooks::{AccountContext, AccountTab, Hooks};
 use kernel::models::AccountableType;
 use rust_decimal::Decimal;
-use ui::html::Html;
+use sqlx::{Postgres, QueryBuilder};
+use ui::html::{Attrs, Html, escape};
 use ui::i18n::t;
+use ui::icons::icon;
 use ui::pagination::{Pagination, Pagy};
 use uuid::Uuid;
 
-use crate::index::{amount_text, paging};
+use crate::account_search::{self, AccountRow};
+use crate::index::{self, Filters, amount_text, paging};
+use crate::per_page;
 
 pub fn register(hooks: &mut Hooks) {
     hooks.add_account_tab(
@@ -28,7 +33,7 @@ pub fn register(hooks: &mut Hooks) {
 
 /// Sure's `Account#balance_type` of `:non_cash`: their feed has no scheduled-flow projection, and
 /// a linked one does not hide their balance updates.
-const NON_CASH_TYPES: [&str; 5] = [
+pub(crate) const NON_CASH_TYPES: [&str; 5] = [
     "Property",
     "Vehicle",
     "OtherAsset",
@@ -40,10 +45,13 @@ const NON_CASH_TYPES: [&str; 5] = [
 const LIABILITY_TYPES: [&str; 3] = ["CreditCard", "Loan", "OtherLiability"];
 
 struct Row {
+    id: String,
     name: String,
     amount: String,
     /// Where the name links to; a balance update links to its valuation page.
     href: String,
+    /// The category cell of a transaction, shown beside the name on wide screens.
+    category: Html,
 }
 
 /// One day of the feed, as Sure's `entry_group`: the long date, the number of entries, the day's
@@ -57,23 +65,27 @@ struct Day {
     rows: Vec<Row>,
 }
 
-/// The link that shows or hides a linked account's balance updates.
-struct Toggle {
-    href: String,
-    label: String,
-}
-
 #[derive(Template)]
 #[template(path = "activity/account.html")]
 struct ActivityView {
+    frame_id: String,
+    account_id: String,
+    title: String,
+    search: String,
+    search_placeholder: String,
+    chart_fields: Html,
+    popover: Html,
+    badges: Html,
     days: Vec<Day>,
-    empty_label: String,
     projected_label: String,
-    toggle: Option<Toggle>,
     pagination: Html,
+    no_entries_label: String,
+    date_label: String,
+    amount_label: String,
+    balance_label: String,
 }
 
-/// `id, date, name, amount, currency, entryable_type, transaction kind`.
+/// `id, date, name, amount, currency, entryable_type, transaction kind, entryable id, category name`.
 type Entry = (
     Uuid,
     NaiveDate,
@@ -81,6 +93,8 @@ type Entry = (
     Decimal,
     String,
     String,
+    Option<String>,
+    Uuid,
     Option<String>,
 );
 
@@ -92,12 +106,29 @@ const TRANSFER_KINDS: [&str; 4] = [
     "investment_contribution",
 ];
 
-/// The account fields the feed reads: its type, currency, current balance, and whether a bank
-/// link (or a provider row) makes it synced.
-type AccountRow = (String, String, Option<Decimal>, bool);
-
 async fn render(state: AppState, context: AccountContext) -> anyhow::Result<String> {
     render_at(state, context, Utc::now()).await
+}
+
+/// The user's balance-update preference, and whether this view asks for them (`q[balance_updates]`).
+/// The preference shows them for good, as Settings > Preferences does.
+pub(crate) async fn preference(
+    state: &AppState,
+    user_id: Option<Uuid>,
+    query: &[(String, String)],
+) -> sqlx::Result<(bool, bool)> {
+    let always_shown = match user_id {
+        Some(user_id) => sqlx::query_scalar(
+            "SELECT COALESCE(preferences->>'show_balance_updates' = 'true', false) FROM users WHERE id = $1",
+        )
+        .bind(user_id)
+        .fetch_optional(&state.db)
+        .await?
+        .unwrap_or(false),
+        None => false,
+    };
+    let this_view = account_search::value(query, "q[balance_updates]") == Some("show");
+    Ok((always_shown, this_view))
 }
 
 /// The activity tab with the clock given: "today" is the family's local date at `now`, as WS-12's
@@ -115,61 +146,54 @@ pub async fn render_at(
             .flatten();
     let today = kernel::period::today_in_at(timezone.as_deref().unwrap_or(""), now);
 
-    let Some((accountable_type, currency, balance, linked)): Option<AccountRow> = sqlx::query_as(
-        "SELECT a.accountable_type, a.currency, a.balance, \
-           (a.plaid_account_id IS NOT NULL OR a.simplefin_account_id IS NOT NULL \
-            OR EXISTS (SELECT 1 FROM account_providers ap WHERE ap.account_id = a.id)) \
-         FROM accounts a WHERE a.id = $1 AND a.family_id = $2",
-    )
-    .bind(context.account_id)
-    .bind(context.family_id)
-    .fetch_optional(&state.db)
-    .await?
+    let Some(account) =
+        account_search::account_row(&state, context.family_id, context.account_id).await?
     else {
         return Ok(String::new());
     };
+    let AccountRow {
+        accountable_type,
+        currency,
+        balance,
+        linked,
+    } = account;
 
-    // Sure's Account#hides_balance_updates_by_default? and show_balance_updates?: a linked
-    // account that is not non-cash hides its reconciliation balance updates, unless the view asks
-    // for them. The user's preference is not in the hook context, so it does not apply here.
+    // Sure's Account#hides_balance_updates_by_default? and show_balance_updates?: a linked account
+    // that is not non-cash hides its reconciliation balance updates, unless the user's preference
+    // or this view's filter shows them.
     let non_cash = NON_CASH_TYPES.contains(&accountable_type.as_str());
     let hides_by_default = linked && !non_cash;
-    let show_balance_updates = query_value(&context.query, "q[balance_updates]") == Some("show");
-    let hide_balance_updates = hides_by_default && !show_balance_updates;
+    let (always_shown, this_view) = preference(&state, context.user_id, &context.query).await?;
+    let hide_balance_updates = hides_by_default && !always_shown && !this_view;
 
-    let (page, per_page) = paging(&context.query);
-    let total: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM entries e JOIN accounts a ON a.id = e.account_id \
-         WHERE a.family_id = $1 AND e.account_id = $2 \
-           AND e.entryable_type IN ('Transaction', 'Valuation') \
-           AND NOT ($3 AND e.entryable_type = 'Valuation' AND EXISTS \
-             (SELECT 1 FROM valuations v WHERE v.id = e.entryable_id AND v.kind = 'reconciliation'))",
-    )
-    .bind(context.family_id)
-    .bind(context.account_id)
-    .bind(hide_balance_updates)
-    .fetch_one(&state.db)
-    .await?;
+    // The page size: the one in the request (remembered), else the one remembered on the session.
+    let explicit_per_page = account_search::value(&context.query, "per_page").is_some();
+    let mut query = context.query.clone();
+    if !explicit_per_page
+        && let Some(remembered) = per_page::remembered(&state, context.session_id).await?
+    {
+        query.push(("per_page".to_string(), remembered));
+    }
+    let (page, per_page_size) = paging(&query);
+    if explicit_per_page {
+        per_page::remember(&state, context.session_id, per_page_size).await?;
+    }
 
-    let entries: Vec<Entry> = sqlx::query_as(
-        "SELECT e.id, e.date, e.name, e.amount, e.currency, e.entryable_type, t.kind \
-         FROM entries e \
-         JOIN accounts a ON a.id = e.account_id \
-         LEFT JOIN transactions t ON t.id = e.entryable_id AND e.entryable_type = 'Transaction' \
-         WHERE a.family_id = $1 AND e.account_id = $2 \
-           AND e.entryable_type IN ('Transaction', 'Valuation') \
-           AND NOT ($3 AND e.entryable_type = 'Valuation' AND EXISTS \
-             (SELECT 1 FROM valuations v WHERE v.id = e.entryable_id AND v.kind = 'reconciliation')) \
-         ORDER BY e.date DESC, e.created_at DESC, e.id DESC \
-         LIMIT $4 OFFSET $5",
-    )
-    .bind(context.family_id)
-    .bind(context.account_id)
-    .bind(hide_balance_updates)
-    .bind(i64::from(per_page))
-    .bind((i64::from(page) - 1) * i64::from(per_page))
-    .fetch_all(&state.db)
-    .await?;
+    let filters = account_search::activity_filters(&context.query, linked);
+    let mut count = QueryBuilder::<Postgres>::new("SELECT COUNT(*)");
+    push_scope(&mut count, &context, &filters, linked, hide_balance_updates);
+    let total: i64 = count.build_query_scalar().fetch_one(&state.db).await?;
+
+    let mut list = QueryBuilder::<Postgres>::new(
+        "SELECT e.id, e.date, e.name, e.amount, e.currency, e.entryable_type, t.kind, \
+         e.entryable_id, c.name",
+    );
+    push_scope(&mut list, &context, &filters, linked, hide_balance_updates);
+    list.push(" ORDER BY e.date DESC, e.created_at DESC, e.id DESC LIMIT ")
+        .push_bind(i64::from(per_page_size))
+        .push(" OFFSET ")
+        .push_bind((i64::from(page) - 1) * i64::from(per_page_size));
+    let entries: Vec<Entry> = list.build_query_as().fetch_all(&state.db).await?;
 
     // The materialized end-of-day balances of the days on this page, in the account's currency.
     let dates: Vec<NaiveDate> = entries.iter().map(|entry| entry.1).collect();
@@ -195,15 +219,15 @@ pub async fn render_at(
     };
     let current = balance.unwrap_or(Decimal::ZERO);
 
-    let mut days: Vec<(NaiveDate, Vec<Entry>)> = Vec::new();
+    let mut grouped: Vec<(NaiveDate, Vec<Entry>)> = Vec::new();
     for entry in entries {
-        match days.last_mut() {
+        match grouped.last_mut() {
             Some((date, group)) if *date == entry.1 => group.push(entry),
-            _ => days.push((entry.1, vec![entry])),
+            _ => grouped.push((entry.1, vec![entry])),
         }
     }
 
-    let days = days
+    let days = grouped
         .into_iter()
         .map(|(date, group)| {
             let row_balance = balances.get(&date).copied();
@@ -223,53 +247,74 @@ pub async fn render_at(
                 group,
                 amount_text(shown, Some(currency.as_str())),
                 projected.is_some(),
+                linked,
             )
         })
         .collect();
 
-    let mut pagination = Pagination::new(Pagy::new(total as u64, page, per_page))
+    let mut pagination = Pagination::new(Pagy::new(total as u64, page, per_page_size))
         .path(&format!("/accounts/{}", context.account_id))
         .param("tab", "activity");
-    for (key, value) in context
-        .query
+    for (key, value) in query
         .iter()
         .filter(|(key, _)| key != "page" && key != "tab")
     {
         pagination = pagination.param(key, value);
     }
 
-    let toggle = hides_by_default.then(|| {
-        let href = if show_balance_updates {
-            format!("/accounts/{}?tab=activity", context.account_id)
-        } else {
-            format!(
-                "/accounts/{}?tab=activity&q%5Bbalance_updates%5D=show",
-                context.account_id
-            )
-        };
-        Toggle {
-            href,
-            label: t("transactions.searches.filters.balance_updates"),
-        }
-    });
-
     let view = ActivityView {
+        frame_id: format!("entries_account_{}", context.account_id),
+        account_id: context.account_id.to_string(),
+        title: t("accounts.show.activity.title"),
+        search: account_search::value(&context.query, "q[search]")
+            .unwrap_or_default()
+            .to_string(),
+        search_placeholder: t("accounts.show.activity.search.placeholder"),
+        chart_fields: chart_fields(&context.query),
+        popover: filter_popover(&context, linked),
+        badges: badges_html(&context, linked),
         days,
-        empty_label: t("entries.empty.title"),
         projected_label: t("UI.account.activity_date.projected"),
-        toggle,
         pagination: pagination.render(),
+        no_entries_label: t("accounts.show.activity.no_entries"),
+        date_label: t("accounts.show.activity.date"),
+        amount_label: t("accounts.show.activity.amount"),
+        balance_label: t("accounts.show.activity.balance"),
     };
     Ok(view.render()?)
 }
 
-/// The last value of a query key, as the page reads it.
-fn query_value<'a>(query: &'a [(String, String)], key: &str) -> Option<&'a str> {
-    query
-        .iter()
-        .rev()
-        .find(|(name, _)| name == key)
-        .map(|(_, value)| value.as_str())
+/// The scope of the feed: the account's transactions and balance updates that the filters keep.
+/// Categories, merchants and types apply to transactions only, so they leave balance updates out.
+fn push_scope(
+    qb: &mut QueryBuilder<Postgres>,
+    context: &AccountContext,
+    filters: &Filters,
+    linked: bool,
+    hide_balance_updates: bool,
+) {
+    let _ = linked;
+    qb.push(
+        " FROM entries e \
+         JOIN accounts a ON a.id = e.account_id \
+         LEFT JOIN transactions t ON t.id = e.entryable_id AND e.entryable_type = 'Transaction' \
+         LEFT JOIN valuations v ON v.id = e.entryable_id AND e.entryable_type = 'Valuation' \
+         LEFT JOIN categories c ON c.id = t.category_id \
+         LEFT JOIN merchants m ON m.id = t.merchant_id \
+         WHERE a.family_id = ",
+    )
+    .push_bind(context.family_id)
+    .push(" AND e.account_id = ")
+    .push_bind(context.account_id)
+    .push(" AND e.entryable_type IN ('Transaction', 'Valuation')");
+    if !filters.types.is_empty() || !filters.categories.is_empty() || !filters.merchants.is_empty()
+    {
+        qb.push(" AND e.entryable_type = 'Transaction'");
+    }
+    index::push_filter_predicates(qb, context.family_id, filters);
+    if hide_balance_updates {
+        qb.push(" AND NOT (e.entryable_type = 'Valuation' AND v.kind = 'reconciliation')");
+    }
 }
 
 /// The account's scheduled transactions (future-dated), with the sign they have on the balance:
@@ -300,12 +345,12 @@ async fn scheduled_flows(
 
 /// Builds one day. Sure's `totals_by_currency(negate: true)`: each currency's sum of the stored
 /// amounts, negated, so money out reads negative.
-fn day(date: NaiveDate, group: Vec<Entry>, balance: String, projected: bool) -> Day {
+fn day(date: NaiveDate, group: Vec<Entry>, balance: String, projected: bool, linked: bool) -> Day {
     // Sure's totals_by_currency: one group per currency in the order it first appears, each keeping
     // its currency even when every entry in it is a transfer.
     let mut totals: Vec<(String, Decimal)> = Vec::new();
     let mut rows = Vec::with_capacity(group.len());
-    for (id, _, name, amount, currency, entryable, kind) in group.iter() {
+    for (id, _, name, amount, currency, entryable, kind, entryable_id, category) in group.iter() {
         let index = match totals.iter().position(|(code, _)| code == currency) {
             Some(index) => index,
             None => {
@@ -321,16 +366,34 @@ fn day(date: NaiveDate, group: Vec<Entry>, balance: String, projected: bool) -> 
         }
         let kind = entryable.as_str();
         // A transaction shows the way the index does: money out is negative. A balance update
-        // shows the balance itself.
-        let (shown, href) = if kind == "Transaction" {
-            (-amount, format!("/transactions/{id}"))
+        // shows the balance itself, and a linked account's reads as its synced balance.
+        let (shown, href, name) = if kind == "Transaction" {
+            (-amount, format!("/transactions/{id}"), name.clone())
         } else {
-            (*amount, format!("/valuations/{id}"))
+            let name = if linked {
+                t("valuations.names.synced_balance")
+            } else {
+                name.clone()
+            };
+            (*amount, format!("/valuations/{id}"), name)
+        };
+        let category = if kind == "Transaction" {
+            let label = category
+                .clone()
+                .unwrap_or_else(|| t("models.category.uncategorized"));
+            Html::raw(format!(
+                "<div class=\"hidden md:flex min-w-0\"><div id=\"category_menu_desktop_transaction_{entryable_id}\" class=\"min-w-0 overflow-hidden\"><button class=\"block w-full overflow-hidden text-left text-sm text-secondary\" data-testid=\"category-name\">{}</button></div></div>",
+                escape(&label)
+            ))
+        } else {
+            Html::default()
         };
         rows.push(Row {
-            name: name.clone(),
+            id: id.to_string(),
+            name,
             amount: amount_text(shown, Some(currency.as_str())),
             href,
+            category,
         });
     }
     Day {
@@ -344,4 +407,103 @@ fn day(date: NaiveDate, group: Vec<Entry>, balance: String, projected: bool) -> 
         projected,
         rows,
     }
+}
+
+/// The search's chart fields: the chart's range and view ride along, so the badges' clear links
+/// keep a range dragged on the chart (Sure's `_activity` hidden fields).
+fn chart_fields(query: &[(String, String)]) -> Html {
+    let mut out = String::new();
+    for name in ["start_date", "end_date", "chart_view"] {
+        if let Some(value) = account_search::value(query, name).filter(|value| !value.is_empty()) {
+            out.push_str(&format!(
+                "<input type=\"hidden\" name=\"{name}\" value=\"{}\">",
+                escape(value)
+            ));
+        }
+    }
+    Html::raw(out)
+}
+
+/// The Filter button and its popover, whose menu loads on open (Sure's `_activity`). Until then the
+/// active filters ride along as hidden inputs, so a search typed first keeps them.
+fn filter_popover(context: &AccountContext, linked: bool) -> Html {
+    let _ = linked;
+    let account = context.account_id;
+    let search_pairs: Vec<(String, String)> = context
+        .query
+        .iter()
+        .filter(|(key, _)| key.starts_with("q["))
+        .cloned()
+        .collect();
+    let src = if search_pairs.is_empty() {
+        format!("/accounts/{account}/activity_filters")
+    } else {
+        format!(
+            "/accounts/{account}/activity_filters?{}",
+            ui::html::to_query(&search_pairs)
+        )
+    };
+    let hidden: String = active_filter_fields(&context.query)
+        .iter()
+        .map(|(name, value)| {
+            format!(
+                "<input type=\"hidden\" name=\"{}\" value=\"{}\">",
+                escape(name),
+                escape(value)
+            )
+        })
+        .collect();
+    let button = Attrs::new()
+        .set("id", "activity-filters-button")
+        .set("type", "button")
+        .set("class", "btn btn--outline");
+    let trigger = format!(
+        "<button {}>{}{}</button>",
+        button,
+        icon("list-filter").0,
+        escape(&t("accounts.show.activity.filter"))
+    );
+    Html::raw(format!(
+        "<div data-controller=\"DS--popover\" class=\"relative\">{trigger}\
+         <turbo-frame id=\"account-activity-filter-menu\" src=\"{}\" loading=\"lazy\" \
+         data-action=\"turbo:frame-load->DS--popover#focusFirstElement\">{hidden}\
+         <p class=\"p-3 text-sm text-secondary\">{}</p></turbo-frame></div>",
+        escape(&src),
+        escape(&t("transactions.searches.menu.loading"))
+    ))
+}
+
+/// The query's filters as hidden inputs, the search itself left to the search box.
+fn active_filter_fields(query: &[(String, String)]) -> Vec<(String, String)> {
+    let has_amount =
+        account_search::value(query, "q[amount]").is_some_and(|value| !value.is_empty());
+    query
+        .iter()
+        .filter(|(key, value)| {
+            key.starts_with("q[")
+                && key != "q[search]"
+                && key != "q[amount_operator]"
+                && key != "q[account_ids][]"
+                && key != "q[active_accounts_only]"
+                && !value.is_empty()
+        })
+        .chain(
+            query.iter().filter(|(key, value)| {
+                key == "q[amount_operator]" && has_amount && !value.is_empty()
+            }),
+        )
+        .cloned()
+        .collect()
+}
+
+/// The badges of the active filters, as Sure's `#account-activity-filters` list.
+fn badges_html(context: &AccountContext, linked: bool) -> Html {
+    let badges = account_search::badges(context.account_id, &context.query, linked);
+    let items: String = badges
+        .iter()
+        .map(|badge| account_search::badge_html(badge).0)
+        .collect();
+    Html::raw(format!(
+        "<ul id=\"account-activity-filters\" class=\"flex items-center flex-wrap gap-2 mb-4\">{items}</ul>"
+    ))
 }
