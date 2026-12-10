@@ -1151,11 +1151,48 @@ async fn next_seven_days_counts_every_occurrence_across_the_month_end() {
     assert!(html.contains(&kernel::i18n::l_date(d(2026, 11, 4), "short")));
 }
 
-/// The desktop table of the All view (`DS::Table`, `@2xl` and up) is not ported: the view renders one
-/// responsive list of the same rows. These are the table's own assertions.
+/// The desktop table of the All view (`DS::Table`, `@2xl` and up): the same rows as the phone list, with
+/// the table's own cells and classes.
 #[tokio::test]
-#[ignore = "DS::Table desktop layout not ported; the All view renders one responsive row list"]
-async fn the_all_view_desktop_table_has_name_next_and_amount_columns() {}
+async fn the_all_view_desktop_table_has_name_next_and_amount_columns() {
+    let s = setup().await;
+    let family = s.family;
+    s.bills
+        .create_bill(family, "Alpha bill", dec("10"), |_| {})
+        .await;
+    s.bills
+        .create_bill(family, "Beta paused", dec("20"), |row| {
+            row.status = RecurringStatus::Inactive;
+        })
+        .await;
+    s.bills
+        .create_bill(family, "Gamma income", dec("-500"), |row| {
+            row.bill_type = BillType::Income;
+        })
+        .await;
+
+    let html = body(s.client.get("/bills?view=all").await).await;
+
+    assert!(count_with_text(&html, "table td", "Alpha bill") > 0);
+    assert!(count_with_text(&html, "table td.w-full.max-w-0 a.truncate", "Alpha bill") > 0);
+    assert!(
+        links_in(
+            &html,
+            "table tr[data-controller~=clickable-row] a[data-clickable-row-target=link][data-turbo-frame=drawer]",
+        )
+        .len()
+            >= 3
+    );
+    assert!(
+        count_with_text(
+            &html,
+            "table td .rounded-full",
+            &t("recurring_transactions.status.paused")
+        ) > 0
+    );
+    assert!(links_in(&html, ".translation_missing").is_empty());
+    assert!(html.contains(&format!("aria-label=\"{}\"", t("bills.views.all"))));
+}
 
 #[tokio::test]
 async fn the_all_view_lists_every_current_series_and_filters_compose() {
@@ -2314,8 +2351,77 @@ async fn autopay_reads_on_the_bills_line_rather_than_in_the_action_slot() {
 }
 
 #[tokio::test]
-#[ignore = "asserts the DS::Table cell and row-text classes; the port renders one responsive row list"]
-async fn an_autopay_row_recedes_through_its_text_colour_not_opacity() {}
+async fn an_autopay_row_recedes_through_its_text_colour_not_opacity() {
+    let s = setup().await;
+    let family = s.family;
+    s.bills
+        .create_bill(family, "Handled bill", dec("30"), |row| {
+            row.autopay = true;
+            row.notes = Some("Card ending 4242".to_owned());
+        })
+        .await;
+    s.bills
+        .create_bill(family, "Power Co", dec("80"), |_| {})
+        .await;
+
+    let html = body(s.client.get("/bills").await).await;
+    let document = scraper::Html::parse_document(&html);
+    let links = scraper::Selector::parse(BILL_ROW_LINK).expect("a selector");
+    let row_link = |name: &str| {
+        document
+            .select(&links)
+            .find(|link| link.text().collect::<String>().contains(name))
+            .unwrap_or_else(|| panic!("a row link for {name}"))
+    };
+    let inside = |link: &scraper::ElementRef, selector: &str| -> Vec<String> {
+        let selector = scraper::Selector::parse(selector).expect("a selector");
+        link.select(&selector)
+            .map(|element| element.text().collect::<String>())
+            .collect()
+    };
+
+    let handled = row_link("Handled bill");
+    let row = handled
+        .parent()
+        .and_then(scraper::ElementRef::wrap)
+        .expect("the row around the link");
+    assert!(
+        !row.value()
+            .attr("class")
+            .unwrap_or("")
+            .split_whitespace()
+            .any(|class| class == "opacity-70"),
+        "the row recedes through text colour, not opacity"
+    );
+    assert!(
+        inside(&handled, "p.font-medium.text-secondary")
+            .iter()
+            .any(|text| text.contains("Handled bill"))
+    );
+    assert!(
+        inside(&handled, "p.font-medium.text-secondary.privacy-sensitive")
+            .iter()
+            .any(|text| text.contains("$30.00"))
+    );
+    // text-subdued is about 2.7:1 on white; notes have to stay readable.
+    assert!(
+        inside(&handled, "p.text-secondary")
+            .iter()
+            .any(|text| text == "Card ending 4242")
+    );
+
+    let power = row_link("Power Co");
+    assert!(
+        inside(&power, "p.font-medium.text-primary")
+            .iter()
+            .any(|text| text.contains("Power Co"))
+    );
+    assert!(
+        inside(&power, "p.font-medium.text-primary.privacy-sensitive")
+            .iter()
+            .any(|text| text.contains("$80.00"))
+    );
+}
 
 // Pause, inactive and paused were three words for one thing; the filter asks for what Pause writes.
 #[tokio::test]
@@ -2487,8 +2593,172 @@ async fn small_changes_collapse_rather_than_pushing_the_worklist_down() {
 
 // The cards above the bill list each looked different. Their shells, headings and folds are DS markup.
 #[tokio::test]
-#[ignore = "asserts the DS shell, heading-row and disclosure markup of the notices and review cards; not ported"]
-async fn the_notices_both_review_queues_and_the_bill_sections_share_one_recipe() {}
+async fn the_notices_both_review_queues_and_the_bill_sections_share_one_recipe() {
+    let s = setup().await;
+    let family = s.family;
+    let today = s.bills.today();
+    s.bills
+        .create_bill(family, "Streamflix", dec("20"), |row| {
+            row.bill_type = BillType::Subscription;
+            row.trial_ends_on = Some(today + chrono::Duration::days(1));
+        })
+        .await;
+    for i in 0..2i64 {
+        let quiet = s
+            .bills
+            .create_bill(
+                family,
+                &format!("Utility {i}"),
+                dec(&format!("{}", 60 + i)),
+                |_| {},
+            )
+            .await;
+        s.bills
+            .price_change_on(
+                quiet.id,
+                today - chrono::Duration::days(20 + i),
+                dec(&format!("{}", 60 + i)),
+                dec(&format!("{}", 61 + i)),
+                "detected",
+            )
+            .await;
+    }
+    let water = s
+        .bills
+        .declare_bill(
+            family,
+            "CITY WATER",
+            dec("80"),
+            today - chrono::Duration::days(3),
+        )
+        .await;
+    let occurrence = s.bills.first_open_occurrence_of(water.id).await;
+    let charge = p3::entry(
+        &s.bills.db,
+        label("depository"),
+        today - chrono::Duration::days(3),
+        dec("85.50"),
+        "CITY WATER",
+        None,
+        None,
+    )
+    .await;
+    p3::suggest(&s.bills.db, family, occurrence.id, charge.id).await;
+    s.bills
+        .create_bill(family, "Hulu", dec("12"), |row| {
+            row.status = RecurringStatus::Suggested;
+        })
+        .await;
+
+    let html = body(s.client.get("/bills").await).await;
+    let document = scraper::Html::parse_document(&html);
+    let select = |selector: &str| scraper::Selector::parse(selector).expect("a selector");
+    let shells: Vec<_> = document
+        .select(&select(".rounded-xl.bg-surface-inset.p-1"))
+        .collect();
+    let headings: Vec<_> = shells
+        .iter()
+        .flat_map(|shell| shell.select(&select("div.uppercase")).collect::<Vec<_>>())
+        .collect();
+    // The ERB's whitespace between the title, the dot and the count is the flex gap here.
+    let squish_str = |text: &str| text.split_whitespace().collect::<String>();
+    let squished = |element: &scraper::ElementRef| squish_str(&element.text().collect::<String>());
+    for heading in [
+        format!("{}·3", t("bills.index.notices_heading")),
+        format!("{}·1", t("bills.index.needs_review")),
+        format!("{}·1", t("recurring_transactions.suggested.title")),
+        format!("{}·", t("bills.index.this_month")),
+    ] {
+        let heading = squish_str(&heading);
+        assert!(
+            headings
+                .iter()
+                .any(|node| squished(node).starts_with(&heading)),
+            "no inset shell heads with {heading:?}: {:?}",
+            headings.iter().map(squished).collect::<Vec<_>>()
+        );
+    }
+    // One heading row, not copies that drift apart.
+    let rows: std::collections::BTreeSet<String> = headings
+        .iter()
+        .filter_map(|node| node.parent().and_then(scraper::ElementRef::wrap))
+        .map(|row| row.value().attr("class").unwrap_or("").to_string())
+        .collect();
+    assert_eq!(1, rows.len(), "the shells' heading rows differ: {rows:?}");
+    // Each card sits straight in its shell, so they all have one width.
+    let card = select(".bg-container.rounded-lg.shadow-border-xs");
+    for shell in &shells {
+        let cards: Vec<_> = shell.select(&card).collect();
+        assert!(!cards.is_empty(), "a shell without its card");
+        for node in cards {
+            let parent = node.parent().and_then(scraper::ElementRef::wrap);
+            let parent_class = parent
+                .as_ref()
+                .and_then(|parent| parent.value().attr("class"))
+                .unwrap_or("");
+            assert!(
+                parent
+                    .as_ref()
+                    .is_some_and(|parent| parent.id() == shell.id())
+                    || parent_class.is_empty(),
+                "a card is inset by {parent_class:?}"
+            );
+        }
+    }
+
+    // Possible new bills still collapses and remembers it, inside the shell.
+    assert!(
+        document
+            .select(&select(
+                ".rounded-xl.bg-surface-inset.p-1 > details[data-controller='persisted-disclosure'][data-persisted-disclosure-key-value='bills-suggested']"
+            ))
+            .next()
+            .is_some()
+    );
+    // Needs review can't run long, so it doesn't collapse.
+    assert!(
+        links_in(&html, "details")
+            .iter()
+            .all(|text| !text.contains(&t("bills.index.needs_review")))
+    );
+    // The quieter notices fold behind a row of the card, padded like the notices and with no surface of
+    // its own: it used to read as a grey box.
+    let routine = ".bg-container.rounded-lg > details > summary";
+    let routine_row = document
+        .select(&select(&format!("{routine} .px-4.py-2\\.5")))
+        .map(|element| squished(&element))
+        .collect::<Vec<_>>();
+    let routine_text: String = t_count("bills.index.notices_routine", 2)
+        .split_whitespace()
+        .collect();
+    assert!(
+        routine_row.iter().any(|text| text.contains(&routine_text)),
+        "the routine fold reads {routine_row:?}"
+    );
+    let summaries: Vec<_> = document.select(&select(routine)).collect();
+    assert!(
+        summaries.iter().all(|summary| {
+            !summary
+                .value()
+                .attr("class")
+                .unwrap_or("")
+                .split_whitespace()
+                .any(|class| class.starts_with("bg-"))
+        }),
+        "the routine fold has a surface of its own"
+    );
+    // One chevron for both folds, not copies that drift apart.
+    let chevron = "svg[class*=':rotate-90']";
+    let chevrons: Vec<String> = document
+        .select(&select(&format!(
+            "[data-persisted-disclosure-key-value='bills-suggested'] > summary {chevron}, {routine} {chevron}"
+        )))
+        .map(|svg| svg.html())
+        .collect();
+    assert_eq!(2, chevrons.len());
+    let distinct: std::collections::BTreeSet<_> = chevrons.iter().collect();
+    assert_eq!(1, distinct.len(), "the folds' chevrons differ");
+}
 
 #[tokio::test]
 async fn the_overview_leads_with_the_bills_late_ones_first_then_the_queues_and_the_notices() {
