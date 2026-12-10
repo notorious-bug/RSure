@@ -18,6 +18,7 @@ use ui::ds::alert::Alert;
 use ui::ds::controls::{Tabs, Tooltip};
 use ui::ds::link::Link;
 use ui::ds::overlays::{Menu, MenuItem, Trigger};
+use ui::ds::pill::Pill;
 use ui::html::{Attrs, Html, escape};
 use ui::i18n::{t, t_with};
 use ui::icons::{Icon, icon};
@@ -25,6 +26,7 @@ use ui::layouts::{Layout, Page};
 use ui::partials::color_avatar;
 use uuid::Uuid;
 
+use crate::accountable::{self, TaxTreatment};
 use crate::accounts::{self, AccountDetail};
 use crate::address::{AddressParts, format_address};
 use crate::chart;
@@ -46,6 +48,8 @@ pub async fn show(
     };
 
     let kind = AccountableType::parse(&account.accountable_type);
+    let tax_treatment =
+        kind.and_then(|kind| accountable::tax_treatment(kind, account.subtype.as_deref()));
     let tabs: Vec<&AccountTab> = kind
         .map(|kind| state.hooks.account_tabs(kind))
         .unwrap_or_default();
@@ -136,6 +140,7 @@ pub async fn show(
             reconciliation,
             syncing,
             draft_link: draft_link(&account),
+            tax_treatment,
         })
         .0,
         health: health::render(&issues).0,
@@ -210,10 +215,11 @@ struct HeaderParts<'a> {
     reconciliation: Option<Status>,
     syncing: bool,
     draft_link: Option<Html>,
+    tax_treatment: Option<TaxTreatment>,
 }
 
-/// Sure's `accounts/show/_header`: the logo with its reconciliation dot, the title, the subtitle,
-/// and the menu.
+/// Sure's `accounts/show/_header`: the logo with its reconciliation dot, the title, the tax
+/// treatment badge, the subtitle, and the menu.
 fn header(parts: &HeaderParts<'_>) -> Html {
     let account = parts.account;
     let color =
@@ -233,6 +239,10 @@ fn header(parts: &HeaderParts<'_>) -> Html {
         .as_ref()
         .map(|link| link.0.as_str())
         .unwrap_or_default();
+    let badge = parts
+        .tax_treatment
+        .map(tax_treatment_badge)
+        .unwrap_or_default();
     Html(format!(
         "<header class=\"space-y-4\">\
          <div class=\"flex items-center gap-4\">\
@@ -242,6 +252,7 @@ fn header(parts: &HeaderParts<'_>) -> Html {
          <div class=\"truncate\">\
          <div class=\"flex items-center gap-3\">\
          <h2 class=\"{title_class}\">{title}</h2>\
+         {badge}\
          {draft}\
          </div>\
          {subtitle}\
@@ -253,8 +264,28 @@ fn header(parts: &HeaderParts<'_>) -> Html {
          </header>",
         dot = reconciliation_dot(parts.reconciliation),
         title = escape(&account.name),
+        badge = badge,
         menu = menu_html(account),
     ))
+}
+
+/// Sure's `accounts/_tax_treatment_badge`: the treatment as an unmarked pill, toned by what it
+/// shelters, and explained by a tooltip.
+fn tax_treatment_badge(treatment: TaxTreatment) -> String {
+    let tone = match treatment {
+        TaxTreatment::TaxExempt => "green",
+        TaxTreatment::TaxDeferred => "indigo",
+        TaxTreatment::TaxAdvantaged => "violet",
+        TaxTreatment::Taxable => "neutral",
+    };
+    Pill::new()
+        .label(&treatment.label())
+        .tone(tone)
+        .marker(false)
+        .show_dot(false)
+        .title(&treatment.description())
+        .render()
+        .0
 }
 
 /// The "Complete setup" link a draft account shows (Sure's `_header`), opening its edit form.

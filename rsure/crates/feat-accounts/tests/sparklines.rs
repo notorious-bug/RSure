@@ -129,11 +129,12 @@ async fn showing_a_sparkline_does_not_start_a_sync() {
 #[tokio::test]
 async fn the_accountable_sparkline_skips_accounts_excluded_from_reports() {
     let app = SignedIn::new().await;
-    let fetch = || async {
-        body(app.get("/accountable_sparklines/depository").await).await
-    };
+    let fetch = || async { body(app.get("/accountable_sparklines/depository").await).await };
     let before = fetch().await;
-    assert!(before.contains("<p "), "the fixture group has a trend: {before}");
+    assert!(
+        before.contains("<p "),
+        "the fixture group has a trend: {before}"
+    );
 
     sqlx::query(
         "UPDATE accounts SET exclude_from_reports = true \

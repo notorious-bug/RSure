@@ -47,8 +47,12 @@ fn non_blank(value: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The subtype the form names: the accountable's own field, or the top-level `account[subtype]`
+/// that Sure's `account_params` also permits. The nested value wins, as Sure applies
+/// `accountable_attributes` last.
 fn subtype(fields: &Fields) -> Option<String> {
     non_blank(field(fields, "account[accountable_attributes][subtype]"))
+        .or_else(|| non_blank(account_field(fields, "subtype")))
 }
 
 /// The form's values as submitted, to show again after a refused submit.

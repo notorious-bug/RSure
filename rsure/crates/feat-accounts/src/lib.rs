@@ -2,6 +2,7 @@
 //! for the scope and the Sure files it ports.
 
 mod account_order;
+pub mod accountable;
 mod accounts;
 mod address;
 mod balances;

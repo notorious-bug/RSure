@@ -226,3 +226,56 @@ fn respond(mut response: Response, version: &str, url_is_current: bool) -> Respo
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     response
 }
+
+#[cfg(test)]
+mod tests {
+    use chrono::NaiveDate;
+    use kernel::models::AccountableType;
+    use kernel::money::Money;
+    use kernel::period::Series;
+    use kernel::test_support::{self, identify};
+
+    use super::{frame, group_account_ids};
+
+    /// Sure's `sparkline renders an empty series without a trend`: a series with no points draws
+    /// its chart and no trend text. Sure's test stubs the account's series to be empty; the Rust
+    /// account series always covers its period, so the empty branch is reached through the frame.
+    #[test]
+    fn sparkline_renders_an_empty_series_without_a_trend() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
+        let empty: Series<Money> = Series::new(day, day, "1 day", Vec::new(), "up");
+
+        let html = frame("sparkline_account_x", "sparkline_chart_x", "h-5", &empty);
+
+        assert!(
+            html.contains(r#"turbo-frame id="sparkline_account_x""#),
+            "{html}"
+        );
+        assert!(
+            !html.contains(r#"class="font-mono"#),
+            "no trend text: {html}"
+        );
+    }
+
+    /// Sure's `included_in_reports scope excludes accounts marked as exclude_from_reports`: the
+    /// group reads the accounts the `included_in_reports` predicate keeps, and leaves out the one
+    /// the user excluded.
+    #[tokio::test]
+    async fn included_in_reports_scope_excludes_accounts_marked_as_exclude_from_reports() {
+        let db = test_support::test_db().await;
+        test_support::fixtures(&db).await.unwrap();
+        let family = identify("dylan_family");
+        let checking = identify("depository");
+        let group = || group_account_ids(&db, family, AccountableType::Depository);
+
+        assert!(group().await.unwrap().contains(&checking));
+
+        sqlx::query("UPDATE accounts SET exclude_from_reports = true WHERE id = $1")
+            .bind(checking)
+            .execute(&*db)
+            .await
+            .unwrap();
+
+        assert!(!group().await.unwrap().contains(&checking));
+    }
+}
