@@ -34,7 +34,10 @@ use axum::http::StatusCode;
 use chrono::Datelike;
 use kernel::db::Db;
 use feat_recurring::engine::series_create;
-use kernel::models::{AmountStrategy, BillType, OccurrenceStatus, RecurringStatus};
+use kernel::models::{
+    AmountStrategy, BillType, OccurrenceStatus, RecurringOccurrence, RecurringStatus,
+    RecurringTransaction,
+};
 use p2c::*;
 use p3::{
     contains_text, count, enable_preview, family_of, has_text, label, set_locale,
@@ -2765,6 +2768,211 @@ async fn a_suggestion_against_next_months_bill_paid_early_stays_out_of_this_mont
         "bills.index.suggestion_line",
         &[("entry", &"EARLY GYM"), ("bill", &"EARLY GYM")],
     )));
+}
+
+// A settled cycle: a past cycle paid with one allocation, so the drawer can offer its payments.
+async fn settle_past_cycle(
+    s: &Setup,
+    series: &RecurringTransaction,
+    months_ago: u32,
+    amount: Decimal,
+) -> RecurringOccurrence {
+    let due = months_before(s.bills.today(), months_ago);
+    let occurrence = s.bills.insert_cycle(series, due).await;
+    s.bills.allocate(&occurrence, amount).await;
+    s.bills.pay(&occurrence).await;
+    s.bills.occurrence(occurrence.id).await
+}
+
+fn manage_payments_count(html: &str) -> usize {
+    html.matches(&t("bills.manage_payments")).count()
+}
+
+#[tokio::test]
+async fn an_open_cycles_drawer_offers_manage_payments_for_the_latest_settled_cycle() {
+    let s = setup().await;
+    let bill = s.bills.declare_bill(s.family, "Power Co", dec("80"), s.bills.today() + chrono::Duration::days(5)).await;
+    let settled = settle_past_cycle(&s, &bill, 2, dec("78.50")).await;
+    assert_eq!(OccurrenceStatus::Scheduled, s.bills.first_open_occurrence_of(bill.id).await.status, "premise: the drawer shows the next open cycle");
+
+    let html = body(s.client.get_frame(&format!("/bills/{}?display=drawer", bill.id)).await).await;
+
+    assert!(html.contains(&format!("/recurring_occurrences/{}", settled.id)));
+    assert!(manage_payments_count(&html) >= 1);
+}
+
+#[tokio::test]
+async fn the_latest_settled_cycle_is_the_one_manage_payments_opens() {
+    let s = setup().await;
+    let bill = s.bills.declare_bill(s.family, "Power Co", dec("80"), s.bills.today() + chrono::Duration::days(5)).await;
+    settle_past_cycle(&s, &bill, 3, dec("79")).await;
+    let latest = settle_past_cycle(&s, &bill, 2, dec("78.50")).await;
+
+    let html = body(s.client.get_frame(&format!("/bills/{}?display=drawer", bill.id)).await).await;
+
+    assert!(html.contains(&format!("/recurring_occurrences/{}", latest.id)));
+}
+
+// A skipped or missed cycle has no payment of its own, so Manage payments still points at the earlier one.
+#[tokio::test]
+async fn skipped_and_missed_cycles_still_offer_the_latest_settled_payment() {
+    let s = setup().await;
+    for (status, closing) in [
+        (OccurrenceStatus::Skipped, "skipped"),
+        (OccurrenceStatus::Missed, "missed"),
+    ] {
+        let bill = s
+            .bills
+            .declare_bill(s.family, &format!("Power Co {closing}"), dec("80"), s.bills.today() + chrono::Duration::days(5))
+            .await;
+        let settled = settle_past_cycle(&s, &bill, 2, dec("80")).await;
+        for open in sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM recurring_occurrences WHERE recurring_transaction_id = $1 AND status = 'scheduled'",
+        )
+        .bind(bill.id)
+        .fetch_all(&*s.bills.db)
+        .await
+        .expect("open cycles")
+        {
+            feat_recurring::engine::occurrence::close(&s.bills.db, s.family, open, status, "user", s.bills.clock())
+                .await
+                .expect("cycle closed");
+        }
+
+        let html = body(s.client.get_frame(&format!("/bills/{}?display=drawer", bill.id)).await).await;
+
+        assert!(html.contains(&format!("/recurring_occurrences/{}", settled.id)), "{closing} cycle still offers the payment");
+    }
+}
+
+// History keeps 12 closed cycles; a settled payment outside that window must stay reachable.
+#[tokio::test]
+async fn a_settled_payment_older_than_the_history_window_is_still_offered() {
+    let s = setup().await;
+    let bill = s.bills.declare_bill(s.family, "Power Co", dec("80"), s.bills.today() + chrono::Duration::days(5)).await;
+    let settled = settle_past_cycle(&s, &bill, 18, dec("80")).await;
+    for due in (0..13).map(|i| months_before(s.bills.today(), i)) {
+        let cycle = s.bills.insert_cycle(&bill, due).await;
+        feat_recurring::engine::occurrence::skip(&s.bills.db, s.family, cycle.id, s.bills.clock())
+            .await
+            .expect("cycle skipped");
+    }
+
+    let html = body(s.client.get_frame(&format!("/bills/{}?display=drawer", bill.id)).await).await;
+
+    assert!(html.contains(&format!("/recurring_occurrences/{}", settled.id)));
+}
+
+// A closed cycle's own verb is already Manage payments; the drawer must not repeat it for another cycle.
+#[tokio::test]
+async fn the_drawer_does_not_repeat_manage_payments_when_it_already_shows_the_settled_cycle() {
+    let s = setup().await;
+    let bill = s.bills.declare_bill(s.family, "Power Co", dec("80"), s.bills.today() + chrono::Duration::days(5)).await;
+    let settled = settle_past_cycle(&s, &bill, 2, dec("78.50")).await;
+
+    let html = body(
+        s.client
+            .get_frame(&format!("/bills/{}?display=drawer&occurrence={}", bill.id, settled.id))
+            .await,
+    )
+    .await;
+
+    assert_eq!(1, manage_payments_count(&html));
+}
+
+#[tokio::test]
+async fn a_bill_with_no_settled_payment_offers_no_manage_payments_action() {
+    let s = setup().await;
+    let bill = s.bills.declare_bill(s.family, "Power Co", dec("80"), s.bills.today() + chrono::Duration::days(5)).await;
+
+    let html = body(s.client.get_frame(&format!("/bills/{}?display=drawer", bill.id)).await).await;
+
+    assert_eq!(0, manage_payments_count(&html));
+}
+
+// A pending match is not a payment: it is waiting on review and must not pretend there is a settled cycle.
+#[tokio::test]
+async fn a_suggested_allocation_does_not_create_a_manage_payments_action() {
+    let s = setup().await;
+    let bill = s.bills.declare_bill(s.family, "Power Co", dec("80"), s.bills.today() + chrono::Duration::days(5)).await;
+    let occurrence = s.bills.first_open_occurrence_of(bill.id).await;
+    let charge = p3::entry(&s.bills.db, label("depository"), occurrence.due_on, dec("80"), "POWER CO", None, None).await;
+    p3::suggest(&s.bills.db, s.family, occurrence.id, charge.id).await;
+
+    let html = body(s.client.get_frame(&format!("/bills/{}?display=drawer", bill.id)).await).await;
+
+    assert_eq!(0, manage_payments_count(&html));
+}
+
+// Unlinking the last payment leaves a user-closed cycle paid with no allocations; it has nothing to manage.
+#[tokio::test]
+async fn a_settled_cycle_with_no_confirmed_allocation_offers_no_manage_payments_action() {
+    let s = setup().await;
+    let bill = s.bills.declare_bill(s.family, "Power Co", dec("80"), s.bills.today() + chrono::Duration::days(5)).await;
+    let settled = settle_past_cycle(&s, &bill, 2, dec("78.50")).await;
+    sqlx::query("DELETE FROM recurring_allocations WHERE recurring_occurrence_id = $1")
+        .bind(settled.id)
+        .execute(&*s.bills.db)
+        .await
+        .expect("allocations unlinked");
+
+    let html = body(s.client.get_frame(&format!("/bills/{}?display=drawer", bill.id)).await).await;
+
+    assert_eq!(0, manage_payments_count(&html));
+}
+
+// The overview's direct visit also opens the drawer over the All view for the same bill cycle.
+#[tokio::test]
+async fn a_bill_visited_directly_opens_over_the_all_view_it_names() {
+    let s = setup().await;
+    let bill = s.bills.create_bill(s.family, "Power Co", dec("80"), |_| {}).await;
+    let occurrence = s.bills.first_open_occurrence_of(bill.id).await;
+
+    let html = body(
+        s.client
+            .get(&format!("/bills/{}?view=all&occurrence={}", bill.id, occurrence.id))
+            .await,
+    )
+    .await;
+
+    assert!(html.contains("id=\"drawer\""), "the drawer frame is on the All view");
+    assert!(html.contains(&format!(
+        "/bills/{}?display=drawer&amp;occurrence={}",
+        bill.id, occurrence.id
+    )));
+}
+
+// A bill detected on an upgraded instance: the first-run backfill closes history a real entry anchors.
+#[tokio::test]
+async fn detect_on_an_upgraded_instance_reconstructs_paid_history() {
+    let s = setup().await;
+    let family = s.family;
+    let today = s.bills.today();
+    let last_month_ninth = months_before(today.with_day(1).expect("first"), 1) + chrono::Duration::days(8);
+    let bill = s
+        .bills
+        .create_bill(family, "CITY WATER", dec("80"), |row| {
+            row.expected_day_of_month = 9;
+            row.last_occurrence_date = last_month_ninth;
+            row.next_expected_date = last_month_ninth
+                .checked_add_months(chrono::Months::new(1))
+                .expect("next month");
+        })
+        .await;
+    p3::entry(&s.bills.db, label("depository"), last_month_ninth, dec("80"), "CITY WATER", None, None).await;
+    s.bills.clear_occurrences(bill.id).await;
+
+    s.client.post("/bills/detect", "").await;
+
+    let paid: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM recurring_occurrences WHERE recurring_transaction_id = $1 AND status = 'paid' AND due_on = $2",
+    )
+    .bind(bill.id)
+    .bind(last_month_ninth)
+    .fetch_one(&*s.bills.db)
+    .await
+    .expect("paid counted");
+    assert_eq!(1, paid, "the first-run backfill closes history a real entry anchors");
 }
 
 #[tokio::test]
