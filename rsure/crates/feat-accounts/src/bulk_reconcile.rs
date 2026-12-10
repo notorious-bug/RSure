@@ -2,7 +2,7 @@
 //! manually entered account. Valuations, split parents and other accounts are left alone, and so
 //! are the statement columns.
 
-use axum::extract::{Form, Path, State};
+use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use kernel::AppState;
@@ -24,6 +24,7 @@ pub async fn reconcile_all(
     current: CurrentUser,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
+    Query(query): Query<Fields>,
     Form(fields): Form<Fields>,
 ) -> Result<Response, kernel::AppError> {
     if !current.family.manual_reconciliation {
@@ -35,8 +36,10 @@ pub async fn reconcile_all(
     {
         return Ok(StatusCode::NOT_FOUND.into_response());
     }
+    // The Filter-style menu links carry the status in the query; a form post carries it in the body.
     let status = fields
         .iter()
+        .chain(query.iter())
         .rev()
         .find(|(key, _)| key == "reconciled_status")
         .map(|(_, value)| value.as_str())

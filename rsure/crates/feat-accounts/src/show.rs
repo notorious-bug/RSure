@@ -84,6 +84,17 @@ pub async fn show(
         None
     };
 
+    // Sure's `_menu` offers the bulk statuses on a manual account with transactions, when the family
+    // has manual reconciliation on (the account is not provider-linked, checked above).
+    let bulk_reconcile = current.family.manual_reconciliation
+        && !linked
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM entries WHERE account_id = $1 AND entryable_type = 'Transaction')",
+        )
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?;
+
     let scheduled = scheduled_total(&state, &account, today).await?;
     let fx_start = fx_coverage_start(&state, &account, current.family.currency.as_deref()).await?;
     let subtitle = property_address(&state, &account).await?;
@@ -136,6 +147,7 @@ pub async fn show(
             reconciliation,
             syncing,
             draft_link: draft_link(&account),
+            bulk_reconcile,
         })
         .0,
         health: health::render(&issues).0,
@@ -212,6 +224,7 @@ struct HeaderParts<'a> {
     reconciliation: Option<Status>,
     syncing: bool,
     draft_link: Option<Html>,
+    bulk_reconcile: bool,
 }
 
 /// Sure's `accounts/show/_header`: the logo with its reconciliation dot, the title, the subtitle,
@@ -255,7 +268,7 @@ fn header(parts: &HeaderParts<'_>) -> Html {
          </header>",
         dot = reconciliation_dot(parts.reconciliation),
         title = escape(&account.name),
-        menu = menu_html(account),
+        menu = menu_html(account, parts.bulk_reconcile),
     ))
 }
 
@@ -418,7 +431,7 @@ async fn property_address(
 
 /// The account's menu (Sure's `accounts/show/_menu`): edit, exclude from reports. Delete and the
 /// sharing and statement entries come with their workstreams.
-fn menu_html(account: &AccountDetail) -> String {
+fn menu_html(account: &AccountDetail, bulk_reconcile: bool) -> String {
     let base = format!("/accounts/{}", account.id);
     let exclude_label = if account.exclude_from_reports {
         t("accounts.show.menu.include_in_reports")
@@ -449,6 +462,24 @@ fn menu_html(account: &AccountDetail) -> String {
             .method("patch")
             .frame("_top"),
     );
+    if bulk_reconcile {
+        menu = menu.item(MenuItem::new("divider"));
+        for status in ["cleared", "reconciled", "unreconciled"] {
+            let status_label = t(&format!("transactions.reconcile.statuses.{status}"));
+            menu = menu.item(
+                MenuItem::new("button")
+                    .text(&t(&format!("accounts.show.menu.reconcile_all.{status}")))
+                    .icon("check")
+                    .href(&format!("{base}/reconcile_all?reconciled_status={status}"))
+                    .method("patch")
+                    .frame("_top")
+                    .confirm(&t_with(
+                        "accounts.show.menu.reconcile_all.confirm_title",
+                        &[("status", &status_label)],
+                    )),
+            );
+        }
+    }
     menu.render().0
 }
 
