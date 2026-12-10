@@ -9,9 +9,9 @@ use ui::ds::overlays::{Menu, MenuItem};
 use ui::ds::simple::ReviewRow;
 use ui::forms::FormBuilder;
 use ui::html::{Attrs, Html, content_tag, escape};
-use ui::i18n::t;
+use ui::i18n::{t, t_with};
 
-use super::service::SeriesView;
+use super::service::{self, SeriesView};
 
 /// What the settings page shows, already read from the database.
 pub struct IndexView {
@@ -64,7 +64,9 @@ pub fn index(view: &IndexView) -> Html {
             body.push_str(&manage_card().0);
         }
     }
-    Html(format!("<div class=\"space-y-4 flex flex-col\">{body}</div>"))
+    Html(format!(
+        "<div class=\"space-y-4 flex flex-col\">{body}</div>"
+    ))
 }
 
 /// The "enable" card: the family's recurring toggle, auto-submitted.
@@ -128,7 +130,11 @@ pub fn suggested_series(suggested: &[SeriesView], income: bool) -> Html {
             "recurring_transactions.suggested.dismiss",
         )
     };
-    let persist_key = if income { "income-suggested" } else { "bills-suggested" };
+    let persist_key = if income {
+        "income-suggested"
+    } else {
+        "bills-suggested"
+    };
 
     let rows: String = suggested
         .iter()
@@ -200,4 +206,141 @@ fn manage_card() -> Html {
 /// `t(key, count:)` for the one-count keys the strips show.
 fn t_count(key: &str, count: i32) -> String {
     ui::i18n::t_with(key, &[("count", &count)])
+}
+
+/// What the picker shows: the search, the matching transactions and whether the list was capped.
+pub struct PickerView {
+    pub income: bool,
+    pub query: String,
+    pub capped: bool,
+    pub entries: Vec<service::PickerEntry>,
+}
+
+/// `pick_entry.html.erb`: a search over every transaction, each row a prefill link.
+pub fn pick_entry(view: &PickerView) -> Html {
+    let income_param = if view.income { "&income=1" } else { "" };
+    let hidden_income = if view.income {
+        "<input type=\"hidden\" name=\"income\" value=\"1\" autocomplete=\"off\" />"
+    } else {
+        ""
+    };
+    let search = format!(
+        "<form action=\"/recurring_transactions/new\" method=\"get\" data-turbo-frame=\"modal\"><input type=\"hidden\" name=\"picker\" value=\"1\" autocomplete=\"off\" />{hidden_income}<input type=\"search\" name=\"q\" value=\"{query}\" placeholder=\"{placeholder}\" autofocus class=\"form-field__input\" /></form>",
+        query = escape(&view.query),
+        placeholder = escape(&t("recurring_transactions.pick_entry.search_placeholder")),
+    );
+    let rows = if view.entries.is_empty() {
+        format!(
+            "<p class=\"text-sm text-secondary\">{}</p>",
+            escape(&t_with(
+                "recurring_transactions.pick_entry.no_results",
+                &[("query", &view.query)],
+            ))
+        )
+    } else {
+        let mut out = String::from(
+            "<div class=\"max-h-80 overflow-y-auto rounded-lg shadow-border-xs divide-y divide-subdued\">",
+        );
+        for entry in &view.entries {
+            out.push_str(&picker_row(entry, income_param));
+        }
+        out.push_str("</div>");
+        if view.capped {
+            out.push_str(&format!(
+                "<p class=\"text-xs text-secondary\">{}</p>",
+                escape(&t_with(
+                    "recurring_transactions.pick_entry.showing_recent",
+                    &[("count", &view.entries.len())],
+                ))
+            ));
+        }
+        out
+    };
+    let back = format!(
+        "<a href=\"/recurring_transactions/new{}\" data-turbo-frame=\"modal\" class=\"block text-sm text-secondary hover:text-primary\">{}</a>",
+        if view.income { "?income=1" } else { "" },
+        escape(&t("recurring_transactions.pick_entry.back")),
+    );
+    let body = format!("<div class=\"space-y-3\">{search}{rows}{back}</div>");
+    Html(body)
+}
+
+/// `_picker_row.html.erb`: a transaction as a whole-row link into the add dialog.
+fn picker_row(entry: &service::PickerEntry, income_param: &str) -> String {
+    let claimed = match &entry.claimed_by {
+        Some(name) => format!(
+            " &middot; {}",
+            escape(&t_with(
+                "recurring_transactions.picker_row.claimed",
+                &[("name", name)]
+            ))
+        ),
+        None => String::new(),
+    };
+    let account = match &entry.account_name {
+        Some(name) => format!(" &middot; {}", escape(name)),
+        None => String::new(),
+    };
+    format!(
+        "<a href=\"/recurring_transactions/new?entry_id={id}{income_param}\" data-turbo-frame=\"modal\" class=\"flex items-center justify-between gap-3 px-3 py-3 hover:bg-surface-inset\"><span class=\"min-w-0\"><span class=\"block text-sm text-primary truncate\">{name}</span><span class=\"block text-xs text-secondary truncate\">{date}{account}{claimed}</span></span><span class=\"text-sm text-primary privacy-sensitive shrink-0\">{amount}</span></a>",
+        id = entry.id,
+        name = escape(&entry.name),
+        date = escape(&kernel::i18n::l_date(entry.date, "short_with_year")),
+        amount = escape(&super::helper::money_text(&kernel::money::Money::new(
+            entry.amount.abs(),
+            &entry.currency,
+        ))),
+    )
+}
+
+/// The "start from a detected charge" strip of the add dialog (`new.html.erb`).
+pub fn candidate_strip(candidates: &[service::Candidate], income: bool) -> String {
+    let rows: String = candidates
+        .iter()
+        .map(|candidate| {
+            let date = kernel::i18n::l_date(candidate.last_date, "short_with_year");
+            format!(
+                "<a href=\"/recurring_transactions/new?entry_id={id}{income_param}\" data-turbo-frame=\"modal\" class=\"flex items-center justify-between gap-3 px-3 py-2 hover:bg-surface-inset\"><div class=\"min-w-0\"><p class=\"text-sm text-primary truncate\">{name}</p><p class=\"text-xs text-secondary\">{meta}</p></div><p class=\"text-sm text-primary privacy-sensitive shrink-0\">{amount}</p></a>",
+                id = candidate.entry_id,
+                income_param = if income { "&income=1" } else { "" },
+                name = escape(&candidate.name),
+                meta = escape(&t_with(
+                    "recurring_transactions.new.candidate_meta",
+                    &[
+                        ("count", &candidate.count as &dyn std::fmt::Display),
+                        ("date", &date as &dyn std::fmt::Display),
+                    ],
+                )),
+                amount = escape(&super::helper::money_text(&kernel::money::Money::new(
+                    candidate.amount,
+                    &candidate.currency,
+                ))),
+            )
+        })
+        .collect();
+    format!(
+        "<div class=\"space-y-2 mb-5\"><p class=\"text-sm font-medium text-primary\">{title}</p><div class=\"max-h-44 overflow-y-auto rounded-lg shadow-border-xs divide-y divide-subdued\">{rows}</div><p class=\"text-xs text-secondary\">{hint}</p></div>",
+        title = escape(&t(if income {
+            "recurring_transactions.new.start_from_income_title"
+        } else {
+            "recurring_transactions.new.start_from_title"
+        })),
+        hint = escape(&t("recurring_transactions.new.start_from_hint")),
+    )
+}
+
+/// The links under the candidates: to the picker, and back to the picker from a prefilled form.
+pub fn picker_links(prefilled: bool, income: bool) -> Html {
+    let income_param = if income { "&income=1" } else { "" };
+    if prefilled {
+        return Html(format!(
+            "<div class=\"mb-5 text-sm flex flex-wrap items-center gap-x-3 gap-y-1\"><a href=\"/recurring_transactions/new?picker=1{income_param}\" data-turbo-frame=\"modal\" class=\"text-primary underline\">{}</a></div>",
+            escape(&t("recurring_transactions.new.pick_different")),
+        ));
+    }
+    Html(format!(
+        "<div class=\"mb-5 text-sm flex flex-wrap items-center gap-x-3 gap-y-1\"><span class=\"text-secondary\">{prompt}</span><a href=\"/recurring_transactions/new?picker=1{income_param}\" data-turbo-frame=\"modal\" class=\"text-primary underline\">{cta}</a></div>",
+        prompt = escape(&t("recurring_transactions.new.search_all_prompt")),
+        cta = escape(&t("recurring_transactions.new.search_all_cta")),
+    ))
 }

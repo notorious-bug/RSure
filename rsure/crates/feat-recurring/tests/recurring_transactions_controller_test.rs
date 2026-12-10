@@ -155,8 +155,9 @@ async fn settings_reviews_detected_income_in_its_own_strip_not_as_a_possible_bil
 
     let bills = scraper::Selector::parse("[data-persisted-disclosure-key-value='bills-suggested']")
         .expect("selector");
-    let income = scraper::Selector::parse("[data-persisted-disclosure-key-value='income-suggested']")
-        .expect("selector");
+    let income =
+        scraper::Selector::parse("[data-persisted-disclosure-key-value='income-suggested']")
+            .expect("selector");
     let bills_text: String = document
         .select(&bills)
         .flat_map(|element| element.text())
@@ -226,7 +227,10 @@ async fn settings_list_the_suggestions_under_the_overviews_heading_collapsible()
     let html = body(response).await;
 
     assert_eq!(
-        count(&html, "details[data-persisted-disclosure-key-value='bills-suggested']"),
+        count(
+            &html,
+            "details[data-persisted-disclosure-key-value='bills-suggested']"
+        ),
         1
     );
     assert!(html.contains("Maybe A Bill"));

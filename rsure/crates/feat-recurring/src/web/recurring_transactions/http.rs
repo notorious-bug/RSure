@@ -1,4 +1,4 @@
-//! Request and response helpers of the recurring-transactions pages: submitted fields, the flash a
+﻿//! Request and response helpers of the recurring-transactions pages: submitted fields, the flash a
 //! redirect carries, Sure's `redirect_back_or_to`, the referer checks of `RecurringFeatureGuardable`,
 //! and the layout choice (a Turbo Frame request renders the bare body, as `turbo_frame_request?` does).
 
@@ -82,33 +82,6 @@ pub(crate) fn turbo_stream_redirect(path: &str) -> Response {
         format!("<turbo-stream action=\"redirect\" target=\"{path}\"></turbo-stream>"),
     )
         .into_response()
-}
-
-/// The response for a page. Inside a Turbo Frame it is the bare body; otherwise the body goes into
-/// the application layout. The flash the previous request left is shown and cleared on a full page
-/// only, so a frame never takes the notice meant for the page.
-pub(crate) async fn page(
-    state: &AppState,
-    current: &CurrentUser,
-    jar: SignedCookieJar,
-    path: &str,
-    title: &str,
-    body: Html,
-    status: StatusCode,
-) -> Response {
-    if ui::context::turbo_frame_request_id().is_some() {
-        return (jar, (status, HtmlResponse(body.0))).into_response();
-    }
-    let (jar, notice) = flash::take(jar);
-    let layout = Layout::for_request(state, current)
-        .await
-        .path(path)
-        .flash(&notice);
-    let page = Page::new(body)
-        .title(title)
-        .breadcrumbs(&[("Home", Some("/")), ("Recurring", Some("/recurring_transactions"))]);
-    let html = layout.application(&page);
-    (jar, (status, HtmlResponse(html.0))).into_response()
 }
 
 /// `layout "settings"` for the settings page: the same as `page`, through the settings layout.

@@ -1,4 +1,4 @@
-﻿//! `RecurringTransactionsController`: the settings page and the actions behind it (identify,
+//! `RecurringTransactionsController`: the settings page and the actions behind it (identify,
 //! cleanup, settings, pause and resume, confirm, dismiss and delete). Each action answers HTML as
 //! Sure's `respond_to` blocks do.
 //!
@@ -32,16 +32,16 @@ const RECURRING_PATH: &str = "/recurring_transactions";
 const BILLS_PATH: &str = "/bills";
 
 /// A failure the handler cannot answer with a page: a database or internal error.
-fn internal<E: std::error::Error + Send + Sync + 'static>(error: E) -> AppError {
+pub(super) fn internal<E: std::error::Error + Send + Sync + 'static>(error: E) -> AppError {
     AppError(anyhow::Error::new(error))
 }
 
-fn not_found() -> Response {
+pub(super) fn not_found() -> Response {
     StatusCode::NOT_FOUND.into_response()
 }
 
 /// Sure's `Date.current` and `Time.current` for this family.
-fn clock_for(current: &CurrentUser) -> Clock {
+pub(super) fn clock_for(current: &CurrentUser) -> Clock {
     Clock {
         today: kernel::period::today_in(current.family.timezone.as_deref().unwrap_or("UTC")),
         now: Utc::now().naive_utc(),
@@ -50,7 +50,10 @@ fn clock_for(current: &CurrentUser) -> Clock {
 
 /// `ensure_recurring_enabled`: the preview gate (`require_preview_features!`, which flashes an alert
 /// and sends the user to the home page), then the family's switch. `None` lets the request on.
-fn ensure_recurring_enabled(current: &CurrentUser, jar: SignedCookieJar) -> Option<Response> {
+pub(super) fn ensure_recurring_enabled(
+    current: &CurrentUser,
+    jar: SignedCookieJar,
+) -> Option<Response> {
     if !current.user.preferences().preview_features_enabled() {
         let jar = flash::set(jar, &Flash::alert(t("preview.not_enabled")));
         return Some((jar, super::http::redirect("/")).into_response());
@@ -62,7 +65,7 @@ fn ensure_recurring_enabled(current: &CurrentUser, jar: SignedCookieJar) -> Opti
 }
 
 /// `set_recurring_transaction`: the series of the request, when it belongs to the family.
-async fn owned_series(
+pub(super) async fn owned_series(
     db: &Db,
     family_id: Uuid,
     id: Uuid,
@@ -121,16 +124,22 @@ pub async fn update_settings(
     Form(fields): Form<Fields>,
 ) -> Result<Response, AppError> {
     let disabled = super::http::field(&fields, "recurring_transactions_disabled") == Some("true");
-    sqlx::query("UPDATE families SET recurring_transactions_disabled = $2, updated_at = $3 WHERE id = $1")
-        .bind(current.family.id)
-        .bind(disabled)
-        .bind(Utc::now().naive_utc())
-        .execute(&state.db)
-        .await
-        .map_err(internal)?;
+    sqlx::query(
+        "UPDATE families SET recurring_transactions_disabled = $2, updated_at = $3 WHERE id = $1",
+    )
+    .bind(current.family.id)
+    .bind(disabled)
+    .bind(Utc::now().naive_utc())
+    .execute(&state.db)
+    .await
+    .map_err(internal)?;
 
     let flash = Flash::notice(t("recurring_transactions.settings_updated"));
-    Ok((flash::set(jar, &flash), super::http::redirect(RECURRING_PATH)).into_response())
+    Ok((
+        flash::set(jar, &flash),
+        super::http::redirect(RECURRING_PATH),
+    )
+        .into_response())
 }
 
 /// `POST /recurring_transactions/identify`: runs detection over the family's transactions.
@@ -148,10 +157,7 @@ pub async fn identify(
         .map_err(internal)?;
     let message = match result {
         None => t("recurring_transactions.identify_already_running"),
-        Some(count) => t_with(
-            "recurring_transactions.identified",
-            &[("count", &count)],
-        ),
+        Some(count) => t_with("recurring_transactions.identified", &[("count", &count)]),
     };
     Ok(redirect_back_or_to(jar, &headers, RECURRING_PATH, &Flash::notice(message)).into_response())
 }
@@ -214,9 +220,11 @@ pub async fn confirm(
     };
     let clock = clock_for(&current);
     let income = row.bill_type == kernel::models::BillType::Income;
-    series_create::update(&state.db, clock, id, |row| row.status = RecurringStatus::Active)
-        .await
-        .map_err(internal)?;
+    series_create::update(&state.db, clock, id, |row| {
+        row.status = RecurringStatus::Active
+    })
+    .await
+    .map_err(internal)?;
 
     let message = t(if income {
         "recurring_transactions.confirmed_income"
@@ -265,7 +273,9 @@ pub async fn destroy(
     };
     let income = row.bill_type == kernel::models::BillType::Income;
     if row.manual {
-        series_create::destroy(&state.db, id).await.map_err(internal)?;
+        series_create::destroy(&state.db, id)
+            .await
+            .map_err(internal)?;
     } else {
         series_create::update(&state.db, clock_for(&current), id, |row| {
             row.status = RecurringStatus::Ended
@@ -285,28 +295,4 @@ pub async fn destroy(
         return Ok((flash::set(jar, &flash), super::http::redirect(BILLS_PATH)).into_response());
     }
     Ok(redirect_back_or_to(jar, &headers, BILLS_PATH, &flash).into_response())
-}
-
-/// `GET /recurring_transactions/new`: the add dialog (declared bill or income, or the picker).
-pub async fn new(_current: CurrentUser) -> Response {
-    not_yet_ported()
-}
-
-/// `POST /recurring_transactions`: creates a declared bill or income.
-pub async fn create(_current: CurrentUser) -> Response {
-    not_yet_ported()
-}
-
-/// `GET /recurring_transactions/:id/edit`: the edit dialog.
-pub async fn edit(_current: CurrentUser) -> Response {
-    not_yet_ported()
-}
-
-/// `PATCH /recurring_transactions/:id`: saves the edit dialog.
-pub async fn update(_current: CurrentUser) -> Response {
-    not_yet_ported()
-}
-
-fn not_yet_ported() -> Response {
-    StatusCode::NOT_IMPLEMENTED.into_response()
 }

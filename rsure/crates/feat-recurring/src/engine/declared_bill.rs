@@ -1,4 +1,4 @@
-//! WS-23a: Sure's `RecurringTransaction::DeclaredBill` (app/models/recurring_transaction/declared_bill.rb).
+﻿//! WS-23a: Sure's `RecurringTransaction::DeclaredBill` (app/models/recurring_transaction/declared_bill.rb).
 //!
 //! The one declared-bill build path, shared by the add-bill form and the assistant so they cannot
 //! drift on the rules that matter: the account must belong to the family, and the amount carries
@@ -475,7 +475,7 @@ fn chosen_currency(code: Option<&str>) -> Option<String> {
 
 /// Sure's `storable_amount?`: no digit finer than the finest currency's places is lost by the
 /// column's scale. Finer input is refused; float noise past the column is rounded on assignment.
-fn storable_amount(amount: Decimal) -> bool {
+pub(crate) fn storable_amount(amount: Decimal) -> bool {
     let finest = Currency::all()
         .map(|currency| currency.default_precision)
         .max()

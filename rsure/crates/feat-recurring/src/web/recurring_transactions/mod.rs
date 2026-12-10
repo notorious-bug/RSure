@@ -5,6 +5,8 @@
 //! the actions Sure guards with it.
 
 mod controller;
+mod dialogs;
+mod form;
 mod helper;
 mod http;
 mod service;
@@ -20,23 +22,23 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route(
             "/recurring_transactions",
-            get(controller::index).post(controller::create),
+            get(controller::index).post(dialogs::create),
         )
-        .route("/recurring_transactions/new", get(controller::new))
-        .route("/recurring_transactions/identify", post(controller::identify))
+        .route("/recurring_transactions/new", get(dialogs::new))
+        .route(
+            "/recurring_transactions/identify",
+            post(controller::identify),
+        )
         .route("/recurring_transactions/cleanup", post(controller::cleanup))
         .route(
             "/recurring_transactions/update_settings",
             patch(controller::update_settings),
         )
-        .route(
-            "/recurring_transactions/{id}/edit",
-            get(controller::edit),
-        )
+        .route("/recurring_transactions/{id}/edit", get(dialogs::edit))
         .route(
             "/recurring_transactions/{id}",
-            patch(controller::update)
-                .put(controller::update)
+            patch(dialogs::update)
+                .put(dialogs::update)
                 .delete(controller::destroy),
         )
         .route(
