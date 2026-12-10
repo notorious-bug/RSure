@@ -1725,6 +1725,197 @@ async fn a_bill_from_another_family_is_not_found_even_directly() {
 }
 
 #[tokio::test]
+async fn the_old_subscriptions_link_lands_on_all_bills_filtered() {
+    let s = setup().await;
+
+    let response = s.client.get("/bills?view=subscriptions").await;
+
+    assert_eq!(StatusCode::FOUND, status(&response));
+    assert_eq!("/bills?q%5Bbill_type%5D=subscription&view=all", location(&response));
+}
+
+#[tokio::test]
+async fn filtering_all_bills_by_subscription_rolls_up_cost_and_lists_price_changes() {
+    let s = setup().await;
+    let family = s.family;
+    let sub = s
+        .bills
+        .create_bill(family, "STREAMFLIX", dec("24.99"), |row| {
+            row.bill_type = BillType::Subscription;
+            row.trial_ends_on = Some(s.bills.today() + chrono::Duration::days(5));
+        })
+        .await;
+    s.bills
+        .price_change_on(sub.id, months_before(s.bills.today(), 2), dec("19.99"), dec("24.99"), "detected")
+        .await;
+
+    let response = s.client.get("/bills?view=all&q%5Bbill_type%5D=subscription").await;
+
+    assert_eq!(StatusCode::OK, status(&response));
+    let html = body(response).await;
+    assert!(html.contains("STREAMFLIX"));
+    assert!(html.contains(&t("bills.all.subscription_monthly")));
+    assert!(html.contains(&t("bills.all.subscription_annual")));
+    assert!(html.contains(&t("bills.all.subscription_price_changes")));
+}
+
+// A dismissed subscription is no longer a bill, so its price change must not put its name back.
+#[tokio::test]
+async fn the_subscription_price_change_list_skips_dismissed_subscriptions() {
+    let s = setup().await;
+    let family = s.family;
+    let active = s
+        .bills
+        .create_bill(family, "STREAMFLIX", dec("24.99"), |row| {
+            row.bill_type = BillType::Subscription;
+        })
+        .await;
+    s.bills
+        .price_change_on(active.id, months_before(s.bills.today(), 2), dec("19.99"), dec("24.99"), "detected")
+        .await;
+    let dismissed = s
+        .bills
+        .create_bill(family, "OLD STREAMFLIX", dec("9.99"), |row| {
+            row.bill_type = BillType::Subscription;
+            row.status = RecurringStatus::Ended;
+        })
+        .await;
+    s.bills
+        .price_change_on(dismissed.id, months_before(s.bills.today(), 2), dec("7.99"), dec("9.99"), "detected")
+        .await;
+
+    let html = body(s.client.get("/bills?view=all&q%5Bbill_type%5D=subscription").await).await;
+
+    assert!(html.contains(&t("bills.all.subscription_price_changes")));
+    assert!(html.contains("STREAMFLIX"));
+    assert!(!html.contains("OLD STREAMFLIX"));
+}
+
+// The subscription filter also applies to the price-change list: a bill's change is not listed under it.
+#[tokio::test]
+async fn the_subscription_price_change_list_skips_other_bill_types() {
+    let s = setup().await;
+    let family = s.family;
+    let sub = s
+        .bills
+        .create_bill(family, "STREAMFLIX", dec("24.99"), |row| {
+            row.bill_type = BillType::Subscription;
+        })
+        .await;
+    s.bills
+        .price_change_on(sub.id, months_before(s.bills.today(), 2), dec("19.99"), dec("24.99"), "detected")
+        .await;
+    let bill = s
+        .bills
+        .create_bill(family, "CITY WATER", dec("45"), |row| {
+            row.bill_type = BillType::Bill;
+        })
+        .await;
+    s.bills
+        .price_change_on(bill.id, months_before(s.bills.today(), 2), dec("40"), dec("45"), "detected")
+        .await;
+
+    let html = body(s.client.get("/bills?view=all&q%5Bbill_type%5D=subscription").await).await;
+
+    assert!(html.contains(&t("bills.all.subscription_price_changes")));
+    assert!(html.contains("STREAMFLIX"));
+    assert!(!html.contains("CITY WATER"));
+}
+
+// The filters sit in the boxed field the form builder draws, with the search beside them.
+#[tokio::test]
+async fn the_all_bills_filters_are_boxed_fields_like_the_search_beside_them() {
+    let s = setup().await;
+    let family = s.family;
+    s.bills.create_bill(family, "Rent", dec("1200"), |_| {}).await;
+
+    let html = body(s.client.get("/bills?view=all").await).await;
+
+    for name in ["q[status]", "q[bill_type]", "q[sort]"] {
+        assert!(
+            html.contains(&format!("name=\"{name}\"")),
+            "the {name} filter is on the page"
+        );
+    }
+    assert!(html.contains("form-field__input"));
+}
+
+#[tokio::test]
+async fn the_rollup_stays_out_of_the_way_when_the_filter_is_not_on_subscriptions() {
+    let s = setup().await;
+    let family = s.family;
+    s.bills
+        .create_bill(family, "STREAMFLIX", dec("24.99"), |row| {
+            row.bill_type = BillType::Subscription;
+        })
+        .await;
+
+    let html = body(s.client.get("/bills?view=all").await).await;
+
+    assert!(html.contains("STREAMFLIX"));
+    assert!(
+        !html.contains(&t("bills.all.subscription_monthly")),
+        "a subscription rollup on an unfiltered list would be answering a question nobody asked"
+    );
+}
+
+// Trial and renewal are state, so the drawer's summary states them. Price history is the history tab's
+// (P2b), not checked here.
+#[tokio::test]
+async fn trial_and_renewal_follow_the_bill_into_its_drawer() {
+    let s = setup().await;
+    let family = s.family;
+    let sub = s
+        .bills
+        .create_bill(family, "STREAMFLIX", dec("24.99"), |row| {
+            row.bill_type = BillType::Subscription;
+            row.trial_ends_on = Some(s.bills.today() + chrono::Duration::days(5));
+            row.renews_on = Some(s.bills.today() + chrono::Duration::days(30));
+        })
+        .await;
+
+    let html = body(
+        s.client
+            .get_frame(&format!("/bills/{}?display=drawer", sub.id))
+            .await,
+    )
+    .await;
+
+    assert!(html.contains(&kernel::i18n::t_with(
+        "bills.detail.trial_chip",
+        &[("date", &kernel::i18n::l_date(s.bills.today() + chrono::Duration::days(5), "short"))]
+    )));
+    assert!(html.contains(&kernel::i18n::t_with(
+        "bills.detail.renews_chip",
+        &[("date", &kernel::i18n::l_date(s.bills.today() + chrono::Duration::days(30), "short"))]
+    )));
+}
+
+#[tokio::test]
+async fn notices_surface_trials_renewals_and_price_changes() {
+    let s = setup().await;
+    let family = s.family;
+    let sub = s
+        .bills
+        .create_bill(family, "STREAMFLIX", dec("24.99"), |row| {
+            row.bill_type = BillType::Subscription;
+            row.trial_ends_on = Some(s.bills.today() + chrono::Duration::days(3));
+        })
+        .await;
+    s.bills
+        .price_change_on(sub.id, s.bills.today() - chrono::Duration::days(5), dec("19.99"), dec("24.99"), "detected")
+        .await;
+
+    let html = body(s.client.get("/bills").await).await;
+
+    assert!(html.contains(&format!(
+        "trial ends {}",
+        kernel::i18n::l_date(s.bills.today() + chrono::Duration::days(3), "long")
+    )));
+    assert!(html.contains("changed price"));
+}
+
+#[tokio::test]
 async fn overdue_bills_are_lifted_out_of_the_month_list_into_their_own_section() {
     let s = setup().await;
     let family = s.family;
