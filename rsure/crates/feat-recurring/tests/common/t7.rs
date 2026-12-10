@@ -144,6 +144,7 @@ pub struct Series<'a> {
     pub name: Option<&'a str>,
     pub merchant: Option<Uuid>,
     pub account: Option<Uuid>,
+    pub destination: Option<Uuid>,
     pub amount: Decimal,
     pub currency: &'a str,
     pub day: i32,
@@ -164,6 +165,7 @@ impl<'a> Series<'a> {
             name: Some(name),
             merchant: None,
             account: Some(account()),
+            destination: None,
             amount,
             currency: "USD",
             day,
@@ -203,6 +205,11 @@ impl<'a> Series<'a> {
         self
     }
 
+    pub fn destination(mut self, account: Uuid) -> Self {
+        self.destination = Some(account);
+        self
+    }
+
     pub fn merchant(mut self, merchant: Uuid) -> Self {
         self.name = None;
         self.merchant = Some(merchant);
@@ -239,6 +246,7 @@ pub async fn series(db: &Db, spec: Series<'_>) -> RecurringTransaction {
     );
     row.name = spec.name.map(str::to_owned);
     row.merchant_id = spec.merchant;
+    row.destination_account_id = spec.destination;
     row.anchor_date = None;
     row.expected_day_of_month = spec.day;
     row.last_occurrence_date = spec.last_occurrence;
