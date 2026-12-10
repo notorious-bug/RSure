@@ -428,6 +428,13 @@ pub async fn manual_allocate(db: &Db, occurrence_id: Uuid, entry: &Entry) {
         .expect("manual payment allocated");
 }
 
+/// Sure's `occurrence.reopen!`.
+pub async fn reopen(db: &Db, occurrence_id: Uuid) {
+    occurrence::reopen(db, dylan_family(), occurrence_id, clock())
+        .await
+        .expect("occurrence reopened");
+}
+
 /// Sure's `Matcher.new(family).run!`.
 pub async fn run(db: &Db) -> u64 {
     Matcher::new(db, dylan_family(), clock())
