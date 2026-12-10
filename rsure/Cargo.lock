@@ -962,6 +962,7 @@ dependencies = [
  "askama",
  "axum",
  "axum-extra",
+ "base64 0.23.1",
  "chrono",
  "engine-balances",
  "http-body-util",

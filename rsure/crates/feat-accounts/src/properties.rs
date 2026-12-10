@@ -5,7 +5,7 @@
 //! is the property's row in `addresses`.
 
 use anyhow::Context;
-use axum::extract::{Form, Path, State};
+use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html as HtmlResponse, IntoResponse, Response};
 use chrono::{NaiveDate, Utc};
@@ -26,7 +26,9 @@ use crate::balances::{self, Account as BalanceAccount};
 use crate::decimal_input;
 use crate::forms::{self, AddressValues, BalanceValues};
 use crate::handlers::{self, Fields, cookies};
+use crate::return_to;
 use crate::service;
+use crate::turbo;
 use crate::update::{self, AccountEdit};
 
 const KIND: AccountableType = AccountableType::Property;
@@ -78,8 +80,10 @@ async fn find_property(db: &Db, family_id: Uuid, id: Uuid) -> sqlx::Result<Optio
 pub async fn new_property(
     State(state): State<AppState>,
     current: CurrentUser,
+    headers: HeaderMap,
+    Query(query): Query<Fields>,
 ) -> Result<Response, kernel::AppError> {
-    handlers::new_of(state, current, KIND).await
+    handlers::new_of(state, current, KIND, headers, query).await
 }
 
 /// `POST /properties`: creates a draft, which goes on to the balances step.
@@ -95,9 +99,11 @@ pub async fn create_property(
 pub async fn edit_property(
     State(state): State<AppState>,
     current: CurrentUser,
+    headers: HeaderMap,
     Path(id): Path<Uuid>,
+    Query(query): Query<Fields>,
 ) -> Result<Response, kernel::AppError> {
-    handlers::edit_of(state, current, KIND, id).await
+    handlers::edit_of(state, current, KIND, id, headers, query).await
 }
 
 pub async fn update_property(
@@ -115,7 +121,9 @@ pub async fn update_property(
 pub async fn balances(
     State(state): State<AppState>,
     current: CurrentUser,
+    headers: HeaderMap,
     Path(id): Path<Uuid>,
+    Query(query): Query<Fields>,
 ) -> Result<Response, kernel::AppError> {
     let Some(account) = find_property(&state.db, current.family.id, id).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
@@ -136,7 +144,8 @@ pub async fn balances(
             purchase_date: String::new(),
         }
     };
-    Ok(balances_page(&state, &current, id, draft, &values, None, StatusCode::OK).await)
+    let response = balances_page(&state, &current, id, draft, &values, None, StatusCode::OK).await;
+    Ok(return_to::store(&state, &headers, &query, response))
 }
 
 /// The purchase price saved on a draft (its opening anchor's amount, or the draft's balance before
@@ -417,7 +426,9 @@ fn redirect_to(path: &str) -> Response {
 pub async fn address(
     State(state): State<AppState>,
     current: CurrentUser,
+    headers: HeaderMap,
     Path(id): Path<Uuid>,
+    Query(query): Query<Fields>,
 ) -> Result<Response, kernel::AppError> {
     if accounts::find_for_family(&state.db, current.family.id, id)
         .await?
@@ -442,7 +453,12 @@ pub async fn address(
         body,
     )
     .await;
-    Ok(HtmlResponse(page.0).into_response())
+    Ok(return_to::store(
+        &state,
+        &headers,
+        &query,
+        HtmlResponse(page.0).into_response(),
+    ))
 }
 
 /// `PATCH /properties/:id/address`: stores the address for the property. A draft's address step
@@ -470,11 +486,24 @@ pub async fn update_address(
         county: address_value(&fields, "county"),
     };
     save_address(&state.db, owner, &values).await?;
-    if account.status == "draft" {
+    let draft = account.status == "draft";
+    if draft {
         activate(&state.db, id).await?;
     }
     let notice = Flash::notice(forms::type_message("accounts.update.success", KIND));
-    Ok((flash::set(cookies(&headers, &state), &notice), redirect(id)).into_response())
+    let jar = flash::set(cookies(&headers, &state), &notice);
+    // Sure's wizard: a draft's address step goes back to the return_to the wizard was opened with,
+    // which the session kept. It is consumed here, so it cannot reach a later flow.
+    let (jar, target) = if draft {
+        let (jar, stored) = return_to::take(jar);
+        (jar, stored.unwrap_or_else(|| format!("/accounts/{id}")))
+    } else {
+        (jar, format!("/accounts/{id}"))
+    };
+    if turbo::accepts_stream(&headers) {
+        return Ok((jar, turbo::redirect_stream(&target)).into_response());
+    }
+    Ok((jar, redirect_to(&target)).into_response())
 }
 
 /// Makes a draft active, and syncs it, in one transaction.

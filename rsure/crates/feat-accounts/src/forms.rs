@@ -16,6 +16,8 @@ use crate::sidebar::snake_case;
 /// What the form shows: the submitted values, or a stored account's.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FormValues {
+    /// The `return_to` the page was opened with, carried by the form's hidden field.
+    pub return_to: String,
     pub name: String,
     pub balance: String,
     pub opening_balance_date: String,
@@ -162,12 +164,21 @@ pub fn account_form(
 ) -> Html {
     let fields = FormBuilder::new("account");
     let subtype_field = FormBuilder::new("account[accountable_attributes]");
-    let attrs = Attrs::new().set("class", "flex flex-col gap-4 grow text-primary");
+    let mut attrs = Attrs::new().set("class", "flex flex-col gap-4 grow text-primary");
+    // Sure's `accounts/_form`: an edit submits through Turbo and a new account posts the page. The
+    // property forms always post the page.
+    if creating || kind == AccountableType::Property {
+        attrs = attrs.set("data-turbo", "false");
+    }
     fields.form_with(action, method, &attrs, |f| {
         let mut body = String::new();
         if let Some(message) = error {
             body.push_str(&Alert::new().variant("error").message(message).render().0);
         }
+        body.push_str(
+            &f.input_field("hidden", "return_to", &Field::new().value(&values.return_to))
+                .0,
+        );
         body.push_str(
             &f.text_field(
                 "name",

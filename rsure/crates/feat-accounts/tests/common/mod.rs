@@ -25,8 +25,9 @@ pub fn family_id() -> Uuid {
     identify("dylan_family")
 }
 
-/// The flash cookie's name, as `kernel::auth::flash` writes it.
-const FLASH_COOKIE: &str = "_rsure_flash=";
+/// The cookies the app sets apart from the session: the flash (`kernel::auth::flash`) and the
+/// return_to the account forms keep for their next submit.
+const CARRIED_COOKIES: &[&str] = &["_rsure_flash", "_rsure_return_to"];
 
 pub struct SignedIn {
     pub db: TestDb,
@@ -34,8 +35,8 @@ pub struct SignedIn {
     router: Router,
     cookie: String,
     token: String,
-    /// The `name=value` flash cookie the last response left, sent with the next request.
-    flash: Mutex<Option<String>>,
+    /// The `name=value` pairs of the carried cookies the responses left, sent with the next request.
+    carried: Mutex<Vec<String>>,
 }
 
 impl SignedIn {
@@ -105,28 +106,33 @@ impl SignedIn {
             state,
             cookie,
             token,
-            flash: Mutex::new(None),
+            carried: Mutex::new(Vec::new()),
         }
     }
 
-    /// The Cookie header: the session cookie, plus the flash cookie the last response left.
+    /// The Cookie header: the session cookie, plus the carried cookies the last responses left.
     fn cookie_header(&self) -> String {
-        match self.flash.lock().unwrap().as_deref() {
-            Some(flash) => format!("{}; {flash}", self.cookie),
-            None => self.cookie.clone(),
-        }
+        let mut pairs = vec![self.cookie.clone()];
+        pairs.extend(self.carried.lock().unwrap().iter().cloned());
+        pairs.join("; ")
     }
 
-    /// Keeps the flash cookie a response sets, or drops it when the response clears it.
-    fn remember_flash(&self, response: &Response) {
+    /// Keeps the carried cookies a response sets, and drops those it clears.
+    fn remember_cookies(&self, response: &Response) {
+        let mut carried = self.carried.lock().unwrap();
         for value in response.headers().get_all(header::SET_COOKIE) {
             let Ok(value) = value.to_str() else { continue };
-            if !value.starts_with(FLASH_COOKIE) {
+            let pair = value.split(';').next().unwrap_or_default();
+            let Some((name, content)) = pair.split_once('=') else {
+                continue;
+            };
+            if !CARRIED_COOKIES.contains(&name) {
                 continue;
             }
-            let pair = value.split(';').next().unwrap_or_default();
-            let cleared = pair == FLASH_COOKIE;
-            *self.flash.lock().unwrap() = (!cleared).then(|| pair.to_string());
+            carried.retain(|kept| kept.split_once('=').is_none_or(|(kept, _)| kept != name));
+            if !content.is_empty() {
+                carried.push(pair.to_string());
+            }
         }
     }
 
@@ -146,33 +152,44 @@ impl SignedIn {
             .oneshot(request.body(Body::empty()).unwrap())
             .await
             .unwrap();
-        self.remember_flash(&response);
+        self.remember_cookies(&response);
         response
     }
 
     /// Sends `method` to `path` with the authenticity token and `extra` form fields (already
     /// URL-encoded, such as `account[name]=Savings`).
     pub async fn send(&self, method: Method, path: &str, extra: &str) -> Response {
+        self.send_with(method, path, extra, &[]).await
+    }
+
+    /// Like [`send`](Self::send), with extra request headers such as `Accept`, `Host` and `Referer`.
+    pub async fn send_with(
+        &self,
+        method: Method,
+        path: &str,
+        extra: &str,
+        headers: &[(header::HeaderName, &str)],
+    ) -> Response {
         let body = if extra.is_empty() {
             format!("authenticity_token={}", self.token)
         } else {
             format!("authenticity_token={}&{extra}", self.token)
         };
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::COOKIE, self.cookie_header())
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        for (name, value) in headers {
+            request = request.header(name.clone(), *value);
+        }
         let response = self
             .router
             .clone()
-            .oneshot(
-                Request::builder()
-                    .method(method)
-                    .uri(path)
-                    .header(header::COOKIE, self.cookie_header())
-                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                    .body(Body::from(body))
-                    .unwrap(),
-            )
+            .oneshot(request.body(Body::from(body)).unwrap())
             .await
             .unwrap();
-        self.remember_flash(&response);
+        self.remember_cookies(&response);
         response
     }
 

@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 
 use axum::extract::{Query, State};
+use axum::http::HeaderMap;
 use axum::response::{Html as HtmlResponse, IntoResponse, Response};
 use kernel::AppState;
 use kernel::auth::CurrentUser;
@@ -19,6 +20,8 @@ use ui::layouts::{Layout, Page};
 use crate::account_order::{self, AccountOrder};
 use crate::accounts::{self, AccountSummary};
 use crate::forms::type_label;
+use crate::handlers::Fields;
+use crate::return_to;
 
 /// The simple types the selector offers, in Sure's order, with the paths of their new forms.
 const SIMPLE_TYPES: &[(AccountableType, &str)] = &[
@@ -194,6 +197,8 @@ fn account_row(account: &AccountSummary) -> String {
 pub async fn new_account(
     State(state): State<AppState>,
     current: CurrentUser,
+    headers: HeaderMap,
+    Query(query): Query<Fields>,
 ) -> Result<Response, kernel::AppError> {
     let title = t("accounts.new.title");
     // Sure's container: the hidden buttons carry the keyboard navigation's translated labels.
@@ -218,7 +223,8 @@ pub async fn new_account(
         ));
     }
     body.push_str("</ul></div>");
-    Ok(page(&state, &current, "/accounts/new", &title, Html::raw(body)).await)
+    let response = page(&state, &current, "/accounts/new", &title, Html::raw(body)).await;
+    Ok(return_to::store(&state, &headers, &query, response))
 }
 
 async fn page(

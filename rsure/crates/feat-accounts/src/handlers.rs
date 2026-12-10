@@ -1,7 +1,7 @@
 //! HTTP handlers for the account forms. The field names are Sure's (`account[name]`, …), so the
 //! copied templates and any browser bookmarks keep working.
 
-use axum::extract::{Form, Path, State};
+use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html as HtmlResponse, IntoResponse, Response};
 use axum_extra::extract::cookie::SignedCookieJar;
@@ -17,7 +17,9 @@ use uuid::Uuid;
 use crate::accounts;
 use crate::decimal_input;
 use crate::forms::{self, FormValues};
+use crate::return_to;
 use crate::service::{self, Invalid, NewAccount};
+use crate::turbo;
 use crate::update::{
     self, AccountEdit, CreditCardColumns, PropertyColumns, PurchaseEdit, VehicleColumns,
     VehicleEdit,
@@ -59,6 +61,8 @@ fn subtype(fields: &Fields) -> Option<String> {
 fn values_from(fields: &Fields) -> FormValues {
     let text = |name: &str| account_field(fields, name).unwrap_or_default().to_string();
     FormValues {
+        // A refused submit shows the form as typed; the page's own return_to is not in its query.
+        return_to: String::new(),
         name: text("name"),
         balance: text("balance"),
         opening_balance_date: text("opening_balance_date"),
@@ -308,15 +312,21 @@ pub(crate) async fn new_of(
     state: AppState,
     current: CurrentUser,
     kind: AccountableType,
+    headers: HeaderMap,
+    query: Fields,
 ) -> Result<Response, kernel::AppError> {
     let today = current.family.local_date(Utc::now());
     let values = FormValues {
         opening_balance_date: service::default_opening_date(today).to_string(),
         // Sure's Property defaults its area unit to square feet.
         area_unit: "sqft".to_string(),
+        return_to: return_to::query_value(&query)
+            .unwrap_or_default()
+            .to_string(),
         ..FormValues::default()
     };
-    Ok(render_form(&state, &current, kind, None, &values, None).await)
+    let response = render_form(&state, &current, kind, None, &values, None).await;
+    Ok(return_to::store(&state, &headers, &query, response))
 }
 
 pub(crate) async fn create_of(
@@ -348,17 +358,27 @@ pub(crate) async fn create_with(
     };
     let account_id =
         service::create_account(&state, current.user.id, &current.family, kind, input).await?;
-    let location = if draft {
-        format!("/properties/{account_id}/balances")
-    } else {
-        format!("/accounts/{account_id}")
-    };
     let notice = Flash::notice(forms::type_message("accounts.create.success", kind));
-    Ok((
-        flash::set(cookies(&headers, &state), &notice),
-        redirect(&location),
-    )
-        .into_response())
+    if draft {
+        return Ok((
+            flash::set(cookies(&headers, &state), &notice),
+            redirect(&format!("/properties/{account_id}/balances")),
+        )
+            .into_response());
+    }
+    // Sure's create: the form's return_to, else the one the account form stored, else the account
+    // page. The stored one is consumed, so a stale value cannot reach a later flow.
+    let form_return_to = account_field(&fields, "return_to").and_then(return_to::safe);
+    let jar = cookies(&headers, &state);
+    let (jar, stored) = match form_return_to {
+        Some(_) => (jar, None),
+        None => return_to::take(jar),
+    };
+    let location = form_return_to
+        .map(str::to_string)
+        .or(stored)
+        .unwrap_or_else(|| format!("/accounts/{account_id}"));
+    Ok((flash::set(jar, &notice), redirect(&location)).into_response())
 }
 
 pub(crate) async fn edit_of(
@@ -366,6 +386,8 @@ pub(crate) async fn edit_of(
     current: CurrentUser,
     kind: AccountableType,
     id: Uuid,
+    headers: HeaderMap,
+    query: Fields,
 ) -> Result<Response, kernel::AppError> {
     let Some(edit) =
         accounts::find_edit_fields(&state.db, current.family.id, id, kind.table()).await?
@@ -405,9 +427,13 @@ pub(crate) async fn edit_of(
             .purchase_date
             .map(|d| d.to_string())
             .unwrap_or_default(),
+        return_to: return_to::query_value(&query)
+            .unwrap_or_default()
+            .to_string(),
         ..FormValues::default()
     };
-    Ok(render_form(&state, &current, kind, Some(id), &values, None).await)
+    let response = render_form(&state, &current, kind, Some(id), &values, None).await;
+    Ok(return_to::store(&state, &headers, &query, response))
 }
 
 pub(crate) async fn update_of(
@@ -490,18 +516,22 @@ pub(crate) async fn update_of(
         }
     }
     let notice = Flash::notice(forms::type_message("accounts.update.success", kind));
-    Ok((
-        flash::set(cookies(&headers, &state), &notice),
-        redirect(&format!("/accounts/{id}")),
-    )
-        .into_response())
+    let jar = flash::set(cookies(&headers, &state), &notice);
+    // Sure's `redirect_back_or_to`: the page the form was opened on, else the account page.
+    let target = turbo::same_host_referer(&headers).unwrap_or_else(|| format!("/accounts/{id}"));
+    if turbo::accepts_stream(&headers) {
+        return Ok((jar, turbo::redirect_stream(&target)).into_response());
+    }
+    Ok((jar, redirect(&target)).into_response())
 }
 
 pub async fn new_depository(
     State(state): State<AppState>,
     current: CurrentUser,
+    headers: HeaderMap,
+    Query(query): Query<Fields>,
 ) -> Result<Response, kernel::AppError> {
-    new_of(state, current, AccountableType::Depository).await
+    new_of(state, current, AccountableType::Depository, headers, query).await
 }
 
 pub async fn create_depository(
@@ -517,8 +547,18 @@ pub async fn edit_depository(
     State(state): State<AppState>,
     current: CurrentUser,
     Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    Query(query): Query<Fields>,
 ) -> Result<Response, kernel::AppError> {
-    edit_of(state, current, AccountableType::Depository, id).await
+    edit_of(
+        state,
+        current,
+        AccountableType::Depository,
+        id,
+        headers,
+        query,
+    )
+    .await
 }
 
 pub async fn update_depository(
@@ -542,8 +582,10 @@ pub async fn update_depository(
 pub async fn new_credit_card(
     State(state): State<AppState>,
     current: CurrentUser,
+    headers: HeaderMap,
+    Query(query): Query<Fields>,
 ) -> Result<Response, kernel::AppError> {
-    new_of(state, current, AccountableType::CreditCard).await
+    new_of(state, current, AccountableType::CreditCard, headers, query).await
 }
 
 pub async fn create_credit_card(
@@ -559,8 +601,18 @@ pub async fn edit_credit_card(
     State(state): State<AppState>,
     current: CurrentUser,
     Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    Query(query): Query<Fields>,
 ) -> Result<Response, kernel::AppError> {
-    edit_of(state, current, AccountableType::CreditCard, id).await
+    edit_of(
+        state,
+        current,
+        AccountableType::CreditCard,
+        id,
+        headers,
+        query,
+    )
+    .await
 }
 
 pub async fn update_credit_card(
@@ -584,8 +636,10 @@ pub async fn update_credit_card(
 pub async fn new_vehicle(
     State(state): State<AppState>,
     current: CurrentUser,
+    headers: HeaderMap,
+    Query(query): Query<Fields>,
 ) -> Result<Response, kernel::AppError> {
-    new_of(state, current, AccountableType::Vehicle).await
+    new_of(state, current, AccountableType::Vehicle, headers, query).await
 }
 
 pub async fn create_vehicle(
@@ -601,8 +655,10 @@ pub async fn edit_vehicle(
     State(state): State<AppState>,
     current: CurrentUser,
     Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    Query(query): Query<Fields>,
 ) -> Result<Response, kernel::AppError> {
-    edit_of(state, current, AccountableType::Vehicle, id).await
+    edit_of(state, current, AccountableType::Vehicle, id, headers, query).await
 }
 
 pub async fn update_vehicle(
@@ -626,8 +682,10 @@ pub async fn update_vehicle(
 pub async fn new_other_asset(
     State(state): State<AppState>,
     current: CurrentUser,
+    headers: HeaderMap,
+    Query(query): Query<Fields>,
 ) -> Result<Response, kernel::AppError> {
-    new_of(state, current, AccountableType::OtherAsset).await
+    new_of(state, current, AccountableType::OtherAsset, headers, query).await
 }
 
 pub async fn create_other_asset(
@@ -643,8 +701,18 @@ pub async fn edit_other_asset(
     State(state): State<AppState>,
     current: CurrentUser,
     Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    Query(query): Query<Fields>,
 ) -> Result<Response, kernel::AppError> {
-    edit_of(state, current, AccountableType::OtherAsset, id).await
+    edit_of(
+        state,
+        current,
+        AccountableType::OtherAsset,
+        id,
+        headers,
+        query,
+    )
+    .await
 }
 
 pub async fn update_other_asset(
@@ -668,8 +736,17 @@ pub async fn update_other_asset(
 pub async fn new_other_liability(
     State(state): State<AppState>,
     current: CurrentUser,
+    headers: HeaderMap,
+    Query(query): Query<Fields>,
 ) -> Result<Response, kernel::AppError> {
-    new_of(state, current, AccountableType::OtherLiability).await
+    new_of(
+        state,
+        current,
+        AccountableType::OtherLiability,
+        headers,
+        query,
+    )
+    .await
 }
 
 pub async fn create_other_liability(
@@ -692,8 +769,18 @@ pub async fn edit_other_liability(
     State(state): State<AppState>,
     current: CurrentUser,
     Path(id): Path<Uuid>,
+    headers: HeaderMap,
+    Query(query): Query<Fields>,
 ) -> Result<Response, kernel::AppError> {
-    edit_of(state, current, AccountableType::OtherLiability, id).await
+    edit_of(
+        state,
+        current,
+        AccountableType::OtherLiability,
+        id,
+        headers,
+        query,
+    )
+    .await
 }
 
 pub async fn update_other_liability(
