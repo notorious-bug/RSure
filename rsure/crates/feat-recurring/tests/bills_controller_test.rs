@@ -954,8 +954,29 @@ fn t_with_range(min: &str, max: &str) -> String {
 // The locale of a request is set by the layout's locale resolution, which the bills port reads through
 // the shared i18n layer; a per-request locale switch is not wired into the test app yet.
 #[tokio::test]
-#[ignore = "per-request locale switch (?locale=fr) is not wired into the test app's layer"]
-async fn the_date_rail_and_next_up_print_the_locales_own_short_date() {}
+async fn the_date_rail_and_next_up_print_the_locales_own_short_date() {
+    let s = setup().await;
+    let family = s.family;
+    let first = s.bills.today().with_day(1).expect("first of month");
+    s.bills.travel_to(first + chrono::Duration::days(9));
+    let due = s.bills.today() + chrono::Duration::days(5);
+    let series = s.bills.declare_bill(family, "Rent", dec("1200"), due).await;
+    let occurrence = s.bills.first_open_occurrence_of(series.id).await;
+
+    let html = body(s.client.get("/bills?locale=fr").await).await;
+
+    let date = kernel::i18n::scope("fr", async { kernel::i18n::l_date(due, "short") }).await;
+    assert!(count_with_text(&html, "div[class~='@lg:block']", &date) > 0);
+    let href = format!(
+        "/bills/{}?display=drawer&occurrence={}",
+        series.id, occurrence.id
+    );
+    assert!(
+        texts_inside_link(&html, &href, "p")
+            .iter()
+            .any(|text| text.contains(&date))
+    );
+}
 
 #[tokio::test]
 async fn the_month_summary_reads_as_one_story_not_a_row_of_statistics() {
@@ -1192,6 +1213,80 @@ async fn the_all_view_desktop_table_has_name_next_and_amount_columns() {
     );
     assert!(links_in(&html, ".translation_missing").is_empty());
     assert!(html.contains(&format!("aria-label=\"{}\"", t("bills.views.all"))));
+}
+
+// Search is Sure's ILIKE over the bill's own name and its merchant's name.
+#[tokio::test]
+async fn the_all_view_search_matches_the_merchant_name_too() {
+    let s = setup().await;
+    let family = s.family;
+    let merchant = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO merchants (id, family_id, name, type, created_at, updated_at) \
+         VALUES ($1, $2, 'Blue Bottle', 'FamilyMerchant', now(), now())",
+    )
+    .bind(merchant)
+    .bind(family)
+    .execute(&*s.bills.db)
+    .await
+    .expect("merchant inserted");
+    s.bills
+        .create_bill(family, "Coffee run", dec("5"), |row| {
+            row.merchant_id = Some(merchant);
+        })
+        .await;
+    s.bills.create_bill(family, "Gym", dec("40"), |_| {}).await;
+
+    let html = body(s.client.get("/bills?view=all&q%5Bsearch%5D=bottle").await).await;
+
+    assert!(html.contains("Coffee run"));
+    assert!(!html.contains("Gym"));
+}
+
+// The drawer shows the bill's category badge and labels its dialog with the heading's own id.
+#[tokio::test]
+async fn the_drawer_shows_its_category_and_its_dialog_is_labelled_by_the_heading() {
+    let s = setup().await;
+    let family = s.family;
+    let category = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO categories (id, family_id, name, color, lucide_icon, created_at, updated_at) \
+         VALUES ($1, $2, 'Household Ledger', '#6172F3', 'shapes', now(), now())",
+    )
+    .bind(category)
+    .bind(family)
+    .execute(&*s.bills.db)
+    .await
+    .expect("category inserted");
+    let bill = s
+        .bills
+        .create_bill(family, "Power Co", dec("80"), |row| {
+            row.category_id = Some(category);
+        })
+        .await;
+
+    let html = body(
+        s.client
+            .get_frame(&format!("/bills/{}?display=drawer", bill.id))
+            .await,
+    )
+    .await;
+
+    assert!(html.contains("Household Ledger"));
+    let document = scraper::Html::parse_document(&html);
+    let dialog = scraper::Selector::parse("dialog[aria-labelledby]").expect("a selector");
+    let labelled_by = document
+        .select(&dialog)
+        .next()
+        .and_then(|dialog| dialog.value().attr("aria-labelledby"))
+        .expect("the drawer dialog names its title")
+        .to_owned();
+    let heading = scraper::Selector::parse(&format!("h2[id='{labelled_by}']")).expect("a selector");
+    let title = document
+        .select(&heading)
+        .next()
+        .expect("the heading carries the id the dialog names");
+    assert_eq!("Power Co", title.text().collect::<String>().trim());
 }
 
 #[tokio::test]
@@ -2194,15 +2289,14 @@ async fn reset_feed_token_rotates_the_family_token_and_returns_to_the_calendar()
     assert_ne!(old_token, new_token);
 }
 
-// Sure's GET falls through to `show` (id "reset_feed_token") and 404s. The port's reset route is
-// POST-only, so GET is answered 405; in both the reset action is never reached.
+// Sure's GET falls through to `show` (id "reset_feed_token") and 404s; the reset action is never reached.
 #[tokio::test]
 async fn reset_feed_token_refuses_get() {
     let s = setup().await;
 
     let response = s.client.get("/bills/reset_feed_token").await;
 
-    assert_eq!(StatusCode::METHOD_NOT_ALLOWED, status(&response));
+    assert_eq!(StatusCode::NOT_FOUND, status(&response));
 }
 
 // AI prompts and the review button are out of scope for the Rust port (WS-23b is the bills core).
@@ -3017,12 +3111,13 @@ async fn detect_does_not_resurrect_a_dismissed_pattern() {
 }
 
 #[tokio::test]
+// Sure's GET falls through to `show` (id "detect") and 404s; the detect action is never reached.
 async fn detect_refuses_get() {
     let s = setup().await;
 
     let response = s.client.get("/bills/detect").await;
 
-    assert_eq!(StatusCode::METHOD_NOT_ALLOWED, status(&response));
+    assert_eq!(StatusCode::NOT_FOUND, status(&response));
 }
 
 #[tokio::test]

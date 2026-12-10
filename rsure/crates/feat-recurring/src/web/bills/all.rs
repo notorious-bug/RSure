@@ -29,7 +29,7 @@ use super::row::Row;
 use crate::engine::occurrence_generator::Clock;
 use crate::engine::schedule::Schedule;
 use crate::engine::series;
-use crate::web::recurring_transactions::service::all_rules;
+use crate::web::recurring_transactions::service::{all_rules, merchant_names};
 
 /// Payment-state filters: read from the current cycle, not from a column.
 const PAYMENT_FILTERS: [&str; 4] = ["overdue", "due", "partial", "paid"];
@@ -64,12 +64,16 @@ pub async fn page(
         series.retain(|row| bill_type_key(row.bill_type) == bill_type);
     }
     if !search.is_empty() {
+        // Sure's ILIKE over the bill's own name and its merchant's name, as a literal substring.
         let needle = search.to_lowercase();
+        let merchants = merchant_names(db, family).await?;
+        let matches = |text: &str| text.to_lowercase().contains(&needle);
         series.retain(|row| {
-            series::display_name(row, None)
-                .unwrap_or_default()
-                .to_lowercase()
-                .contains(&needle)
+            row.name.as_deref().is_some_and(&matches)
+                || row
+                    .merchant_id
+                    .and_then(|id| merchants.get(&id))
+                    .is_some_and(|name| matches(name))
         });
     }
 
@@ -107,9 +111,12 @@ pub async fn page(
                 .then(a.0.amount.cmp(&b.0.amount))
         }),
         "amount" => listed.sort_by_key(|row| std::cmp::Reverse(row.0.amount)),
+        // `order(status: :asc, next_expected_date: :asc)`: the status is a string column, so the
+        // order is the stored value's, alphabetically.
         _ => listed.sort_by(|a, b| {
-            status_rank(a.0.status)
-                .cmp(&status_rank(b.0.status))
+            a.0.status
+                .as_str()
+                .cmp(b.0.status.as_str())
                 .then(a.0.next_expected_date.cmp(&b.0.next_expected_date))
         }),
     }
@@ -201,17 +208,6 @@ fn series_name(row: &RecurringTransaction) -> String {
     series::display_name(row, None)
         .unwrap_or_default()
         .to_string()
-}
-
-/// Sort rank of a lifecycle status (`order(status: :asc)`): live bills first.
-fn status_rank(status: RecurringStatus) -> u8 {
-    match status {
-        RecurringStatus::Active => 0,
-        RecurringStatus::Suggested => 1,
-        RecurringStatus::Paused => 2,
-        RecurringStatus::Inactive => 3,
-        RecurringStatus::Ended => 4,
-    }
 }
 
 /// The stored key of a bill type (`RecurringTransaction.bill_types`).

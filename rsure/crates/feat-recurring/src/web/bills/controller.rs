@@ -153,6 +153,12 @@ pub async fn show(
     Ok(crate::web::occurrences::page(&state, &current, jar, &format!("/bills/{id}"), body).await)
 }
 
+/// `GET` on a collection action (`/bills/detect`, `/bills/reset_feed_token`): Sure routes these to
+/// `show`, where the action's name finds no bill, so they answer 404 and never reach the action.
+pub async fn not_a_bill() -> StatusCode {
+    StatusCode::NOT_FOUND
+}
+
 /// `POST /bills/detect`: runs the whole detection pipeline now, backfilling history, and lands back
 /// on the overview with the count of new suggestions.
 pub async fn detect(
