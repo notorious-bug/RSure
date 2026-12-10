@@ -5,7 +5,7 @@
 #![allow(dead_code)]
 
 use chrono::NaiveDate;
-use feat_recurring::engine::allocator::{AllocateInput, Allocator};
+use feat_recurring::engine::allocator::{AllocateInput, Allocator, MatchInput};
 use feat_recurring::engine::matcher::Matcher;
 use feat_recurring::engine::occurrence::{self, DerivedState};
 use feat_recurring::engine::occurrence_generator::{Clock, OccurrenceGenerator};
@@ -426,6 +426,47 @@ pub async fn manual_allocate(db: &Db, occurrence_id: Uuid, entry: &Entry) {
         )
         .await
         .expect("manual payment allocated");
+}
+
+/// Sure's `Allocator.new(occurrence).allocate_matched!(entry:, state:, confidence: 1, signals:)`.
+/// Unlike [`link`] it refreshes the cycle's close state, as the allocator does.
+pub async fn allocate_matched(
+    db: &Db,
+    occurrence_id: Uuid,
+    entry: &Entry,
+    state: kernel::models::AllocationState,
+    signals: Value,
+) -> kernel::models::RecurringAllocation {
+    Allocator::new(dylan_family(), occurrence_id, clock())
+        .allocate_matched(
+            db,
+            MatchInput {
+                entry_id: entry.id,
+                state,
+                confidence: "1".parse().expect("decimal"),
+                signals,
+            },
+        )
+        .await
+        .expect("matched allocation written")
+        .expect("allocation returned")
+}
+
+/// Sure's `occurrence.close!(status, source:)`.
+pub async fn close_cycle(db: &Db, occurrence_id: Uuid, status: kernel::models::OccurrenceStatus, source: &str) {
+    occurrence::close(db, dylan_family(), occurrence_id, status, source, clock())
+        .await
+        .expect("occurrence closed");
+}
+
+/// One allocation by id.
+pub async fn allocation(db: &Db, id: Uuid) -> kernel::models::RecurringAllocation {
+    let pool: &Db = db;
+    sqlx::query_as("SELECT * FROM recurring_allocations WHERE id = $1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .expect("allocation exists")
 }
 
 /// Sure's `occurrence.reopen!`.
