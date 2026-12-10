@@ -2585,6 +2585,189 @@ async fn a_page_whose_only_pulse_row_is_a_paid_one_keeps_the_month_pulse() {
 }
 
 #[tokio::test]
+async fn a_page_whose_only_pulse_row_is_paid_and_paused_shows_no_paused_section() {
+    let s = setup().await;
+    let family = s.family;
+    let bill = s.bills.create_bill(family, "Water Co", dec("30"), |_| {}).await;
+    let settled = s.bills.first_open_occurrence_of(bill.id).await;
+    let entry = p3::entry(
+        &s.bills.db,
+        label("depository"),
+        settled.due_on,
+        dec("30"),
+        "WATER CO",
+        None,
+        None,
+    )
+    .await;
+    p3::allocate(&s.bills.db, family, settled.id, Some(entry.id), Some(dec("30")), None)
+        .await
+        .expect("allocation recorded");
+    s.bills.mark_inactive(bill.id).await;
+
+    let html = body(s.client.get("/bills").await).await;
+
+    assert!(html.contains("Water Co"));
+    // No Paused section. The word itself is fine: the paid row says Paused.
+    assert!(!html.contains(&format!("<h2>{}</h2>", t("bills.index.dormant"))));
+    assert!(html.contains(&t("bills.month_pulse.left_to_pay")));
+}
+
+#[tokio::test]
+#[ignore = "out of scope (AI): the AI chips and the review button"]
+async fn ai_chips_and_the_review_button_need_both_consent_and_a_provider() {}
+
+#[tokio::test]
+#[ignore = "out of scope (AI): smart configure on the bill drawer"]
+async fn the_bill_drawer_offers_smart_configure_only_when_ai_is_available() {}
+
+#[tokio::test]
+#[ignore = "sharing: accessible_by is dropped in the single-user port, so a member's reachable accounts are not checked"]
+async fn price_changes_on_accounts_the_member_cannot_reach_stay_out_of_notices_and_the_rollup() {}
+
+#[tokio::test]
+#[ignore = "sharing: accessible_by is dropped in the single-user port; the suggested strip is not listed by name here"]
+async fn the_suggested_strip_only_shows_series_on_accounts_the_member_can_reach() {}
+
+#[tokio::test]
+#[ignore = "possible-new-bills strip (suggested series by name) is not ported, so there is no strip to exclude income from"]
+async fn income_suggestions_stay_out_of_the_bills_review_strip() {}
+
+// The detect count and its flash notice cover bills only, not the income it also found.
+#[tokio::test]
+async fn detect_counts_only_bills_not_income_it_found() {
+    let s = setup().await;
+    let family = s.family;
+    let today = s.bills.today();
+    for i in 0..3 {
+        p3::entry(&s.bills.db, label("depository"), months_before(today, i), dec("40"), "GYM MEMBERSHIP", None, None).await;
+        p3::entry(&s.bills.db, label("depository"), months_before(today, i), dec("-2500"), "ACME PAYROLL", None, None).await;
+    }
+
+    let response = s.client.post("/bills/detect", "").await;
+
+    assert_eq!(StatusCode::FOUND, status(&response));
+    let income: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM recurring_transactions WHERE family_id = $1 AND name = 'ACME PAYROLL' AND bill_type = 'income' AND status = 'suggested'",
+    )
+    .bind(family)
+    .fetch_one(&*s.bills.db)
+    .await
+    .expect("income counted");
+    assert_eq!(1, income, "the income is found and suggested");
+    assert_eq!(
+        Some(kernel::i18n::t_with("bills.detect.found", &[("count", &1)])),
+        s.client.notice()
+    );
+}
+
+// The matcher no longer suggests income, but an older suggestion can still sit on a row. The queue
+// must not render it, while the same pending state on a bill must.
+#[tokio::test]
+async fn a_pre_existing_income_suggestion_stays_out_of_the_payment_review_queue() {
+    let s = setup().await;
+    let family = s.family;
+    let payday = s.bills.today() - chrono::Duration::days(3);
+    let income = s.bills.declare_income(family, "ACME PAYROLL", dec("-1840"), payday).await;
+    let bill = s.bills.declare_bill(family, "CITY WATER", dec("80"), payday).await;
+    let deposit = p3::entry(&s.bills.db, label("depository"), payday, dec("-1900"), "ACME PAYROLL", None, None).await;
+    let charge = p3::entry(&s.bills.db, label("depository"), payday, dec("85.50"), "CITY WATER", None, None).await;
+    for (series, entry) in [(income.id, deposit.id), (bill.id, charge.id)] {
+        let occurrence = s.bills.first_open_occurrence_of(series).await;
+        p3::suggest(&s.bills.db, family, occurrence.id, entry).await;
+    }
+
+    let html = body(s.client.get("/bills").await).await;
+
+    assert!(html.contains(&kernel::i18n::t_with(
+        "bills.index.suggestion_line",
+        &[("entry", &"CITY WATER"), ("bill", &"CITY WATER")],
+    )));
+    assert!(!html.contains(&kernel::i18n::t_with(
+        "bills.index.suggestion_line",
+        &[("entry", &"ACME PAYROLL"), ("bill", &"ACME PAYROLL")],
+    )));
+}
+
+// Ending a bill leaves its scheduled occurrences and suggestions behind; the queue asks only about bills the page lists.
+#[tokio::test]
+async fn a_suggestion_against_an_ended_bill_stays_out_of_the_payment_review_queue() {
+    let s = setup().await;
+    let family = s.family;
+    let due = s.bills.today() - chrono::Duration::days(3);
+    let bill = s.bills.declare_bill(family, "OLD GYM", dec("40"), due).await;
+    let occurrence = s.bills.first_open_occurrence_of(bill.id).await;
+    let charge = p3::entry(&s.bills.db, label("depository"), due, dec("40"), "OLD GYM", None, None).await;
+    p3::suggest(&s.bills.db, family, occurrence.id, charge.id).await;
+    sqlx::query("UPDATE recurring_transactions SET status = 'ended' WHERE id = $1")
+        .bind(bill.id)
+        .execute(&*s.bills.db)
+        .await
+        .expect("bill ended");
+
+    let html = body(s.client.get("/bills").await).await;
+
+    assert!(html.contains(&t("bills.index.empty.title")));
+    assert!(!html.contains(&kernel::i18n::t_with(
+        "bills.index.suggestion_line",
+        &[("entry", &"OLD GYM"), ("bill", &"OLD GYM")],
+    )));
+}
+
+// Skipping closes the occurrence but keeps its suggestion. Before this month the overview no longer
+// lists the row, so the queue must not ask about it.
+#[tokio::test]
+async fn a_suggestion_against_a_skipped_occurrence_from_last_month_stays_out_of_the_review_queue() {
+    let s = setup().await;
+    let family = s.family;
+    let today = s.bills.today();
+    let first = today.with_day(1).expect("first of month");
+    s.bills.travel_to(first + chrono::Duration::days(9));
+    let due = first - chrono::Duration::days(10);
+    let bill = s.bills.declare_bill(family, "SKIPPED GYM", dec("40"), due).await;
+    let occurrence = s.bills.first_open_occurrence_of(bill.id).await;
+    let charge = p3::entry(&s.bills.db, label("depository"), due, dec("40"), "SKIPPED GYM", None, None).await;
+    p3::suggest(&s.bills.db, family, occurrence.id, charge.id).await;
+    feat_recurring::engine::occurrence::skip(&s.bills.db, family, occurrence.id, s.bills.clock())
+        .await
+        .expect("occurrence skipped");
+
+    let html = body(s.client.get("/bills").await).await;
+
+    assert!(!html.contains(&kernel::i18n::t_with(
+        "bills.index.suggestion_line",
+        &[("entry", &"SKIPPED GYM"), ("bill", &"SKIPPED GYM")],
+    )));
+}
+
+// Paid ahead, next month's bill lists in next month, so this month's queue must not ask about it either.
+#[tokio::test]
+async fn a_suggestion_against_next_months_bill_paid_early_stays_out_of_this_months_review_queue() {
+    let s = setup().await;
+    let family = s.family;
+    let today = s.bills.today();
+    let end_of_month = today
+        .with_day(1)
+        .and_then(|first| first.checked_add_months(chrono::Months::new(1)))
+        .and_then(|next| next.pred_opt())
+        .expect("end of month");
+    s.bills.travel_to(end_of_month);
+    let due = end_of_month + chrono::Duration::days(1);
+    let bill = s.bills.declare_bill(family, "EARLY GYM", dec("40"), due).await;
+    let occurrence = s.bills.first_open_occurrence_of(bill.id).await;
+    let charge = p3::entry(&s.bills.db, label("depository"), end_of_month, dec("40"), "EARLY GYM", None, None).await;
+    p3::suggest(&s.bills.db, family, occurrence.id, charge.id).await;
+    s.bills.pay(&occurrence).await;
+
+    let html = body(s.client.get("/bills").await).await;
+
+    assert!(!html.contains(&kernel::i18n::t_with(
+        "bills.index.suggestion_line",
+        &[("entry", &"EARLY GYM"), ("bill", &"EARLY GYM")],
+    )));
+}
+
+#[tokio::test]
 async fn overdue_bills_are_lifted_out_of_the_month_list_into_their_own_section() {
     let s = setup().await;
     let family = s.family;
