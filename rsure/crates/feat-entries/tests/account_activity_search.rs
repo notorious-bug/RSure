@@ -775,3 +775,57 @@ async fn shares_account_per_page_preference_with_the_global_transactions_page() 
         "{html}"
     );
 }
+
+#[tokio::test]
+async fn account_activity_keeps_excluded_entries_visible_so_they_can_be_restored() {
+    let app = SignedIn::with_hooks(feat_entries::register_hooks).await;
+    let entry = transaction(&app, depository(), "Excluded entry", "12", None).await;
+    sqlx::query("UPDATE entries SET excluded = true WHERE id = $1")
+        .bind(entry)
+        .execute(&*app.db)
+        .await
+        .unwrap();
+
+    let html = activity_tab(&app, depository(), &[], None).await;
+
+    assert!(html.contains(&entry_dom_id(entry)), "{html}");
+}
+
+#[tokio::test]
+async fn account_activity_constrains_long_category_labels_before_the_amount_on_wide_screens() {
+    let app = SignedIn::with_hooks(feat_entries::register_hooks).await;
+    let food = food_and_drink(&app).await;
+    let entry = transaction(
+        &app,
+        depository(),
+        "Wide category verification",
+        "187.65",
+        Some(food),
+    )
+    .await;
+    let entry_transaction: Uuid =
+        sqlx::query_scalar("SELECT entryable_id FROM entries WHERE id = $1")
+            .bind(entry)
+            .fetch_one(&*app.db)
+            .await
+            .unwrap();
+    let cell = format!("category_menu_desktop_transaction_{entry_transaction}");
+
+    let html = activity_tab(&app, depository(), &[], None).await;
+
+    assert!(
+        html.contains("<div class=\"hidden md:flex min-w-0\""),
+        "{html}"
+    );
+    assert!(html.contains(&format!("id=\"{cell}\"")), "{html}");
+    let start = html.find(&format!("id=\"{cell}\"")).unwrap();
+    let block = &html[start..];
+    let block = &block[..block.len().min(700)];
+    assert!(block.contains("min-w-0"), "{block}");
+    assert!(block.contains("overflow-hidden"), "{block}");
+    assert!(
+        block.contains("<button class=\"block w-full overflow-hidden"),
+        "{block}"
+    );
+    assert!(block.contains("data-testid=\"category-name\""), "{block}");
+}

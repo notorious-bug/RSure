@@ -50,6 +50,8 @@ struct Row {
     amount: String,
     /// Where the name links to; a balance update links to its valuation page.
     href: String,
+    /// The category cell of a transaction, shown beside the name on wide screens.
+    category: Html,
 }
 
 /// One day of the feed, as Sure's `entry_group`: the long date, the number of entries, the day's
@@ -83,7 +85,7 @@ struct ActivityView {
     balance_label: String,
 }
 
-/// `id, date, name, amount, currency, entryable_type, transaction kind`.
+/// `id, date, name, amount, currency, entryable_type, transaction kind, entryable id, category name`.
 type Entry = (
     Uuid,
     NaiveDate,
@@ -91,6 +93,8 @@ type Entry = (
     Decimal,
     String,
     String,
+    Option<String>,
+    Uuid,
     Option<String>,
 );
 
@@ -181,7 +185,8 @@ pub async fn render_at(
     let total: i64 = count.build_query_scalar().fetch_one(&state.db).await?;
 
     let mut list = QueryBuilder::<Postgres>::new(
-        "SELECT e.id, e.date, e.name, e.amount, e.currency, e.entryable_type, t.kind",
+        "SELECT e.id, e.date, e.name, e.amount, e.currency, e.entryable_type, t.kind, \
+         e.entryable_id, c.name",
     );
     push_scope(&mut list, &context, &filters, linked, hide_balance_updates);
     list.push(" ORDER BY e.date DESC, e.created_at DESC, e.id DESC LIMIT ")
@@ -345,7 +350,7 @@ fn day(date: NaiveDate, group: Vec<Entry>, balance: String, projected: bool, lin
     // its currency even when every entry in it is a transfer.
     let mut totals: Vec<(String, Decimal)> = Vec::new();
     let mut rows = Vec::with_capacity(group.len());
-    for (id, _, name, amount, currency, entryable, kind) in group.iter() {
+    for (id, _, name, amount, currency, entryable, kind, entryable_id, category) in group.iter() {
         let index = match totals.iter().position(|(code, _)| code == currency) {
             Some(index) => index,
             None => {
@@ -372,11 +377,23 @@ fn day(date: NaiveDate, group: Vec<Entry>, balance: String, projected: bool, lin
             };
             (*amount, format!("/valuations/{id}"), name)
         };
+        let category = if kind == "Transaction" {
+            let label = category
+                .clone()
+                .unwrap_or_else(|| t("models.category.uncategorized"));
+            Html::raw(format!(
+                "<div class=\"hidden md:flex min-w-0\"><div id=\"category_menu_desktop_transaction_{entryable_id}\" class=\"min-w-0 overflow-hidden\"><button class=\"block w-full overflow-hidden text-left text-sm text-secondary\" data-testid=\"category-name\">{}</button></div></div>",
+                escape(&label)
+            ))
+        } else {
+            Html::default()
+        };
         rows.push(Row {
             id: id.to_string(),
             name,
             amount: amount_text(shown, Some(currency.as_str())),
             href,
+            category,
         });
     }
     Day {
