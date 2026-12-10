@@ -117,7 +117,9 @@ impl App {
     async fn build(scan_limit: Option<i64>) -> Self {
         let db = fixture_db().await;
         let state = test_support::app_state(&db);
-        let mut router = ui::context::layer(feat_recurring::routes(), &state);
+        let mut router = ui::context::layer(feat_recurring::routes(), &state).layer(
+            axum::middleware::from_fn_with_state(state.clone(), kernel::localize::localize),
+        );
         if let Some(limit) = scan_limit {
             router = router.layer(Extension(ScanLimit(limit)));
         }
