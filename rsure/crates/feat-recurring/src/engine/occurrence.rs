@@ -328,7 +328,7 @@ pub async fn close(
             .bind(family_id)
             .fetch_one(&mut *tx)
             .await?;
-    let closed = close_in(&mut *tx, &occurrence, &series, status, source, clock).await?;
+    let closed = close_in(&mut tx, &occurrence, &series, status, source, clock).await?;
     tx.commit().await?;
     Ok(closed)
 }

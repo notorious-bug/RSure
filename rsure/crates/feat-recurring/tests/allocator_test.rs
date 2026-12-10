@@ -1125,7 +1125,7 @@ async fn remaining_by_entry_treats_an_unmeasurable_entry_as_used_up() {
         .await
         .expect("allocated");
 
-    let remaining = remaining_by_entry(fx.db(), fx.family, &[entry.clone()])
+    let remaining = remaining_by_entry(fx.db(), fx.family, std::slice::from_ref(&entry))
         .await
         .expect("remaining");
     assert_eq!(remaining.get(&entry.id), Some(&dec("0")));
