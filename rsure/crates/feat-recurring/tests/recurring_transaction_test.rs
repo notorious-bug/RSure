@@ -9,12 +9,13 @@ mod common;
 #[path = "common/t3b.rs"]
 mod t3b;
 
-use chrono::NaiveDateTime;
+use chrono::{Datelike, Months, NaiveDate, NaiveDateTime};
+use feat_recurring::engine::schedule::Schedule;
 use feat_recurring::engine::series::{
     self as series, Linked, Links, bank_reference, normalize_payment_url, reference_only,
     set_bank_reference, set_reference_only, validate,
 };
-use feat_recurring::engine::series_create::{self, amount_in_default_band};
+use feat_recurring::engine::series_create::{self, SeriesError, amount_in_default_band};
 use kernel::db::Db;
 use kernel::models::{
     AmountStrategy, BillType, EndMode, RecurringStatus, RecurringTransaction, WeekendAdjust,
@@ -716,3 +717,669 @@ fn cleanup_stale_for_marks_inactive_when_no_recent_occurrences() {}
 #[test]
 #[ignore = "needs the Matcher (matching_transactions), ported in T4"]
 fn matching_transactions_works_with_name_based_recurring_transactions() {}
+
+/// `months` before today, as Sure's `n.months.ago.to_date`.
+fn months_ago(months: u32) -> NaiveDate {
+    common::today()
+        .checked_sub_months(Months::new(months))
+        .expect("month in range")
+}
+
+fn date(year: i32, month: u32, day: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(year, month, day).expect("valid date")
+}
+
+/// The schedule of a stored series, with no rules (the implicit monthly cadence).
+fn schedule_of(row: &RecurringTransaction) -> Schedule {
+    let rules: Vec<kernel::models::RecurrenceRule> = Vec::new();
+    Schedule::from_row(row, &rules).expect("schedule builds")
+}
+
+async fn series_count(db: &Db, family: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM recurring_transactions WHERE family_id = $1")
+        .bind(family)
+        .fetch_one(db)
+        .await
+        .expect("count runs")
+}
+
+/// `Transaction.create!(merchant:, category:)` and `@account.entries.create!(...)` on the depository.
+async fn depository_entry(
+    db: &Db,
+    date: NaiveDate,
+    amount: Decimal,
+    name: &str,
+    merchant: Option<Uuid>,
+    category: Option<Uuid>,
+) -> t3b::Ids {
+    let leg = t3b::Leg {
+        merchant,
+        category,
+        ..t3b::Leg::new(depository(), date, amount, name)
+    };
+    t3b::add_entry(db, &leg).await
+}
+
+#[tokio::test]
+async fn calculate_next_expected_date_handles_end_of_month_correctly() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let mut bill = t3b::draft(family());
+    bill.amount = Decimal::new(2999, 2);
+    bill.expected_day_of_month = 31;
+    bill.last_occurrence_date = date(2025, 1, 31);
+    bill.next_expected_date = date(2025, 2, 28);
+    let recurring = t3b::create(db, bill).await;
+
+    // February has no 31st, so the schedule lands on its last day.
+    let next = schedule_of(&recurring)
+        .next_occurrence_after(date(2025, 1, 31))
+        .expect("schedule runs");
+    assert_eq!(next, Some(date(2025, 2, 28)));
+}
+
+#[tokio::test]
+async fn should_be_inactive_returns_true_when_last_occurrence_is_over_2_months_ago() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let mut bill = t3b::draft(family());
+    bill.merchant_id = Some(common::label("amazon"));
+    bill.amount = Decimal::new(1999, 2);
+    bill.expected_day_of_month = 5;
+    bill.last_occurrence_date = months_ago(3);
+    bill.next_expected_date = months_ago(2);
+    let recurring = t3b::create(db, bill).await;
+
+    assert!(series::should_be_inactive(
+        &recurring,
+        &schedule_of(&recurring),
+        common::today()
+    ));
+}
+
+#[tokio::test]
+async fn should_be_inactive_returns_false_when_last_occurrence_is_within_2_months() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let mut bill = t3b::draft(family());
+    bill.merchant_id = Some(common::label("amazon"));
+    bill.amount = Decimal::new(2599, 2);
+    bill.expected_day_of_month = 5;
+    bill.last_occurrence_date = months_ago(1);
+    bill.next_expected_date = common::today();
+    let recurring = t3b::create(db, bill).await;
+
+    assert!(!series::should_be_inactive(
+        &recurring,
+        &schedule_of(&recurring),
+        common::today()
+    ));
+}
+
+#[tokio::test]
+async fn record_occurrence_updates_recurring_transaction_with_new_occurrence() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let mut bill = t3b::draft(family());
+    bill.merchant_id = Some(common::label("amazon"));
+    bill.amount = Decimal::new(4599, 2);
+    bill.expected_day_of_month = 5;
+    bill.last_occurrence_date = months_ago(1);
+    bill.next_expected_date = common::today();
+    bill.occurrence_count = 3;
+    let recurring = t3b::create(db, bill).await;
+
+    let new_date = common::today();
+    let after = series_create::record_occurrence(db, t3b::clock(), recurring.id, new_date, None)
+        .await
+        .expect("occurrence records");
+
+    assert_eq!(after.last_occurrence_date, new_date);
+    assert_eq!(after.occurrence_count, 4);
+    assert_eq!(after.status, RecurringStatus::Active);
+    assert!(after.next_expected_date > new_date);
+}
+
+#[test]
+fn validation_requires_either_merchant_or_name() {
+    let mut bill = t3b::draft(family());
+    bill.merchant_id = None;
+    bill.name = None;
+    bill.amount = Decimal::new(2500, 2);
+    bill.expected_day_of_month = 5;
+    bill.last_occurrence_date = common::today();
+    bill.next_expected_date = t3b::months_from_now(1);
+
+    let errors = validate(&bill, &linked(), &[]);
+
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.field == "base" && error.kind == "merchant_or_name_required"),
+        "Sure: \"Either merchant or name must be present\""
+    );
+}
+
+#[tokio::test]
+async fn create_from_transaction_creates_a_manual_recurring_transaction() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let family = family();
+    t3b::clear_family(db, family).await;
+    let ids = depository_entry(
+        db,
+        months_ago(2),
+        Decimal::from(50),
+        "Test Transaction",
+        Some(common::label("netflix")),
+        Some(common::label("food_and_drink")),
+    )
+    .await;
+
+    let before = series_count(db, family).await;
+    let recurring = series_create::create_from_transaction(db, t3b::clock(), ids.transaction)
+        .await
+        .expect("series creates");
+
+    assert_eq!(series_count(db, family).await, before + 1);
+    assert!(recurring.manual);
+    assert_eq!(recurring.merchant_id, Some(common::label("netflix")));
+    assert_eq!(recurring.account_id, Some(depository()));
+    assert_eq!(recurring.amount, Decimal::from(50));
+    assert_eq!(recurring.currency, "USD");
+    assert_eq!(recurring.expected_day_of_month, months_ago(2).day() as i32);
+    assert_eq!(recurring.status, RecurringStatus::Active);
+    assert_eq!(recurring.occurrence_count, 1);
+    assert!(recurring.next_expected_date >= common::today());
+}
+
+#[tokio::test]
+async fn create_from_transaction_takes_the_transactions_category() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    t3b::clear_family(db, family()).await;
+    let ids = depository_entry(
+        db,
+        months_ago(2),
+        Decimal::from(50),
+        "Test Transaction",
+        Some(common::label("netflix")),
+        Some(common::label("food_and_drink")),
+    )
+    .await;
+
+    let recurring = series_create::create_from_transaction(db, t3b::clock(), ids.transaction)
+        .await
+        .expect("series creates");
+
+    assert_eq!(recurring.category_id, Some(common::label("food_and_drink")));
+}
+
+#[tokio::test]
+async fn create_from_transaction_leaves_an_inflow_uncategorised() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    t3b::clear_family(db, family()).await;
+    let ids = depository_entry(
+        db,
+        months_ago(2),
+        Decimal::from(-1840),
+        "Payroll",
+        Some(common::label("netflix")),
+        Some(common::label("income")),
+    )
+    .await;
+
+    let recurring = series_create::create_from_transaction(db, t3b::clock(), ids.transaction)
+        .await
+        .expect("series creates");
+
+    assert_eq!(recurring.bill_type, BillType::Income);
+    assert_eq!(recurring.category_id, None);
+}
+
+#[tokio::test]
+async fn create_from_transaction_automatically_calculates_amount_variance_from_history() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    t3b::clear_family(db, family()).await;
+    // Sure creates the 90 four months back and the 120 one month back, all on day 15.
+    let amounts = [90, 100, 110, 120];
+    let mut last = None;
+    for (i, amount) in amounts.iter().enumerate() {
+        let months = (amounts.len() - i) as u32;
+        let ids = depository_entry(
+            db,
+            t3b::month_ago_on(months, 15),
+            Decimal::from(*amount),
+            "Test Transaction",
+            Some(common::label("netflix")),
+            Some(common::label("food_and_drink")),
+        )
+        .await;
+        if *amount == 120 {
+            last = Some(ids);
+        }
+    }
+
+    let recurring = series_create::create_from_transaction(
+        db,
+        t3b::clock(),
+        last.expect("the 120 transaction exists").transaction,
+    )
+    .await
+    .expect("series creates");
+
+    assert!(recurring.manual);
+    assert_eq!(recurring.account_id, Some(depository()));
+    assert_eq!(recurring.expected_amount_min, Some(Decimal::from(90)));
+    assert_eq!(recurring.expected_amount_max, Some(Decimal::from(120)));
+    assert_eq!(recurring.expected_amount_avg, Some(Decimal::from(105)));
+    assert_eq!(recurring.occurrence_count, 4);
+    assert!(recurring.next_expected_date >= common::today());
+}
+
+#[tokio::test]
+async fn create_from_transaction_with_single_transaction_sets_fixed_amount() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    t3b::clear_family(db, family()).await;
+    let ids = depository_entry(
+        db,
+        months_ago(1),
+        Decimal::from(50),
+        "Test Transaction",
+        Some(common::label("netflix")),
+        Some(common::label("food_and_drink")),
+    )
+    .await;
+
+    let recurring = series_create::create_from_transaction(db, t3b::clock(), ids.transaction)
+        .await
+        .expect("series creates");
+
+    assert!(recurring.manual);
+    assert_eq!(recurring.account_id, Some(depository()));
+    assert_eq!(recurring.expected_amount_min, Some(Decimal::from(50)));
+    assert_eq!(recurring.expected_amount_max, Some(Decimal::from(50)));
+    assert_eq!(recurring.expected_amount_avg, Some(Decimal::from(50)));
+    assert_eq!(recurring.occurrence_count, 1);
+    assert!(recurring.next_expected_date >= common::today());
+}
+
+#[tokio::test]
+async fn create_from_transaction_does_not_blend_a_distinct_same_day_charge_type_into_the_variance_band()
+ {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    t3b::clear_family(db, family()).await;
+    // Two genuinely different charges from the same merchant on the same day, about 6.5x apart.
+    let fee = depository_entry(
+        db,
+        t3b::month_ago_on(1, 15),
+        Decimal::new(300, 2),
+        "Test Transaction",
+        Some(common::label("netflix")),
+        Some(common::label("food_and_drink")),
+    )
+    .await;
+    depository_entry(
+        db,
+        t3b::month_ago_on(1, 15),
+        Decimal::new(1968, 2),
+        "Test Transaction",
+        Some(common::label("netflix")),
+        Some(common::label("food_and_drink")),
+    )
+    .await;
+
+    let recurring = series_create::create_from_transaction(db, t3b::clock(), fee.transaction)
+        .await
+        .expect("series creates");
+
+    assert_eq!(recurring.expected_amount_min, Some(Decimal::new(300, 2)));
+    assert_eq!(recurring.expected_amount_max, Some(Decimal::new(300, 2)));
+    assert_eq!(recurring.expected_amount_avg, Some(Decimal::new(300, 2)));
+    assert_eq!(recurring.occurrence_count, 1);
+}
+
+#[tokio::test]
+async fn create_from_transaction_collides_on_an_identical_series_and_still_forks_a_different_price_tier()
+ {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let family = family();
+    t3b::clear_family(db, family).await;
+    let first = depository_entry(
+        db,
+        months_ago(2),
+        Decimal::from(50),
+        "Test Transaction",
+        Some(common::label("netflix")),
+        Some(common::label("food_and_drink")),
+    )
+    .await;
+
+    let recurring = series_create::create_from_transaction(db, t3b::clock(), first.transaction)
+        .await
+        .expect("series creates");
+    assert_eq!(
+        recurring.dedup_scope, "50.0",
+        "the amount is stamped before the first insert"
+    );
+
+    // An identical series hits the unique index on the first insert.
+    let duplicate = depository_entry(
+        db,
+        months_ago(1),
+        Decimal::from(50),
+        "Test Transaction",
+        Some(common::label("netflix")),
+        Some(common::label("food_and_drink")),
+    )
+    .await;
+    let before = series_count(db, family).await;
+    let collided =
+        series_create::create_from_transaction(db, t3b::clock(), duplicate.transaction).await;
+    assert!(matches!(collided, Err(SeriesError::RecordNotUnique)));
+    assert_eq!(series_count(db, family).await, before);
+
+    // A different amount is a legitimate second tier from the same biller.
+    let tier = depository_entry(
+        db,
+        months_ago(1),
+        Decimal::from(80),
+        "Test Transaction",
+        Some(common::label("netflix")),
+        Some(common::label("food_and_drink")),
+    )
+    .await;
+    let forked = series_create::create_from_transaction(db, t3b::clock(), tier.transaction)
+        .await
+        .expect("the other tier forks");
+    assert_eq!(series_count(db, family).await, before + 1);
+    assert_eq!(forked.dedup_scope, "80.0");
+}
+
+/// Sure's `covering_series` with its defaults: an active, manual series on the covering account, a
+/// month old, due today. The test sets the merchant or name, the amount and anything it varies.
+async fn covering_row(
+    db: &Db,
+    c: &Covering,
+    change: impl FnOnce(&mut RecurringTransaction),
+) -> RecurringTransaction {
+    let mut row = t3b::draft(c.family);
+    row.account_id = Some(c.account);
+    row.merchant_id = None;
+    row.name = None;
+    row.amount = Decimal::from(100);
+    row.currency = "USD".to_owned();
+    row.dedup_scope = String::new();
+    row.expected_day_of_month = common::today().day() as i32;
+    row.last_occurrence_date = months_ago(1);
+    row.next_expected_date = common::today();
+    row.status = RecurringStatus::Active;
+    row.manual = true;
+    row.occurrence_count = 1;
+    change(&mut row);
+    t3b::create(db, row).await
+}
+
+/// The transaction an entry wraps.
+async fn transaction_of(db: &Db, entry: Uuid) -> Uuid {
+    sqlx::query_scalar("SELECT entryable_id FROM entries WHERE id = $1")
+        .bind(entry)
+        .fetch_one(db)
+        .await
+        .expect("entry exists")
+}
+
+#[tokio::test]
+async fn covering_ignores_a_bill_for_another_merchant() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let c = setup_covering_family(db).await;
+    let entry = covering_entry(db, &c, Decimal::from(100), "Betashares", Some(c.merchant)).await;
+    let other = t3b::new_merchant(db, c.family, "Other Merchant").await;
+    covering_row(db, &c, |row| row.merchant_id = Some(other)).await;
+
+    assert_eq!(covered_by(db, entry).await, None);
+}
+
+#[tokio::test]
+async fn covering_ignores_a_bill_in_another_currency() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let c = setup_covering_family(db).await;
+    let entry = covering_entry(db, &c, Decimal::from(100), "Transaction", Some(c.merchant)).await;
+    covering_row(db, &c, |row| {
+        row.merchant_id = Some(c.merchant);
+        row.currency = "EUR".to_owned();
+    })
+    .await;
+
+    assert_eq!(covered_by(db, entry).await, None);
+}
+
+#[tokio::test]
+async fn covering_ignores_a_series_of_the_opposite_sign() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let c = setup_covering_family(db).await;
+    let outflow = covering_entry(db, &c, Decimal::from(100), "Transaction", Some(c.merchant)).await;
+    let inflow = covering_entry(db, &c, Decimal::from(-100), "Transaction", Some(c.merchant)).await;
+    let income = covering_row(db, &c, |row| {
+        row.merchant_id = Some(c.merchant);
+        row.amount = Decimal::from(-100);
+        row.dedup_scope = "income".to_owned();
+    })
+    .await;
+
+    assert_eq!(covered_by(db, outflow).await, None);
+    assert_eq!(covered_by(db, inflow).await, Some(income.id));
+}
+
+#[tokio::test]
+async fn covering_ignores_an_ended_bill() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let c = setup_covering_family(db).await;
+    let entry = covering_entry(db, &c, Decimal::from(100), "Transaction", Some(c.merchant)).await;
+    covering_row(db, &c, |row| {
+        row.merchant_id = Some(c.merchant);
+        row.status = RecurringStatus::Ended;
+    })
+    .await;
+
+    assert_eq!(covered_by(db, entry).await, None);
+}
+
+// "Not this one" on a suggested match records the pair so the matcher never proposes it again. The
+// rejection names one payment, so the bill still covers the next one.
+#[tokio::test]
+async fn covering_skips_a_bill_the_user_rejected_for_this_payment() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let c = setup_covering_family(db).await;
+    let entry = covering_entry(db, &c, Decimal::from(100), "Transaction", Some(c.merchant)).await;
+    let next_payment =
+        covering_entry(db, &c, Decimal::from(100), "Transaction", Some(c.merchant)).await;
+    let rejected = covering_row(db, &c, |row| {
+        row.merchant_id = Some(c.merchant);
+        row.manual = false;
+        row.status = RecurringStatus::Suggested;
+    })
+    .await;
+    assert_eq!(
+        covered_by(db, entry).await,
+        Some(rejected.id),
+        "precondition: the bill covers the payment before the rejection"
+    );
+
+    t3b::reject(db, rejected.id, entry).await;
+
+    assert_eq!(covered_by(db, entry).await, None);
+    assert_eq!(covered_by(db, next_payment).await, Some(rejected.id));
+}
+
+// A merchant-keyed bill matches on the merchant, as the matcher does: a merchant-less charge that
+// only shares the text is not its payment.
+#[tokio::test]
+async fn covering_does_not_match_a_merchant_keyed_bill_on_name_alone() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let c = setup_covering_family(db).await;
+    covering_row(db, &c, |row| {
+        row.merchant_id = Some(c.merchant);
+        row.amount = Decimal::from(100);
+    })
+    .await;
+    let entry = covering_entry(db, &c, Decimal::from(100), "Betashares", None).await;
+
+    assert_eq!(covered_by(db, entry).await, None);
+}
+
+// An accountless series passes the account filter from any family, so the family pin is what keeps
+// another family's bill out even when unscoped.
+#[tokio::test]
+async fn covering_never_returns_another_familys_bill() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let c = setup_covering_family(db).await;
+    let entry = covering_entry(db, &c, Decimal::from(50), "Netflix", None).await;
+    let mut foreign = t3b::draft(common::dylan_family());
+    foreign.account_id = None;
+    foreign.merchant_id = None;
+    foreign.name = Some("Netflix".to_owned());
+    foreign.amount = Decimal::from(50);
+    foreign.expected_day_of_month = common::today().day() as i32;
+    foreign.last_occurrence_date = months_ago(1);
+    foreign.next_expected_date = common::today();
+    foreign.manual = true;
+    foreign.occurrence_count = 1;
+    t3b::create(db, foreign).await;
+
+    assert_eq!(covered_by(db, entry).await, None);
+}
+
+// The unique indexes ignore status, so a series create_from_transaction would collide with is found
+// whatever state it is in, even when covering (which skips ended series) does not see it.
+#[tokio::test]
+async fn identity_taken_by_finds_the_row_create_from_transaction_would_collide_with() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let c = setup_covering_family(db).await;
+    let entries = [
+        covering_entry(db, &c, Decimal::from(100), "Transaction", Some(c.merchant)).await,
+        covering_entry(db, &c, Decimal::from(40), "CITY WATER 0042", None).await,
+    ];
+    for entry in entries {
+        let transaction = transaction_of(db, entry).await;
+        assert_eq!(
+            identity_taken_by(db, transaction).await,
+            None,
+            "nothing holds the key yet"
+        );
+
+        let created = series_create::create_from_transaction(db, t3b::clock(), transaction)
+            .await
+            .expect("series creates");
+        t3b::update(db, created.id, |row| row.status = RecurringStatus::Ended).await;
+
+        assert_eq!(
+            covered_by(db, entry).await,
+            None,
+            "precondition: covering skips the ended series"
+        );
+        assert_eq!(identity_taken_by(db, transaction).await, Some(created.id));
+        assert!(matches!(
+            series_create::create_from_transaction(db, t3b::clock(), transaction).await,
+            Err(SeriesError::RecordNotUnique)
+        ));
+    }
+}
+
+async fn identity_taken_by(db: &Db, transaction: Uuid) -> Option<Uuid> {
+    series_create::identity_taken_by_in_db(db, transaction)
+        .await
+        .expect("lookup runs")
+        .map(|row| row.id)
+}
+
+// dedup_scope carries the amount, so another price tier is a new key.
+#[tokio::test]
+async fn identity_taken_by_leaves_another_price_tier_free() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let c = setup_covering_family(db).await;
+    let first = covering_entry(db, &c, Decimal::from(100), "Transaction", Some(c.merchant)).await;
+    series_create::create_from_transaction(db, t3b::clock(), transaction_of(db, first).await)
+        .await
+        .expect("series creates");
+    let other_tier =
+        covering_entry(db, &c, Decimal::from(120), "Transaction", Some(c.merchant)).await;
+
+    assert_eq!(
+        identity_taken_by(db, transaction_of(db, other_tier).await).await,
+        None
+    );
+}
+
+// The matcher never pays an ordinary bill with a transfer leg, so neither does this check by name
+// or merchant. A leg already allocated to a series is still covered by it.
+#[tokio::test]
+async fn covering_does_not_match_a_transfer_leg_to_a_bill_by_identity() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let c = setup_covering_family(db).await;
+    let entry = covering_entry(db, &c, Decimal::from(50), "Netflix", None).await;
+    let bill = covering_row(db, &c, |row| {
+        row.name = Some("Netflix".to_owned());
+        row.amount = Decimal::from(50);
+    })
+    .await;
+    assert_eq!(
+        covered_by(db, entry).await,
+        Some(bill.id),
+        "precondition: the ordinary charge is covered"
+    );
+
+    t3b::set_kind(db, transaction_of(db, entry).await, "funds_movement").await;
+
+    assert_eq!(covered_by(db, entry).await, None);
+
+    let first = t3b::occurrences(db, bill.id)
+        .await
+        .into_iter()
+        .next()
+        .expect("the bill has an occurrence");
+    t3b::allocate(
+        db,
+        &first,
+        Some(entry),
+        Decimal::from(50),
+        kernel::models::AllocationSource::UserCreated,
+    )
+    .await;
+
+    assert_eq!(covered_by(db, entry).await, Some(bill.id));
+}
+
+// A recurring transfer is identified by its account pair, never by name, as in the matcher, so a
+// same-named charge is not its payment.
+#[tokio::test]
+async fn covering_ignores_a_recurring_transfer() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let c = setup_covering_family(db).await;
+    let savings = t3b::new_account(db, c.family, "Savings", "Depository").await;
+    let entry = covering_entry(db, &c, Decimal::from(100), "Savings top-up", None).await;
+    covering_row(db, &c, |row| {
+        row.destination_account_id = Some(savings);
+        row.name = Some("Savings top-up".to_owned());
+        row.amount = Decimal::from(100);
+    })
+    .await;
+
+    assert_eq!(covered_by(db, entry).await, None);
+}
