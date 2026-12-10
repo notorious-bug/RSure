@@ -5,7 +5,7 @@
 //! none. It is registered with the account-tab hook, so feat-accounts shows it on the account page
 //! without knowing about it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use askama::Template;
 use chrono::{DateTime, NaiveDate, Utc};
@@ -14,7 +14,8 @@ use kernel::hooks::{AccountContext, AccountTab, Hooks};
 use kernel::models::AccountableType;
 use rust_decimal::Decimal;
 use sqlx::{Postgres, QueryBuilder};
-use ui::html::{Attrs, Html, escape};
+use ui::ds::pill::Pill;
+use ui::html::{Attrs, Html, button_to, escape, link_to};
 use ui::i18n::t;
 use ui::icons::icon;
 use ui::pagination::{Pagination, Pagy};
@@ -52,6 +53,15 @@ struct Row {
     href: String,
     /// The category cell of a transaction, shown beside the name on wide screens.
     category: Html,
+    /// The "Transfer?" hint of a transaction with a counterpart, empty otherwise.
+    hint: Html,
+}
+
+/// The links a feed row can carry: the transfers its legs belong to and the transactions with a
+/// "Transfer?" hint.
+struct Links<'a> {
+    transfers: &'a HashMap<Uuid, Uuid>,
+    hinted: &'a HashSet<Uuid>,
 }
 
 /// One day of the feed, as Sure's `entry_group`: the long date, the number of entries, the day's
@@ -240,6 +250,18 @@ pub async fn render_at(
     .into_iter()
     .collect();
 
+    // Sure's `@transfer_hint_transaction_ids`: the page's transactions that have a "Transfer?"
+    // counterpart. A transaction already a leg of a transfer shows its transfer instead.
+    let hinted: HashSet<Uuid> = {
+        let mut conn = state.db.acquire().await?;
+        feat_transfers::candidates::transaction_ids_with_transfer_candidates(
+            &mut conn,
+            context.family_id,
+            &transaction_ids,
+        )
+        .await?
+    };
+
     let mut grouped: Vec<(NaiveDate, Vec<Entry>)> = Vec::new();
     for entry in entries {
         match grouped.last_mut() {
@@ -248,6 +270,10 @@ pub async fn render_at(
         }
     }
 
+    let links = Links {
+        transfers: &transfers,
+        hinted: &hinted,
+    };
     let days = grouped
         .into_iter()
         .map(|(date, group)| {
@@ -270,7 +296,7 @@ pub async fn render_at(
                 projected.is_some(),
                 row_balance.is_none(),
                 linked,
-                &transfers,
+                &links,
             )
         })
         .collect();
@@ -376,7 +402,7 @@ fn day(
     projected: bool,
     balance_missing: bool,
     linked: bool,
-    transfers: &HashMap<Uuid, Uuid>,
+    links: &Links,
 ) -> Day {
     // Sure's totals_by_currency: one group per currency in the order it first appears, each keeping
     // its currency even when every entry in it is a transfer.
@@ -401,7 +427,7 @@ fn day(
         // shows the balance itself, and a linked account's reads as its synced balance.
         let (shown, href, name) = if kind == "Transaction" {
             // Sure's `_transaction` opens a transfer's leg as the transfer.
-            let linked_transfer = transfers.get(entryable_id).filter(|_| transfer);
+            let linked_transfer = links.transfers.get(entryable_id).filter(|_| transfer);
             let href = match linked_transfer {
                 Some(transfer) => format!("/transfers/{transfer}"),
                 None => format!("/transactions/{id}"),
@@ -426,12 +452,21 @@ fn day(
         } else {
             Html::default()
         };
+        let hint = if kind == "Transaction"
+            && links.hinted.contains(entryable_id)
+            && !links.transfers.contains_key(entryable_id)
+        {
+            transfer_hint(*id, *entryable_id)
+        } else {
+            Html::default()
+        };
         rows.push(Row {
             id: id.to_string(),
             name,
             amount: amount_text(shown, Some(currency.as_str())),
             href,
             category,
+            hint,
         });
     }
     Day {
@@ -446,6 +481,40 @@ fn day(
         balance_missing,
         rows,
     }
+}
+
+/// Sure's `_transaction` hint: "Transfer?" links to the matcher for the entry, and a dismiss
+/// button rejects the hint's pairs. The span is named after the transaction, as Sure's `dom_id` is.
+fn transfer_hint(entry_id: Uuid, transaction_id: Uuid) -> Html {
+    let pill = Pill::new()
+        .label(&t("transactions.transaction.transfer_hint"))
+        .tone("info")
+        .marker(false)
+        .icon("refresh-cw")
+        .title(&t("transactions.transaction.transfer_hint_tooltip"))
+        .render();
+    let link = link_to(
+        &format!("/transactions/{entry_id}/transfer_match/new"),
+        &Attrs::new()
+            .set("class", "hover:opacity-80")
+            .set("data-turbo-frame", "modal"),
+        &pill,
+    );
+    let dismiss = button_to(
+        &format!("/transactions/{entry_id}/transfer_match"),
+        "delete",
+        &Attrs::new()
+            .set(
+                "class",
+                "text-subdued hover:text-primary flex items-center justify-center cursor-pointer",
+            )
+            .set("title", t("transactions.transaction.transfer_hint_dismiss")),
+        &icon("x"),
+    );
+    Html(format!(
+        "<span id=\"transfer_hint_{transaction_id}\" class=\"flex shrink-0 items-center gap-1\">{}{}</span>",
+        link.0, dismiss.0
+    ))
 }
 
 /// The search's chart fields: the chart's range and view ride along, so the badges' clear links

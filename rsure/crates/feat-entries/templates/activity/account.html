@@ -74,6 +74,7 @@
                 {% if !row.href.is_empty() %}<a href="{{ row.href }}" class="hover:underline">{{ row.name }}</a>{% else %}{{ row.name }}{% endif %}
               </p>
               {{ row.category }}
+              {{ row.hint }}
               <p class="shrink-0 privacy-sensitive">{{ row.amount }}</p>
             </li>
             {% endfor %}
