@@ -26,7 +26,7 @@ use super::occurrence_generator::{
     Clock, GenerateError, after_create, after_schedule_change, schedule_shape_changed,
 };
 use super::recurrence_rule::RecurrenceRule;
-use super::schedule::{Schedule, ScheduleError, ScheduleSpec};
+use super::schedule::{DAY_MATCH_TOLERANCE, Schedule, ScheduleError, ScheduleSpec};
 use super::series::{
     FieldError, Linked, Links, derive_transfer_bill_type, known_names, normalize_name,
     note_carries_reference, preserve_detected_name, reference_effective, reference_only,
@@ -1339,4 +1339,108 @@ pub async fn find_matching_transaction_amounts(
         .into_iter()
         .map(|entry| entry.amount)
         .collect())
+}
+
+/// The amounts an entry may take to belong to a series: the observed band when it spreads, else the
+/// fixed amount (`amount_window_scope`).
+fn amount_window(series: &RecurringTransaction) -> (Decimal, Decimal) {
+    match (series.expected_amount_min, series.expected_amount_max) {
+        (Some(min), Some(max)) if min < max => (min, max),
+        _ => (series.amount, series.amount),
+    }
+}
+
+/// Sure's `matching_transactions`: the entries a series would claim, newest first. A recurring
+/// transfer matches the pair of legs between its two accounts. Anything else matches by amount
+/// window, day window and merchant or name. The full schedule then keeps only real occurrences, so
+/// an every-N cadence sheds same-day charges from off-cycle months.
+pub async fn matching_transactions(
+    db: &Db,
+    series: &RecurringTransaction,
+) -> Result<Vec<MatchedEntry>, SeriesError> {
+    let mut conn = db.acquire().await?;
+    let rules = load_rules(&mut conn, series.id).await?;
+    drop(conn);
+    let schedule = Schedule::from_row(series, &rules)?;
+    let candidates = if super::series::is_transfer(series) {
+        transfer_candidates(db, series).await?
+    } else {
+        single_candidates(db, series).await?
+    };
+    let mut matched = Vec::with_capacity(candidates.len());
+    for entry in candidates {
+        if schedule.matches_day(entry.date)? {
+            matched.push(entry);
+        }
+    }
+    Ok(matched)
+}
+
+async fn single_candidates(
+    db: &Db,
+    series: &RecurringTransaction,
+) -> sqlx::Result<Vec<MatchedEntry>> {
+    let (low, high) = amount_window(series);
+    let name = super::series::matcher_name(series).map(str::to_owned);
+    let sql = format!(
+        "SELECT entries.id, entries.amount, entries.date FROM entries \
+           JOIN accounts ON accounts.id = entries.account_id \
+           LEFT JOIN transactions ON transactions.id = entries.entryable_id \
+         WHERE entries.entryable_type = 'Transaction' AND entries.currency = $1 \
+           AND entries.amount BETWEEN $2 AND $3 \
+           AND {day_window} \
+           AND (($4::uuid IS NOT NULL AND entries.account_id = $4) \
+                OR ($4::uuid IS NULL AND accounts.family_id = $5)) \
+           AND (($6::uuid IS NOT NULL AND transactions.merchant_id = $6) \
+                OR ($6::uuid IS NULL AND entries.name = $7)) \
+         ORDER BY entries.date DESC",
+        day_window = Schedule::day_window_sql("$8::int", "$9::bigint"),
+    );
+    sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(&series.currency)
+        .bind(low)
+        .bind(high)
+        .bind(series.account_id)
+        .bind(series.family_id)
+        .bind(series.merchant_id)
+        .bind(name)
+        .bind(series.expected_day_of_month)
+        .bind(DAY_MATCH_TOLERANCE)
+        .fetch_all(db)
+        .await
+}
+
+/// The outflow legs on the series' source account that were paired with an inflow on its destination.
+async fn transfer_candidates(
+    db: &Db,
+    series: &RecurringTransaction,
+) -> sqlx::Result<Vec<MatchedEntry>> {
+    let (Some(account), Some(destination)) = (series.account_id, series.destination_account_id)
+    else {
+        return Ok(Vec::new());
+    };
+    let (low, high) = amount_window(series);
+    let sql = format!(
+        "SELECT entries.id, entries.amount, entries.date FROM entries \
+         WHERE entries.entryable_type = 'Transaction' AND entries.currency = $1 \
+           AND entries.account_id = $2 AND entries.amount BETWEEN $3 AND $4 \
+           AND {day_window} \
+           AND entries.entryable_id IN ( \
+             SELECT transfers.outflow_transaction_id FROM transfers \
+             WHERE transfers.inflow_transaction_id IN ( \
+               SELECT e.entryable_id FROM entries e \
+               WHERE e.account_id = $5 AND e.entryable_type = 'Transaction')) \
+         ORDER BY entries.date DESC",
+        day_window = Schedule::day_window_sql("$6::int", "$7::bigint"),
+    );
+    sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(&series.currency)
+        .bind(account)
+        .bind(low)
+        .bind(high)
+        .bind(destination)
+        .bind(series.expected_day_of_month)
+        .bind(DAY_MATCH_TOLERANCE)
+        .fetch_all(db)
+        .await
 }

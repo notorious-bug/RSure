@@ -707,7 +707,7 @@ async fn covering_ignores_a_bill_on_another_account() {
 }
 
 #[test]
-#[ignore = "needs the Identifier (identify_patterns_for), ported in T4"]
+#[ignore = "needs the Identifier (identify_patterns_for), later task"]
 fn identify_patterns_for_creates_recurring_transactions_for_patterns_with_3_plus_occurrences() {}
 
 #[test]
@@ -715,7 +715,7 @@ fn identify_patterns_for_creates_recurring_transactions_for_patterns_with_3_plus
 fn cleanup_stale_for_marks_inactive_when_no_recent_occurrences() {}
 
 #[test]
-#[ignore = "needs the Matcher (matching_transactions), ported in T4"]
+#[ignore = "needs the Identifier (identify_patterns_for), later task"]
 fn matching_transactions_works_with_name_based_recurring_transactions() {}
 
 /// `months` before today, as Sure's `n.months.ago.to_date`.
@@ -1382,4 +1382,220 @@ async fn covering_ignores_a_recurring_transfer() {
     .await;
 
     assert_eq!(covered_by(db, entry).await, None);
+}
+
+/// The first day of next month plus `day - 1` days, as Sure's `Date.current.next_month.beginning_of_month + n.days`.
+fn next_month_on(day: u32) -> NaiveDate {
+    let today = common::today();
+    NaiveDate::from_ymd_opt(today.year(), today.month(), 1)
+        .and_then(|first| first.checked_add_months(Months::new(1)))
+        .and_then(|first| first.with_day(day))
+        .expect("day exists next month")
+}
+
+/// The ids a matching call returns, for comparison with the entries a test created.
+async fn matched_entries(db: &Db, series: &RecurringTransaction) -> Vec<Uuid> {
+    series_create::matching_transactions(db, series)
+        .await
+        .expect("matching runs")
+        .into_iter()
+        .map(|entry| entry.id)
+        .collect()
+}
+
+#[tokio::test]
+async fn matching_transactions_with_amount_variance_matches_within_range() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let mut bill = t3b::draft(family());
+    bill.merchant_id = Some(common::label("netflix"));
+    bill.amount = Decimal::from(100);
+    bill.expected_day_of_month = 15;
+    bill.last_occurrence_date = months_ago(1);
+    bill.next_expected_date = next_month_on(15);
+    bill.manual = true;
+    bill.expected_amount_min = Some(Decimal::from(80));
+    bill.expected_amount_max = Some(Decimal::from(120));
+    bill.expected_amount_avg = Some(Decimal::from(100));
+    let recurring = t3b::create(db, bill).await;
+
+    // Day 14 is within two days of the 15th; the 150 is outside the variance band.
+    let within = depository_entry(
+        db,
+        next_month_on(14),
+        Decimal::from(90),
+        "Test Transaction",
+        Some(common::label("netflix")),
+        Some(common::label("food_and_drink")),
+    )
+    .await;
+    let outside = depository_entry(
+        db,
+        next_month_on(15),
+        Decimal::from(150),
+        "Test Transaction",
+        Some(common::label("netflix")),
+        Some(common::label("food_and_drink")),
+    )
+    .await;
+
+    let matches = matched_entries(db, &recurring).await;
+    assert!(matches.contains(&within.entry));
+    assert!(!matches.contains(&outside.entry));
+}
+
+#[tokio::test]
+async fn matching_transactions_rejects_a_same_day_charge_in_an_off_cycle_month() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let mut bill = t3b::draft(family());
+    bill.merchant_id = None;
+    bill.name = Some("Quarterly water bill".to_owned());
+    bill.amount = Decimal::from(90);
+    bill.anchor_date = Some(date(2026, 5, 15));
+    bill.expected_day_of_month = 15;
+    bill.last_occurrence_date = date(2026, 5, 15);
+    bill.next_expected_date = date(2026, 8, 15);
+    let rule = feat_recurring::engine::recurrence_rule::RecurrenceRule {
+        frequency: kernel::models::Frequency::Monthly,
+        interval: 3,
+        day_of_month: Some(15),
+        weekday: None,
+        weekday_ordinal: None,
+        month_of_year: None,
+        position: 0,
+    }
+    .to_row(Uuid::new_v4(), bill.id, stamp());
+    let mut recurring = bill.clone();
+    series_create::create(
+        db,
+        t3b::clock(),
+        &mut recurring,
+        std::slice::from_ref(&rule),
+    )
+    .await
+    .expect("series creates");
+
+    let on_cycle = depository_entry(
+        db,
+        date(2026, 8, 15),
+        Decimal::from(90),
+        "Quarterly water bill",
+        None,
+        None,
+    )
+    .await;
+    let off_cycle = depository_entry(
+        db,
+        date(2026, 7, 15),
+        Decimal::from(90),
+        "Quarterly water bill",
+        None,
+        None,
+    )
+    .await;
+
+    let matches = matched_entries(db, &recurring).await;
+    // Positive control: the on-cycle month's charge still matches.
+    assert!(matches.contains(&on_cycle.entry));
+    // Same calendar day, off-cycle month: the day window alone would accept it.
+    assert!(!matches.contains(&off_cycle.entry));
+}
+
+#[tokio::test]
+async fn should_be_inactive_has_longer_threshold_for_manual_recurring() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let mut manual = t3b::draft(family());
+    manual.amount = Decimal::from(50);
+    manual.expected_day_of_month = 15;
+    manual.last_occurrence_date = months_ago(5);
+    manual.next_expected_date = common::days_from_now(15);
+    manual.manual = true;
+    let manual = t3b::create(db, manual).await;
+
+    // A second series on the same identity carries a dedup_scope discriminator.
+    let mut auto = t3b::draft(family());
+    auto.amount = Decimal::from(60);
+    auto.dedup_scope = "60.0".to_owned();
+    auto.expected_day_of_month = 15;
+    auto.last_occurrence_date = months_ago(3);
+    auto.next_expected_date = common::days_from_now(15);
+    auto.manual = false;
+    let auto = t3b::create(db, auto).await;
+
+    let today = common::today();
+    assert!(!series::should_be_inactive(
+        &manual,
+        &schedule_of(&manual),
+        today
+    ));
+    assert!(series::should_be_inactive(
+        &auto,
+        &schedule_of(&auto),
+        today
+    ));
+}
+
+#[tokio::test]
+async fn update_amount_variance_updates_min_max_avg_correctly() {
+    let test_db = common::fixture_db().await;
+    let db = common::db_ref(&test_db);
+    let mut bill = t3b::draft(family());
+    bill.amount = Decimal::from(100);
+    bill.expected_day_of_month = 15;
+    bill.last_occurrence_date = common::today();
+    bill.next_expected_date = t3b::months_from_now(1);
+    bill.manual = true;
+    bill.occurrence_count = 1;
+    let recurring = t3b::create(db, bill).await;
+
+    let after = series_create::record_occurrence(
+        db,
+        t3b::clock(),
+        recurring.id,
+        common::today(),
+        Some(Decimal::from(100)),
+    )
+    .await
+    .expect("occurrence records");
+    assert_eq!(after.expected_amount_min, Some(Decimal::from(100)));
+    assert_eq!(after.expected_amount_max, Some(Decimal::from(100)));
+    assert_eq!(after.expected_amount_avg, Some(Decimal::from(100)));
+
+    let after = series_create::record_occurrence(
+        db,
+        t3b::clock(),
+        recurring.id,
+        t3b::months_from_now(1),
+        Some(Decimal::from(120)),
+    )
+    .await
+    .expect("occurrence records");
+    assert_eq!(after.expected_amount_min, Some(Decimal::from(100)));
+    assert_eq!(after.expected_amount_max, Some(Decimal::from(120)));
+    assert_within(after.expected_amount_avg, Decimal::from(110), "0.01");
+
+    let after = series_create::record_occurrence(
+        db,
+        t3b::clock(),
+        recurring.id,
+        t3b::months_from_now(2),
+        Some(Decimal::from(90)),
+    )
+    .await
+    .expect("occurrence records");
+    assert_eq!(after.expected_amount_min, Some(Decimal::from(90)));
+    assert_eq!(after.expected_amount_max, Some(Decimal::from(120)));
+    assert_within(after.expected_amount_avg, Decimal::new(10333, 2), "0.01");
+}
+
+/// `assert_in_delta`: the value is within `delta` of `expected`.
+fn assert_within(actual: Option<Decimal>, expected: Decimal, delta: &str) {
+    let actual = actual.expect("average is set");
+    let delta: Decimal = delta.parse().expect("delta parses");
+    assert!(
+        (actual - expected).abs() <= delta,
+        "{actual} is not within {delta} of {expected}"
+    );
 }
