@@ -2164,6 +2164,183 @@ async fn the_status_filter_does_not_offer_words_for_states_nobody_can_reach() {
 }
 
 #[tokio::test]
+async fn notices_lead_with_what_is_still_actionable_not_with_what_is_oldest() {
+    let s = setup().await;
+    let family = s.family;
+    let today = s.bills.today();
+    s.bills
+        .create_bill(family, "Streamflix", dec("20"), |row| {
+            row.bill_type = BillType::Subscription;
+            row.trial_ends_on = Some(today + chrono::Duration::days(1));
+        })
+        .await;
+    let big = s.bills.create_bill(family, "Gym", dec("90"), |_| {}).await;
+    s.bills
+        .price_change_on(big.id, today - chrono::Duration::days(20), dec("90"), dec("200"), "detected")
+        .await;
+    let small = s.bills.create_bill(family, "Power", dec("60"), |_| {}).await;
+    s.bills
+        .price_change_on(small.id, today - chrono::Duration::days(30), dec("60"), dec("61"), "detected")
+        .await;
+
+    let html = body(s.client.get("/bills").await).await;
+
+    let trial_at = html.find("Streamflix").expect("the trial is noticed");
+    let big_at = html.find("Gym changed price").expect("the big change is noticed");
+    let small_at = html.find("Power changed price").expect("the small change is noticed");
+    assert!(trial_at < small_at, "a trial converting tomorrow must outrank a month-old $1 rise");
+    assert!(big_at < small_at, "a 122% rise must outrank a 2% one");
+}
+
+#[tokio::test]
+async fn small_changes_collapse_rather_than_pushing_the_worklist_down() {
+    let s = setup().await;
+    let family = s.family;
+    let today = s.bills.today();
+    s.bills
+        .create_bill(family, "Streamflix", dec("20"), |row| {
+            row.bill_type = BillType::Subscription;
+            row.trial_ends_on = Some(today + chrono::Duration::days(1));
+        })
+        .await;
+    for i in 0..3i64 {
+        let quiet = s
+            .bills
+            .create_bill(family, &format!("Utility {i}"), dec(&format!("{}", 60 + i)), |_| {})
+            .await;
+        s.bills
+            .price_change_on(
+                quiet.id,
+                today - chrono::Duration::days(20 + i),
+                dec(&format!("{}", 60 + i)),
+                dec(&format!("{}", 61 + i)),
+                "detected",
+            )
+            .await;
+    }
+
+    let html = body(s.client.get("/bills").await).await;
+
+    assert!(
+        html.contains(&kernel::i18n::t_with("bills.index.notices_routine", &[("count", &3)])),
+        "the quiet ones collapse behind a count"
+    );
+    // Collapsed, not dropped: a hidden notice is still a dead end.
+    for i in 0..3 {
+        assert!(html.contains(&format!("Utility {i}")));
+    }
+}
+
+// The cards above the bill list each looked different. Their shells, headings and folds are DS markup.
+#[tokio::test]
+#[ignore = "asserts the DS shell, heading-row and disclosure markup of the notices and review cards; not ported"]
+async fn the_notices_both_review_queues_and_the_bill_sections_share_one_recipe() {}
+
+#[tokio::test]
+async fn the_overview_leads_with_the_bills_late_ones_first_then_the_queues_and_the_notices() {
+    let s = setup().await;
+    let family = s.family;
+    let today = s.bills.today();
+    s.bills
+        .create_bill(family, "Streamflix", dec("20"), |row| {
+            row.bill_type = BillType::Subscription;
+            row.trial_ends_on = Some(today + chrono::Duration::days(1));
+        })
+        .await;
+    s.bills.create_bill(family, "Rent", dec("1200"), |_| {}).await;
+    let overdue_day = today - chrono::Duration::days(10);
+    s.bills
+        .create_bill(family, "Late bill", dec("75"), |row| {
+            row.expected_day_of_month = overdue_day.day() as i32;
+            row.last_occurrence_date = months_before(today, 2);
+            row.next_expected_date = overdue_day;
+        })
+        .await;
+    let water = s
+        .bills
+        .declare_bill(family, "CITY WATER", dec("80"), today - chrono::Duration::days(3))
+        .await;
+    let occurrence = s.bills.first_open_occurrence_of(water.id).await;
+    let charge = p3::entry(
+        &s.bills.db,
+        label("depository"),
+        today - chrono::Duration::days(3),
+        dec("85.50"),
+        "CITY WATER",
+        None,
+        None,
+    )
+    .await;
+    p3::suggest(&s.bills.db, family, occurrence.id, charge.id).await;
+    s.bills
+        .create_bill(family, "Hulu", dec("15"), |row| {
+            row.status = RecurringStatus::Suggested;
+        })
+        .await;
+
+    let html = body(s.client.get("/bills").await).await;
+
+    let order = [
+        t("bills.index.needs_attention"),
+        t("bills.index.this_month"),
+        t("bills.index.needs_review"),
+        t("recurring_transactions.suggested.title"),
+        t("bills.index.notices_heading"),
+    ];
+    let positions: Vec<usize> = order
+        .iter()
+        .filter_map(|heading| html.find(heading.as_str()))
+        .collect();
+    let mut sorted = positions.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, positions, "the sections lead in the order: {order:?}");
+}
+
+#[tokio::test]
+async fn a_price_notice_says_how_big_the_change_was() {
+    let s = setup().await;
+    let family = s.family;
+    let gym = s.bills.create_bill(family, "Gym", dec("90"), |_| {}).await;
+    s.bills
+        .price_change_on(gym.id, s.bills.today() - chrono::Duration::days(5), dec("90"), dec("200"), "detected")
+        .await;
+
+    let html = body(s.client.get("/bills").await).await;
+
+    assert!(
+        html.contains("+122%"),
+        "from-and-to alone never said whether a change was worth caring about"
+    );
+}
+
+// Within a group the order still has to mean something: equally small changes read newest first.
+#[tokio::test]
+async fn among_changes_of_equal_weight_the_most_recent_leads() {
+    let s = setup().await;
+    let family = s.family;
+    let today = s.bills.today();
+    for (name, days) in [("Oldest", 30), ("Middle", 20), ("Newest", 5)] {
+        let bill = s.bills.create_bill(family, name, dec("60"), |_| {}).await;
+        s.bills
+            .price_change_on(bill.id, today - chrono::Duration::days(days), dec("60"), dec("61"), "detected")
+            .await;
+    }
+
+    let html = body(s.client.get("/bills").await).await;
+
+    let positions: Vec<usize> = ["Newest", "Middle", "Oldest"]
+        .iter()
+        .map(|name| {
+            html.find(&format!("{name} changed price"))
+                .expect("each change is noticed")
+        })
+        .collect();
+    let mut sorted = positions.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, positions, "equally small changes should read newest first");
+}
+
+#[tokio::test]
 async fn overdue_bills_are_lifted_out_of_the_month_list_into_their_own_section() {
     let s = setup().await;
     let family = s.family;
