@@ -2877,3 +2877,38 @@ async fn two_bills_matching_the_same_reference_are_resolved_by_how_well_the_paym
     let occurrence = t5::occurrence(&db, allocation.recurring_occurrence_id).await;
     assert_eq!(occurrence.recurring_transaction_id, close.id);
 }
+
+// A late payment goes to the oldest open overdue cycle inside the matching window, even when the
+// next cycle is nearer by due date.
+#[tokio::test]
+async fn a_late_reference_payment_settles_the_oldest_open_overdue_cycle_not_the_nearer_next_one() {
+    let db = start().await;
+    let series = bill(
+        &db,
+        Bill::new("CITY WATER", "80".parse().unwrap(), -45).hints(serde_json::json!({ "bank_reference": "VN 4711" })),
+    )
+    .await;
+    t6::backfill_occurrences(&db, &series, today() - chrono::Duration::days(100)).await;
+    let scheduled: Vec<_> = t6::occurrences_sorted(&db, series.id)
+        .await
+        .into_iter()
+        .filter(|occ| occ.status.as_str() == "scheduled")
+        .collect();
+    let (overdue, following) = (scheduled[0].clone(), scheduled[1].clone());
+    let entry = charge(
+        &db,
+        Charge::new("80".parse().unwrap(), overdue.due_on + chrono::Duration::days(20), "CITY WATER")
+            .notes("VN 4711"),
+    )
+    .await;
+    assert!(
+        (following.due_on - entry.date.expect("dated entry")).num_days() < 20,
+        "the next cycle is the nearer one"
+    );
+
+    t6::backfill(&db).await;
+
+    assert_eq!(t5::allocations_for_entry(&db, entry.id).await[0].recurring_occurrence_id, overdue.id);
+    assert_eq!(t5::occurrence(&db, overdue.id).await.status.as_str(), "paid");
+    assert_eq!(t5::occurrence(&db, following.id).await.status.as_str(), "scheduled");
+}
