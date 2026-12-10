@@ -8,12 +8,14 @@ use kernel::AppState;
 use kernel::db::Db;
 use kernel::jobs::{CronEntry, JobOptions, Registry};
 use kernel::models::{Family, RecurrenceRule as Row, RecurringTransaction};
-use md5::{Digest, Md5};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::matcher::Matcher;
 use super::occurrence_generator::{Clock, OccurrenceGenerator};
+use super::pipeline::{Pipeline, reconstruct_history};
+
+pub use super::pipeline::family_pipeline_lock_key;
 
 /// Sure's `GenerateRecurringOccurrencesJob`.
 pub const GENERATE_RECURRING_OCCURRENCES_JOB: &str = "GenerateRecurringOccurrencesJob";
@@ -24,6 +26,8 @@ const GENERATE_CRON: &str = "30 5 * * *";
 
 pub fn register(registry: &mut Registry) {
     register_generate(registry);
+    register_identify(registry);
+    register_backfill(registry);
 }
 
 pub fn register_hooks(hooks: &mut kernel::hooks::Hooks) {
@@ -176,14 +180,119 @@ async fn generate_for_family(db: &Db, family_id: Uuid) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The advisory-lock key of the family's recurring pipeline: Sure's
-/// `Pipeline.advisory_lock_key`, `MD5("recurring_transaction_identify:<family>") % 2**31`. The
-/// low 31 bits of the digest are the low 31 bits of its last four bytes.
-///
-/// Belongs with the pipeline once it is ported; it lives here so the nightly job can share the
-/// lock today.
-pub fn family_pipeline_lock_key(family_id: Uuid) -> i64 {
-    let digest = Md5::digest(format!("recurring_transaction_identify:{family_id}").as_bytes());
-    let low = u32::from_be_bytes([digest[12], digest[13], digest[14], digest[15]]);
-    i64::from(low & 0x7fff_ffff)
+/// Sure's `IdentifyRecurringTransactionsJob`.
+pub const IDENTIFY_RECURRING_TRANSACTIONS_JOB: &str = "IdentifyRecurringTransactionsJob";
+
+/// Sure's `DEBOUNCE_DELAY`: detection waits this long after the last change it reacts to.
+const IDENTIFY_DEBOUNCE_SECONDS: i64 = 30;
+
+/// Sure's `BackfillRecurringHistoryJob`.
+pub const BACKFILL_RECURRING_HISTORY_JOB: &str = "BackfillRecurringHistoryJob";
+
+pub fn register_identify(registry: &mut Registry) {
+    registry.register(
+        IDENTIFY_RECURRING_TRANSACTIONS_JOB,
+        |state: AppState, args: Value| async move { identify_perform(&state.db, &args).await },
+    );
+}
+
+pub fn register_backfill(registry: &mut Registry) {
+    registry.register(
+        BACKFILL_RECURRING_HISTORY_JOB,
+        |state: AppState, args: Value| async move { backfill_perform(&state.db, &args).await },
+    );
+}
+
+/// Sure's `IdentifyRecurringTransactionsJob#perform`: runs the whole pipeline for a family once its
+/// syncs are done. A run holding the family lock makes this retry rather than drop the work.
+pub async fn identify_perform(db: &Db, args: &Value) -> anyhow::Result<()> {
+    let family_id: Uuid = args
+        .get("family_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("family_id is required"))?
+        .parse()?;
+    let Some(family) = load_family(db, family_id).await? else {
+        return Ok(());
+    };
+    if family.recurring_transactions_disabled {
+        return Ok(());
+    }
+    // The last sync to finish triggers detection, so an incomplete one leaves the work to it.
+    if kernel::models::SyncRecord::any_incomplete_for_family(db, family_id).await? {
+        return Ok(());
+    }
+
+    let clock = clock_for(&family);
+    let ran = Pipeline::new(db, family_id, clock)
+        .run_with_lock(false)
+        .await?;
+    if ran.is_none() {
+        anyhow::bail!("family pipeline lock is held; retry");
+    }
+    Ok(())
+}
+
+/// Sure's `IdentifyRecurringTransactionsJob.schedule_for`. Enqueued with a unique key and a delay: one
+/// pending run per family, which reads the data as it is when it runs.
+pub async fn schedule_identify(db: &Db, family_id: Uuid) -> anyhow::Result<()> {
+    let family: Option<Family> = load_family(db, family_id).await?;
+    if family.is_none_or(|family| family.recurring_transactions_disabled) {
+        return Ok(());
+    }
+    let run_at = Utc::now().naive_utc() + chrono::Duration::seconds(IDENTIFY_DEBOUNCE_SECONDS);
+    kernel::jobs::enqueue_with(
+        db,
+        IDENTIFY_RECURRING_TRANSACTIONS_JOB,
+        &json!({ "family_id": family_id }),
+        &JobOptions {
+            unique_key: Some(format!("recurring_transaction_identify:{family_id}")),
+            run_at: Some(run_at),
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+/// Sure's `BackfillRecurringHistoryJob#perform`: reconstructs one bill's past payments. A series that
+/// is no longer active is left alone, and a held family lock makes the job retry.
+pub async fn backfill_perform(db: &Db, args: &Value) -> anyhow::Result<()> {
+    let series_id: Uuid = args
+        .get("series_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("series_id is required"))?
+        .parse()?;
+    let series: Option<RecurringTransaction> =
+        sqlx::query_as("SELECT * FROM recurring_transactions WHERE id = $1 AND status = 'active'")
+            .bind(series_id)
+            .fetch_optional(db)
+            .await?;
+    let Some(series) = series else {
+        return Ok(());
+    };
+    let Some(family) = load_family(db, series.family_id).await? else {
+        return Ok(());
+    };
+    if family.recurring_transactions_disabled {
+        return Ok(());
+    }
+    let clock = clock_for(&family);
+    if !reconstruct_history(db, series.family_id, series_id, clock).await? {
+        anyhow::bail!("family pipeline lock is held; retry");
+    }
+    Ok(())
+}
+
+async fn load_family(db: &Db, family_id: Uuid) -> sqlx::Result<Option<Family>> {
+    sqlx::query_as("SELECT * FROM families WHERE id = $1")
+        .bind(family_id)
+        .fetch_optional(db)
+        .await
+}
+
+/// The family's today and the real time, the clock every write of a run uses.
+fn clock_for(family: &Family) -> Clock {
+    Clock {
+        today: kernel::period::today_in(family.timezone.as_deref().unwrap_or("UTC")),
+        now: Utc::now().naive_utc(),
+    }
 }
