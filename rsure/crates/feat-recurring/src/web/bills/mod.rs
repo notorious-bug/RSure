@@ -1,0 +1,36 @@
+//! `BillsController` (WS-23b): the bills overview, the All bills list, the bill drawer, detection and
+//! the calendar feed link. One module per view: `overview` (index), `all`, `drawer`, and `calendar`,
+//! `history`, `paycheck` (the paycheck pages, ported separately). Shared partials live in
+//! `partials`; the row model and the helper functions in `row` and `helper`.
+
+pub mod all;
+pub mod calendar;
+pub mod controller;
+pub mod data;
+pub mod drawer;
+pub mod helper;
+pub mod history;
+pub mod overview;
+pub mod partials;
+pub mod pay_period_marker;
+pub mod paycheck;
+pub mod row;
+
+use axum::Router;
+use axum::routing::{get, post};
+use kernel::AppState;
+
+/// Where the bills overview lives (`bills_path`).
+pub const BILLS_PATH: &str = "/bills";
+
+/// The bills routes: `index`, `show` (the drawer), `detect` and `reset_feed_token`.
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/bills", get(controller::index))
+        .route("/bills/{id}", get(controller::show))
+        .route("/bills/detect", post(controller::detect))
+        .route(
+            "/bills/reset_feed_token",
+            post(controller::reset_feed_token),
+        )
+}
