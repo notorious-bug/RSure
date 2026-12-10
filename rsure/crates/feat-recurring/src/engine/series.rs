@@ -639,3 +639,187 @@ fn add_months(date: NaiveDate, months: u32) -> NaiveDate {
 fn sub_months(date: NaiveDate, months: u32) -> NaiveDate {
     date.checked_sub_months(Months::new(months)).unwrap_or(date)
 }
+
+/// `sync_transfer_dedup_scope`: a recurring transfer's dedup key follows its day.
+pub fn sync_transfer_dedup_scope(row: &mut RecurringTransaction) {
+    row.dedup_scope = format!("day-{}", row.expected_day_of_month);
+}
+
+/// `transfer_day_changing?`: a stored transfer moving to another day, whose key is a day key or blank.
+pub fn transfer_day_changing(previous: &RecurringTransaction, row: &RecurringTransaction) -> bool {
+    is_transfer(row)
+        && row.expected_day_of_month != previous.expected_day_of_month
+        && (row.dedup_scope.is_empty() || row.dedup_scope.starts_with("day-"))
+}
+
+/// `update_amount_variance`: folds one observed amount into the min, max and running average.
+/// The first sample sets all three. `occurrence_count` still excludes the sample being recorded.
+pub fn update_amount_variance(row: &mut RecurringTransaction, amount: Decimal) {
+    let Some(avg) = row.expected_amount_avg else {
+        row.expected_amount_min = Some(amount);
+        row.expected_amount_max = Some(amount);
+        row.expected_amount_avg = Some(amount);
+        return;
+    };
+    row.expected_amount_min = row.expected_amount_min.map(|min| min.min(amount));
+    row.expected_amount_max = row.expected_amount_max.map(|max| max.max(amount));
+
+    // Incremental mean: A + (x - A) / (n + 1), where n = occurrence_count - 1 samples are recorded.
+    let divisor = Decimal::from(i64::from(row.occurrence_count));
+    if let Some(step) = (amount - avg).checked_div(divisor) {
+        row.expected_amount_avg = Some(avg + step);
+    }
+}
+
+/// The in-memory part of `record_occurrence!`: the dates move, the variance learns the amount, the
+/// count advances and the series reads active. `next_expected` is the schedule's date after
+/// `transaction_date`, computed by the caller from the series' rules.
+pub fn record_occurrence(
+    row: &mut RecurringTransaction,
+    next_expected: NaiveDate,
+    transaction_date: NaiveDate,
+    amount: Option<Decimal>,
+) {
+    row.last_occurrence_date = transaction_date;
+    row.next_expected_date = next_expected;
+    if let Some(amount) = amount
+        && row.manual
+    {
+        update_amount_variance(row, amount);
+    }
+    row.occurrence_count += 1;
+    row.status = RecurringStatus::Active;
+}
+
+/// SQL versions of the model's scopes. Each takes the family, as Sure's `family.recurring_transactions`
+/// relation does, and reads "today" from the caller, never from the database clock.
+pub mod scopes {
+    use chrono::NaiveDate;
+    use kernel::db::Db;
+    use kernel::models::RecurringTransaction;
+    use uuid::Uuid;
+
+    use super::add_months;
+
+    /// Every series of the family, oldest first.
+    pub async fn for_family(db: &Db, family_id: Uuid) -> sqlx::Result<Vec<RecurringTransaction>> {
+        sqlx::query_as(
+            "SELECT * FROM recurring_transactions WHERE family_id = $1 ORDER BY created_at, id",
+        )
+        .bind(family_id)
+        .fetch_all(db)
+        .await
+    }
+
+    /// `scope :bills`: active outflows.
+    pub async fn bills(db: &Db, family_id: Uuid) -> sqlx::Result<Vec<RecurringTransaction>> {
+        sqlx::query_as(
+            "SELECT * FROM recurring_transactions \
+             WHERE family_id = $1 AND status = 'active' \
+               AND destination_account_id IS NULL AND amount > 0 \
+             ORDER BY created_at, id",
+        )
+        .bind(family_id)
+        .fetch_all(db)
+        .await
+    }
+
+    /// `scope :outflows`: money leaving the family, whatever the status.
+    pub async fn outflows(db: &Db, family_id: Uuid) -> sqlx::Result<Vec<RecurringTransaction>> {
+        sqlx::query_as(
+            "SELECT * FROM recurring_transactions \
+             WHERE family_id = $1 AND destination_account_id IS NULL AND amount > 0 \
+             ORDER BY created_at, id",
+        )
+        .bind(family_id)
+        .fetch_all(db)
+        .await
+    }
+
+    /// `scope :obligations(debt_types)`: expenses, plus transfers into this family's accounts of
+    /// the given `accountable_type`s. The destination must belong to the series' own family.
+    pub async fn obligations(
+        db: &Db,
+        family_id: Uuid,
+        debt_types: &[&str],
+    ) -> sqlx::Result<Vec<RecurringTransaction>> {
+        let debt_types: Vec<String> = debt_types.iter().map(|kind| (*kind).to_owned()).collect();
+        sqlx::query_as(
+            "SELECT * FROM recurring_transactions rt \
+             WHERE rt.family_id = $1 AND rt.amount > 0 \
+               AND (rt.destination_account_id IS NULL OR EXISTS ( \
+                    SELECT 1 FROM accounts a \
+                    WHERE a.id = rt.destination_account_id \
+                      AND a.family_id = rt.family_id \
+                      AND a.accountable_type = ANY($2))) \
+             ORDER BY rt.created_at, rt.id",
+        )
+        .bind(family_id)
+        .bind(debt_types)
+        .fetch_all(db)
+        .await
+    }
+
+    /// `scope :payable`: an active obligation (expenses and transfers into cards and loans).
+    pub async fn payable(db: &Db, family_id: Uuid) -> sqlx::Result<Vec<RecurringTransaction>> {
+        sqlx::query_as(
+            "SELECT * FROM recurring_transactions rt \
+             WHERE rt.family_id = $1 AND rt.status = 'active' AND rt.amount > 0 \
+               AND (rt.destination_account_id IS NULL OR EXISTS ( \
+                    SELECT 1 FROM accounts a \
+                    WHERE a.id = rt.destination_account_id \
+                      AND a.family_id = rt.family_id \
+                      AND a.accountable_type = ANY(ARRAY['CreditCard', 'Loan']::text[]))) \
+             ORDER BY rt.created_at, rt.id",
+        )
+        .bind(family_id)
+        .fetch_all(db)
+        .await
+    }
+
+    /// `scope :needs_action`: autopay bills stay listed but are not tasks.
+    pub async fn needs_action(db: &Db, family_id: Uuid) -> sqlx::Result<Vec<RecurringTransaction>> {
+        sqlx::query_as(
+            "SELECT * FROM recurring_transactions WHERE family_id = $1 AND autopay = false \
+             ORDER BY created_at, id",
+        )
+        .bind(family_id)
+        .fetch_all(db)
+        .await
+    }
+
+    /// `scope :expected_soon`: active and expected within a month of `today`.
+    pub async fn expected_soon(
+        db: &Db,
+        family_id: Uuid,
+        today: NaiveDate,
+    ) -> sqlx::Result<Vec<RecurringTransaction>> {
+        sqlx::query_as(
+            "SELECT * FROM recurring_transactions \
+             WHERE family_id = $1 AND status = 'active' AND next_expected_date <= $2 \
+             ORDER BY created_at, id",
+        )
+        .bind(family_id)
+        .bind(add_months(today, 1))
+        .fetch_all(db)
+        .await
+    }
+
+    /// `scope :within_accounts`: every endpoint that is set lies in `accounts`.
+    pub async fn within_accounts(
+        db: &Db,
+        family_id: Uuid,
+        accounts: &[Uuid],
+    ) -> sqlx::Result<Vec<RecurringTransaction>> {
+        sqlx::query_as(
+            "SELECT * FROM recurring_transactions \
+             WHERE family_id = $1 \
+               AND array_remove(ARRAY[account_id, destination_account_id], NULL) <@ $2::uuid[] \
+             ORDER BY created_at, id",
+        )
+        .bind(family_id)
+        .bind(accounts)
+        .fetch_all(db)
+        .await
+    }
+}

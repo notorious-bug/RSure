@@ -5,6 +5,8 @@
 #![allow(clippy::expect_used)]
 
 mod common;
+#[path = "common/t3b.rs"]
+mod t3b;
 
 use chrono::NaiveDateTime;
 use feat_recurring::engine::series::{
