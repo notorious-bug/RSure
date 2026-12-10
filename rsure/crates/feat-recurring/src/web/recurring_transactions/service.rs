@@ -352,3 +352,12 @@ pub async fn transfer_accounts(
     .await?;
     Ok(row.map(|(from, to)| TransferLegs { from, to }))
 }
+
+/// Whether `category_id` is a category of `family_id`.
+pub async fn category_owned(db: &Db, family_id: Uuid, category_id: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM categories WHERE id = $1 AND family_id = $2)")
+        .bind(category_id)
+        .bind(family_id)
+        .fetch_one(db)
+        .await
+}

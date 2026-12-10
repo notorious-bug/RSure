@@ -1,4 +1,4 @@
-﻿//! The add and edit dialogs of `RecurringTransactionsController`: `new` (with the picker and the
+//! The add and edit dialogs of `RecurringTransactionsController`: `new` (with the picker and the
 //! detected candidates), `create`, `edit` and `update`. Each renders into the shared modal frame, or
 //! as a full page on a direct visit (`dialog_layout`).
 
@@ -298,6 +298,19 @@ pub async fn create(
     let mut bill = declared_bill::build(db, family, &bill_attrs(&fields), clock)
         .await
         .map_err(internal)?;
+    // A category must belong to the family. A malformed id is left to the bill builder, and a
+    // paycheck never takes one.
+    let mut category_errors: Vec<String> = Vec::new();
+    let owned =
+        match uuid_of(field(&fields, "recurring_transaction[category_id]")).filter(|_| !income) {
+            Some(category) => service::category_owned(db, family_id, category)
+                .await
+                .map_err(internal)?,
+            None => true,
+        };
+    if !owned {
+        category_errors.push(t("recurring_transactions.create.category_invalid"));
+    }
     let entry_id = uuid_of(field(&fields, "entry_id"));
     let separate_bill = field(&fields, "allow_duplicate") == Some("1");
     let source_entry = match entry_id {
@@ -324,10 +337,10 @@ pub async fn create(
         }
         covering = covering_for(db, family_id, entry.id).await?;
         tx.commit().await.map_err(internal)?;
-        if covering.is_none() && bill.is_valid() {
+        if covering.is_none() && bill.is_valid() && category_errors.is_empty() {
             saved = save_bill(db, &mut bill, clock).await?;
         }
-    } else if bill.is_valid() {
+    } else if bill.is_valid() && category_errors.is_empty() {
         saved = save_bill(db, &mut bill, clock).await?;
     }
 
@@ -346,7 +359,8 @@ pub async fn create(
     }
 
     // The dialog again, with what went wrong. A covered transaction shows its warning first.
-    let mut errors: Vec<String> = bill.errors.iter().map(bill_error_message).collect();
+    let mut errors: Vec<String> = category_errors;
+    errors.extend(bill.errors.iter().map(bill_error_message));
     if covering.is_some() {
         errors.push(t("recurring_transactions.create.already_exists"));
     }

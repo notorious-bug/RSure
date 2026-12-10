@@ -119,6 +119,53 @@ pub async fn transaction_of(db: &Db, entry_id: Uuid) -> Uuid {
         .await
         .expect("entry row")
 }
+/// The newest series of `family_id` with this name.
+pub async fn series_named(db: &Db, family_id: Uuid, name: &str) -> Uuid {
+    sqlx::query_scalar(
+        "SELECT id FROM recurring_transactions WHERE family_id = $1 AND name = $2 \
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(family_id)
+    .bind(name)
+    .fetch_one(db)
+    .await
+    .expect("series with that name")
+}
+
+/// The stored recurrence rules of a series, as (frequency, interval, weekday), in position order.
+pub async fn rules_of(db: &Db, series_id: Uuid) -> Vec<(String, i32, Option<i32>)> {
+    sqlx::query_as(
+        "SELECT frequency, \"interval\", weekday FROM recurrence_rules \
+         WHERE recurring_transaction_id = $1 ORDER BY position",
+    )
+    .bind(series_id)
+    .fetch_all(db)
+    .await
+    .expect("rules")
+}
+
+/// The materialized occurrence dates of a series.
+pub async fn occurrence_dates(db: &Db, series_id: Uuid) -> Vec<chrono::NaiveDate> {
+    sqlx::query_scalar("SELECT due_on FROM recurring_occurrences WHERE recurring_transaction_id = $1 ORDER BY due_on")
+        .bind(series_id)
+        .fetch_all(db)
+        .await
+        .expect("occurrences")
+}
+
+/// A category owned by `family_id`.
+pub async fn insert_category(db: &Db, family_id: Uuid, name: &str) -> Uuid {
+    let now = Utc::now().naive_utc();
+    sqlx::query_scalar(
+        "INSERT INTO categories (family_id, name, created_at, updated_at) VALUES ($1, $2, $3, $3) RETURNING id",
+    )
+    .bind(family_id)
+    .bind(name)
+    .bind(now)
+    .fetch_one(db)
+    .await
+    .expect("category inserted")
+}
 /// Sets the family's category lock, which the category selects read from their data attribute.
 pub async fn set_categories_locked(db: &Db, family_id: Uuid, locked: bool) {
     sqlx::query("UPDATE families SET categories_locked = $1 WHERE id = $2")
