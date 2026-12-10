@@ -208,6 +208,13 @@ pub(super) async fn create(
 
     let mut conn = state.db.acquire().await?;
     model::sync_accounts_later(&mut conn, transfer_id).await?;
+    crate::announce::entries_changed(
+        &state,
+        current.family.id,
+        transfer_id,
+        kernel::hooks::EntryChange::Updated,
+    )
+    .await;
 
     let notice = Flash::notice(t("transfer_matches.create.success"));
     Ok(redirect_with(

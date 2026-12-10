@@ -62,6 +62,8 @@ struct Row {
 struct Links<'a> {
     transfers: &'a HashMap<Uuid, Uuid>,
     hinted: &'a HashSet<Uuid>,
+    /// Sure's `transactions/_transfer_match` for each leg of a transfer, pending or confirmed.
+    matches: &'a HashMap<Uuid, Html>,
 }
 
 /// One day of the feed, as Sure's `entry_group`: the long date, the number of entries, the day's
@@ -270,9 +272,20 @@ pub async fn render_at(
         }
     }
 
+    let mut matches: HashMap<Uuid, Html> = HashMap::new();
+    for transaction_id in transfers.keys() {
+        let partial = feat_transfers::transfer_match_partial::TransactionTransferMatch {
+            transaction_id: *transaction_id,
+        };
+        matches.insert(
+            *transaction_id,
+            partial.render(&state.db, context.family_id).await?,
+        );
+    }
     let links = Links {
         transfers: &transfers,
         hinted: &hinted,
+        matches: &matches,
     };
     let days = grouped
         .into_iter()
@@ -452,7 +465,13 @@ fn day(
         } else {
             Html::default()
         };
-        let hint = if kind == "Transaction"
+        let hint = if let Some(partial) = links
+            .matches
+            .get(entryable_id)
+            .filter(|_| kind == "Transaction")
+        {
+            partial.clone()
+        } else if kind == "Transaction"
             && links.hinted.contains(entryable_id)
             && !links.transfers.contains_key(entryable_id)
         {

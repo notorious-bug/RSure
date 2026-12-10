@@ -491,3 +491,15 @@ async fn show_points_an_unmatched_transaction_with_a_counterpart_to_the_transfer
     assert!(html.contains(&link), "{html}");
     assert!(html.contains("Transfer?"), "{html}");
 }
+
+#[tokio::test]
+async fn a_leg_of_a_pending_transfer_shows_the_transfer_match_partial() {
+    let app = SignedIn::with_hooks(feat_entries::register_hooks).await;
+    let html = activity_html(&app, family_id()).await;
+    let id = format!("transfer_match_{}", identify("transfer_out"));
+    assert!(
+        html.contains(&format!("id=\"{id}\"")),
+        "partial missing: {id}"
+    );
+    assert!(html.contains("transfer-match-pill"), "pending pill missing");
+}
