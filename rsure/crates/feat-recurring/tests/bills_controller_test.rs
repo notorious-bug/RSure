@@ -33,7 +33,8 @@ mod p2c;
 use axum::http::StatusCode;
 use chrono::Datelike;
 use kernel::db::Db;
-use kernel::models::{AmountStrategy, BillType, RecurringStatus};
+use feat_recurring::engine::series_create;
+use kernel::models::{AmountStrategy, BillType, OccurrenceStatus, RecurringStatus};
 use p2c::*;
 use p3::{
     contains_text, count, enable_preview, family_of, has_text, label, set_locale,
@@ -1242,6 +1243,485 @@ async fn the_all_view_keeps_its_filters_on_one_card() {
     // part of the ignored table test above.
     assert!(html.contains("name=\"q[search]\""));
     assert!(html.contains("method=\"get\""));
+}
+
+// P2b: the calendar and paycheck views of this test are checked with their own pages.
+#[tokio::test]
+async fn the_overview_and_all_views_offer_both_add_actions_and_income_opens_an_income_dialog() {
+    let s = setup().await;
+    for view in ["overview", "all"] {
+        let path = if view == "overview" {
+            "/bills".to_string()
+        } else {
+            format!("/bills?view={view}")
+        };
+        let html = body(s.client.get(&path).await).await;
+        let header = header_html(&html);
+
+        assert!(header.contains("href=\"/recurring_transactions/new\""), "{view}: a bill action");
+        assert!(
+            header.contains("href=\"/recurring_transactions/new?income=true\""),
+            "{view}: an income action in the menu"
+        );
+    }
+
+    let response = s
+        .client
+        .get_with(
+            "/recurring_transactions/new?income=true",
+            &[("Turbo-Frame", "modal")],
+        )
+        .await;
+    assert_eq!(StatusCode::OK, status(&response));
+    assert!(body(response).await.contains(&t("recurring_transactions.new.income_title")));
+}
+
+/// The `header` element of a page, as HTML.
+fn header_html(html: &str) -> String {
+    let document = scraper::Html::parse_document(html);
+    let selector = scraper::Selector::parse("header").expect("a selector");
+    document
+        .select(&selector)
+        .map(|element| element.html())
+        .collect::<Vec<_>>()
+        .join("")
+}
+
+// The drawer is opened from one row, so it describes that row's cycle, not the series' next one.
+#[tokio::test]
+async fn opening_a_row_describes_that_rows_cycle_not_the_series_next_one() {
+    let s = setup().await;
+    let family = s.family;
+    let bill = s
+        .bills
+        .create_bill(family, "Streaming Plus", dec("15.99"), |_| {})
+        .await;
+    let settled = s.bills.first_open_occurrence_of(bill.id).await;
+    s.bills.allocate(&settled, dec("15.99")).await;
+    let settled = s.bills.occurrence(settled.id).await;
+    assert_eq!(OccurrenceStatus::Paid, settled.status, "premise: the row is settled");
+
+    let response = s
+        .client
+        .get_frame(&format!(
+            "/bills/{}?display=drawer&occurrence={}",
+            bill.id, settled.id
+        ))
+        .await;
+
+    assert_eq!(StatusCode::OK, status(&response));
+    let html = body(response).await;
+    assert!(html.contains(&kernel::i18n::t_with(
+        "bills.summary.paid_headline",
+        &[("amount", &"$15.99")]
+    )));
+    assert!(
+        !html.contains(&kernel::i18n::t_with(
+            "bills.summary.remaining",
+            &[("amount", &"$15.99")]
+        )),
+        "the settled row must not report itself as still owing"
+    );
+}
+
+// Without an occurrence the page has no cycle in mind, so the series answers.
+#[tokio::test]
+async fn a_bill_opened_with_no_occurrence_falls_back_to_the_series() {
+    let s = setup().await;
+    let family = s.family;
+    let bill = s
+        .bills
+        .create_bill(family, "Streaming Plus", dec("15.99"), |_| {})
+        .await;
+
+    let response = s
+        .client
+        .get_frame(&format!("/bills/{}?display=drawer", bill.id))
+        .await;
+
+    assert_eq!(StatusCode::OK, status(&response));
+    assert!(body(response).await.contains(&kernel::i18n::t_with(
+        "bills.summary.remaining",
+        &[("amount", &"$15.99")]
+    )));
+}
+
+#[tokio::test]
+async fn the_bill_drawers_figure_leads_at_the_payment_drawers_size() {
+    let s = setup().await;
+    let family = s.family;
+    let bill = s
+        .bills
+        .create_bill(family, "Streaming Plus", dec("15.99"), |_| {})
+        .await;
+
+    let html = body(
+        s.client
+            .get_frame(&format!("/bills/{}?display=drawer", bill.id))
+            .await,
+    )
+    .await;
+    assert!(has_text(
+        &html,
+        "dialog p.text-2xl",
+        &kernel::i18n::t_with("bills.summary.remaining", &[("amount", &"$15.99")])
+    ));
+
+    let occurrence = s.bills.first_open_occurrence_of(bill.id).await;
+    let html = body(
+        s.client
+            .get_frame(&format!("/recurring_occurrences/{}", occurrence.id))
+            .await,
+    )
+    .await;
+    assert!(has_text(
+        &html,
+        "dialog p.text-2xl",
+        &kernel::i18n::t_with(
+            "recurring_occurrences.show.remaining",
+            &[("amount", &"$15.99")]
+        )
+    ));
+}
+
+// One eyebrow style per page: the pulse's tracked labels no longer sit over xs uppercase headings.
+// The income plan half of this test is P2b's (the paycheck view).
+#[tokio::test]
+async fn the_overview_labels_things_with_one_eyebrow_style() {
+    let s = setup().await;
+    let family = s.family;
+    s.bills.create_bill(family, "Rent", dec("1200"), |_| {}).await;
+
+    let html = body(s.client.get("/bills").await).await;
+    assert!(count(&html, "main .uppercase") >= 1);
+    assert_eq!(
+        0,
+        count(&main_html(&html), "[class~='tracking-wide']"),
+        "the overview still tracks an eyebrow"
+    );
+}
+
+// The id is resolved through the series, so one from another bill cannot be borrowed.
+#[tokio::test]
+async fn an_occurrence_id_from_another_bill_is_ignored() {
+    let s = setup().await;
+    let family = s.family;
+    let mine = s
+        .bills
+        .create_bill(family, "Streaming Plus", dec("15.99"), |_| {})
+        .await;
+    let other = s.bills.create_bill(family, "Gym", dec("40"), |_| {}).await;
+    let stranger = s.bills.first_open_occurrence_of(other.id).await;
+
+    let html = body(
+        s.client
+            .get_frame(&format!(
+                "/bills/{}?display=drawer&occurrence={}",
+                mine.id, stranger.id
+            ))
+            .await,
+    )
+    .await;
+
+    assert!(html.contains(&kernel::i18n::t_with(
+        "bills.summary.remaining",
+        &[("amount", &"$15.99")]
+    )));
+    assert!(!html.contains("$40.00"));
+}
+
+// Detection has been creating bills from bank data since before Bills existed, so an upgraded family
+// meets a page of bills nobody confirmed.
+#[tokio::test]
+async fn a_family_that_has_never_worked_with_bills_is_told_where_its_bills_came_from() {
+    let s = setup().await;
+    let family = s.family;
+    s.bills.create_bill(family, "Rent", dec("2150"), |_| {}).await;
+    s.bills.create_bill(family, "Streaming", dec("20"), |_| {}).await;
+
+    let response = s.client.get("/bills").await;
+
+    assert_eq!(StatusCode::OK, status(&response));
+    assert!(body(response).await.contains(&kernel::i18n::t_with(
+        "bills.index.detected_review",
+        &[("count", &2)]
+    )));
+}
+
+// The prompt carries no stored state, so it has to clear itself once the user has worked with Bills.
+#[tokio::test]
+async fn the_prompt_clears_itself_once_the_user_has_worked_with_bills() {
+    let s = setup().await;
+    let family = s.family;
+    let review = |count: i64| {
+        kernel::i18n::t_with("bills.index.detected_review", &[("count", &count)])
+    };
+    let detected = s.bills.create_bill(family, "Rent", dec("2150"), |_| {}).await;
+
+    let html = body(s.client.get("/bills").await).await;
+    assert!(html.contains(&review(1)));
+
+    // Declaring a bill by hand.
+    let declared = s
+        .bills
+        .declare_bill(family, "Water", dec("45"), s.bills.today() + chrono::Duration::days(3))
+        .await;
+    let html = body(s.client.get("/bills").await).await;
+    assert!(!html.contains(&review(1)));
+    assert!(!html.contains(&review(2)));
+    series_create::destroy(&s.bills.db, declared.id)
+        .await
+        .expect("declared bill removed");
+
+    // Dismissing a suggestion.
+    set_series_status(&s.bills.db, detected.id, "ended").await;
+    let html = body(s.client.get("/bills").await).await;
+    assert!(!html.contains(&review(1)));
+    set_series_status(&s.bills.db, detected.id, "active").await;
+
+    // Recording a payment themselves.
+    let occurrence = s.bills.first_open_occurrence_of(detected.id).await;
+    s.bills.allocate(&occurrence, dec("10")).await;
+    let response = s.client.get("/bills").await;
+    assert_eq!(StatusCode::OK, status(&response));
+    assert!(!body(response).await.contains(&review(1)));
+}
+
+/// `series.update!(status:)` for the status a test sets directly.
+async fn set_series_status(db: &Db, series: Uuid, status: &str) {
+    sqlx::query("UPDATE recurring_transactions SET status = $2 WHERE id = $1")
+        .bind(series)
+        .bind(status)
+        .execute(db)
+        .await
+        .expect("status set");
+}
+
+// The banner asks the user to check "the totals here", which leave income and internal transfers out.
+#[tokio::test]
+async fn detected_income_and_savings_transfers_dont_raise_the_review_banner() {
+    let s = setup().await;
+    let family = s.family;
+    s.bills
+        .create_bill(family, "ACME PAYROLL", dec("-2400"), |row| {
+            row.bill_type = BillType::Income;
+        })
+        .await;
+    s.bills
+        .create_bill(family, "TO SAVINGS", dec("500"), |row| {
+            row.destination_account_id = Some(label("connected"));
+        })
+        .await;
+
+    let html = body(s.client.get("/bills").await).await;
+    assert!(html.contains(&t("bills.index.empty.title")));
+    assert!(!html.contains(&kernel::i18n::t_with("bills.index.detected_review", &[("count", &1)])));
+    assert!(!html.contains(&kernel::i18n::t_with("bills.index.detected_review", &[("count", &2)])));
+
+    s.bills.create_bill(family, "Rent", dec("2150"), |_| {}).await;
+    let html = body(s.client.get("/bills").await).await;
+    assert!(html.contains(&kernel::i18n::t_with("bills.index.detected_review", &[("count", &1)])));
+}
+
+#[tokio::test]
+async fn an_overview_row_opens_its_bill_in_the_drawer_for_that_rows_cycle() {
+    let s = setup().await;
+    let family = s.family;
+    let overdue_day = s.bills.today() - chrono::Duration::days(6);
+    let bill = s
+        .bills
+        .create_bill(family, "Late Co", dec("5.99"), |row| {
+            row.expected_day_of_month = overdue_day.day() as i32;
+            row.last_occurrence_date = months_before(s.bills.today(), 2);
+            row.next_expected_date = overdue_day;
+        })
+        .await;
+    let occurrence = s.bills.first_open_occurrence_of(bill.id).await;
+
+    let html = body(s.client.get("/bills").await).await;
+
+    let href = format!("/bills/{}?display=drawer&occurrence={}", bill.id, occurrence.id);
+    assert_eq!(1, count(&html, &format!("a[data-turbo-frame=drawer][href='{href}']")));
+}
+
+// Next up opens the same drawer as the row does, for the same cycle.
+#[tokio::test]
+async fn a_next_up_item_opens_the_same_drawer_as_its_row() {
+    let s = setup().await;
+    let family = s.family;
+    let bill = s
+        .bills
+        .declare_bill(family, "Rent", dec("2150"), s.bills.today())
+        .await;
+    let occurrence = s.bills.first_open_occurrence_of(bill.id).await;
+
+    let html = body(s.client.get("/bills").await).await;
+
+    let href = format!("/bills/{}?display=drawer&occurrence={}", bill.id, occurrence.id);
+    assert_eq!(
+        2,
+        count(&html, &format!("a[data-turbo-frame=drawer][href='{href}']")),
+        "the row and its Next up item"
+    );
+}
+
+// A bill opens over the list, the way a transaction or a budget category does. The history half
+// (the payment that settled the cycle) is P2b's history tab.
+#[tokio::test]
+async fn a_bill_opens_in_the_drawer_and_tells_its_story_there() {
+    let s = setup().await;
+    let family = s.family;
+    let bill = s
+        .bills
+        .create_bill(family, "Rent", dec("2150"), |_| {})
+        .await;
+
+    let response = s
+        .client
+        .get_frame(&format!("/bills/{}?display=drawer", bill.id))
+        .await;
+
+    assert_eq!(StatusCode::OK, status(&response));
+    let html = body(response).await;
+    assert!(has_text(&html, "turbo-frame#drawer dialog h2", "Rent"));
+    assert!(!html.contains("<html"), "the drawer renders frame-only, no layout");
+    assert!(!html.contains(&t("bills.detail.rules")));
+    assert!(!html.contains(&t("bills.detail.key_metrics")));
+}
+
+// A match waiting on a decision is what the drawer asks of you: review it, rather than look for the payment.
+#[tokio::test]
+async fn a_pending_match_makes_the_drawers_verb_review() {
+    let s = setup().await;
+    let family = s.family;
+    let account = label("depository");
+    let bill = s
+        .bills
+        .declare_bill(family, "CITY WATER", dec("80"), s.bills.today() - chrono::Duration::days(3))
+        .await;
+    let occurrence = s.bills.first_open_occurrence_of(bill.id).await;
+    let charge = p3::entry(
+        &s.bills.db,
+        account,
+        s.bills.today() - chrono::Duration::days(3),
+        dec("85.50"),
+        "CITY WATER",
+        None,
+        None,
+    )
+    .await;
+    p3::suggest(&s.bills.db, family, occurrence.id, charge.id).await;
+
+    let html = body(
+        s.client
+            .get_frame(&format!(
+                "/bills/{}?display=drawer&occurrence={}",
+                bill.id, occurrence.id
+            ))
+            .await,
+    )
+    .await;
+
+    assert!(html.contains(&t("bills.review_match")));
+    assert!(!html.contains(&t("bills.find_payment")));
+}
+
+// Pause and Delete redirect to a whole page, so inside the drawer they submit to the top frame.
+#[tokio::test]
+async fn the_drawers_pause_and_delete_submit_to_the_whole_page() {
+    let s = setup().await;
+    let family = s.family;
+    let bill = s
+        .bills
+        .create_bill(family, "Rent", dec("2150"), |_| {})
+        .await;
+
+    let html = body(
+        s.client
+            .get_frame(&format!("/bills/{}?display=drawer", bill.id))
+            .await,
+    )
+    .await;
+
+    for action in [
+        format!("/recurring_transactions/{}/toggle_status", bill.id),
+        format!("/recurring_transactions/{}", bill.id),
+    ] {
+        assert!(
+            html.contains(&action),
+            "the drawer's menu submits to {action}"
+        );
+    }
+    assert!(
+        html.contains("data-turbo-frame=\"_top\""),
+        "pause and delete leave the frame"
+    );
+}
+
+// A bill visited directly opens over the overview: the drawer frame loads it.
+#[tokio::test]
+async fn a_bill_visited_directly_opens_over_the_overview() {
+    let s = setup().await;
+    let family = s.family;
+    let bill = s
+        .bills
+        .create_bill(family, "Power Co", dec("80"), |_| {})
+        .await;
+    let occurrence = s.bills.first_open_occurrence_of(bill.id).await;
+
+    let response = s
+        .client
+        .get(&format!(
+            "/bills/{}?display=drawer&occurrence={}",
+            bill.id, occurrence.id
+        ))
+        .await;
+
+    assert_eq!(StatusCode::OK, status(&response));
+    let html = body(response).await;
+    assert!(html.contains("id=\"drawer\""), "the drawer frame is on the page");
+    assert!(html.contains(&format!("/bills/{}?display=drawer&amp;occurrence={}", bill.id, occurrence.id)));
+    assert!(html.contains(&t("bills.index.title")));
+}
+
+// Pause from any drawer opened since redirects back to the visited URL. That refresh is for the list;
+// opening the visited bill again would swap the drawer someone was using for one already closed.
+#[tokio::test]
+async fn a_redirect_back_to_a_visited_bills_url_does_not_reopen_it() {
+    let s = setup().await;
+    let family = s.family;
+    let bill = s
+        .bills
+        .create_bill(family, "Power Co", dec("80"), |_| {})
+        .await;
+    let url = format!("/bills/{}", bill.id);
+
+    let referer = format!("http://localhost{url}");
+    let response = s
+        .client
+        .get_with(&url, &[("Referer", referer.as_str())])
+        .await;
+
+    assert_eq!(StatusCode::OK, status(&response));
+    let html = body(response).await;
+    assert!(
+        !html.contains(&format!("src=\"{url}?display=drawer")),
+        "the visited bill is not reopened in the drawer"
+    );
+}
+
+#[tokio::test]
+async fn a_bill_from_another_family_is_not_found_even_directly() {
+    let s = setup().await;
+    let other = label("empty");
+    let bill = s
+        .bills
+        .create_bill_on(other, "Elsewhere", dec("10"), None, |_| {})
+        .await;
+
+    let response = s.client.get(&format!("/bills/{}", bill.id)).await;
+
+    assert_eq!(StatusCode::NOT_FOUND, status(&response));
 }
 
 #[tokio::test]

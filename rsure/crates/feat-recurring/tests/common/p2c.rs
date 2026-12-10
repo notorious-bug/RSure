@@ -607,6 +607,15 @@ impl Bills {
         .expect("occurrence paid");
     }
 
+    /// `RecurringOccurrence.find(id)`.
+    pub async fn occurrence(&self, id: Uuid) -> RecurringOccurrence {
+        sqlx::query_as::<_, RecurringOccurrence>("SELECT * FROM recurring_occurrences WHERE id = $1")
+            .bind(id)
+            .fetch_one(&*self.db)
+            .await
+            .expect("occurrence found")
+    }
+
     /// `RecurringTransaction.find(id)`.
     pub async fn series(&self, id: Uuid) -> RecurringTransaction {
         sqlx::query_as::<_, RecurringTransaction>(
