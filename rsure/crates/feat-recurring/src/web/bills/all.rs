@@ -48,7 +48,10 @@ pub async fn page(
 
     let mut series = family_series(db, family).await?;
     series.retain(|row| match status.as_str() {
-        "paused" => matches!(row.status, RecurringStatus::Inactive | RecurringStatus::Paused),
+        "paused" => matches!(
+            row.status,
+            RecurringStatus::Inactive | RecurringStatus::Paused
+        ),
         "ended" => row.status == RecurringStatus::Ended,
         // A removed detected bill stays an ended tombstone; it is not a current bill.
         _ => row.status != RecurringStatus::Ended,
@@ -99,7 +102,7 @@ pub async fn page(
                 .cmp(&series_name(&b.0))
                 .then(a.0.amount.cmp(&b.0.amount))
         }),
-        "amount" => listed.sort_by(|a, b| b.0.amount.cmp(&a.0.amount)),
+        "amount" => listed.sort_by_key(|row| std::cmp::Reverse(row.0.amount)),
         _ => listed.sort_by(|a, b| {
             status_rank(a.0.status)
                 .cmp(&status_rank(b.0.status))
@@ -120,7 +123,9 @@ pub async fn page(
         out.push_str(&subscription_rollup(db, family).await?);
     }
 
-    out.push_str("<div class=\"bg-container rounded-xl shadow-border-xs px-3 py-4 lg:p-4 space-y-4\">");
+    out.push_str(
+        "<div class=\"bg-container rounded-xl shadow-border-xs px-3 py-4 lg:p-4 space-y-4\">",
+    );
     out.push_str(&filter_form(&search, &status, &bill_type, &sort));
 
     if listed.is_empty() {
@@ -188,7 +193,9 @@ async fn has_ended(db: &Db, family: Uuid) -> sqlx::Result<bool> {
 
 /// The series' name as the list shows it.
 fn series_name(row: &RecurringTransaction) -> String {
-    series::display_name(row, None).unwrap_or_default().to_string()
+    series::display_name(row, None)
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// Sort rank of a lifecycle status (`order(status: :asc)`): live bills first.
@@ -235,7 +242,10 @@ fn filter_form(search: &str, status: &str, bill_type: &str, sort: &str) -> Strin
     };
     let mut status_options = vec![(t("bills.all.current_bills"), String::new())];
     for key in PAYMENT_FILTERS.iter().chain(LIFECYCLE_FILTERS.iter()) {
-        status_options.push((t(&format!("bills.all.status_filters.{key}")), key.to_string()));
+        status_options.push((
+            t(&format!("bills.all.status_filters.{key}")),
+            key.to_string(),
+        ));
     }
     let mut type_options = vec![(t("bills.all.any_type"), String::new())];
     for key in [
@@ -278,8 +288,8 @@ fn list_row(series: &RecurringTransaction, current: Option<&Row>, today: NaiveDa
         None => Row::for_series(series),
     };
     let name = series_name(series);
-    let amount = format_money(Some(&Money::new(series.amount.abs(), &series.currency)))
-        .unwrap_or_default();
+    let amount =
+        format_money(Some(&Money::new(series.amount.abs(), &series.currency))).unwrap_or_default();
     let trailing = if series.status == RecurringStatus::Active {
         format!(
             "<p class=\"text-xs text-secondary\">{}</p>",
@@ -287,7 +297,10 @@ fn list_row(series: &RecurringTransaction, current: Option<&Row>, today: NaiveDa
         )
     } else {
         let pill = Pill::new()
-            .label(&t(&format!("recurring_transactions.status.{}", series.status.as_str())))
+            .label(&t(&format!(
+                "recurring_transactions.status.{}",
+                series.status.as_str()
+            )))
             .tone("neutral")
             .marker(false)
             .render();
@@ -360,7 +373,11 @@ async fn subscription_rollup(db: &Db, family: Uuid) -> Result<String, AppError> 
     let money = |amount: Decimal| {
         format_money(Some(&Money::new(amount, &family_currency))).unwrap_or_default()
     };
-    let monthly_text = if has_monthly { money(monthly) } else { "–".to_string() };
+    let monthly_text = if has_monthly {
+        money(monthly)
+    } else {
+        "–".to_string()
+    };
     let annual_text = if has_monthly {
         money(monthly * Decimal::from(12))
     } else {
@@ -369,7 +386,10 @@ async fn subscription_rollup(db: &Db, family: Uuid) -> Result<String, AppError> 
     let unconvertible_line = if unconvertible > 0 {
         format!(
             "<p class=\"text-xs text-warning\">{}</p>",
-            escape(&t_with("bills.index.unconvertible", &[("count", &unconvertible)]))
+            escape(&t_with(
+                "bills.index.unconvertible",
+                &[("count", &unconvertible)]
+            ))
         )
     } else {
         String::new()
@@ -425,20 +445,20 @@ async fn price_changes(db: &Db, family: Uuid, today: NaiveDate) -> Result<String
     }
     let mut items = String::new();
     for change in &changes {
-        let series: RecurringTransaction = sqlx::query_as(
-            "SELECT * FROM recurring_transactions WHERE id = $1 AND family_id = $2",
-        )
-        .bind(change.recurring_transaction_id)
-        .bind(family)
-        .fetch_one(db)
-        .await?;
+        let series: RecurringTransaction =
+            sqlx::query_as("SELECT * FROM recurring_transactions WHERE id = $1 AND family_id = $2")
+                .bind(change.recurring_transaction_id)
+                .bind(family)
+                .fetch_one(db)
+                .await?;
         let currency = series.currency.clone();
         let money = |amount: Decimal| {
             format_money(Some(&Money::new(amount, &currency))).unwrap_or_default()
         };
         let percent = if change.previous_amount > Decimal::ZERO {
-            ((change.new_amount - change.previous_amount) / change.previous_amount * Decimal::from(100))
-                .round_dp(1)
+            ((change.new_amount - change.previous_amount) / change.previous_amount
+                * Decimal::from(100))
+            .round_dp(1)
         } else {
             Decimal::ZERO
         };

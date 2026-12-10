@@ -132,7 +132,13 @@ pub async fn page(
             .is_none_or(|current| current.id != settled.id)
     });
 
-    let summary = summary(series, row.as_ref(), suggestion.as_ref(), settled_link.as_ref(), ctx);
+    let summary = summary(
+        series,
+        row.as_ref(),
+        suggestion.as_ref(),
+        settled_link.as_ref(),
+        ctx,
+    );
     let history = format!(
         "<turbo-frame id=\"history_recurring_transaction_{id}\" src=\"/bills/{id}?display=history\" \
          loading=\"lazy\" refresh=\"morph\" class=\"block\"></turbo-frame>",
@@ -172,7 +178,10 @@ fn header_menu(series: &RecurringTransaction) -> Menu {
     let active = series.status == kernel::models::RecurringStatus::Active;
     let name = series_name(series);
     let delete_confirm = if series.bill_type == kernel::models::BillType::Income {
-        t_with("recurring_transactions.confirm_delete_income", &[("name", &name)])
+        t_with(
+            "recurring_transactions.confirm_delete_income",
+            &[("name", &name)],
+        )
     } else {
         t_with("recurring_transactions.confirm_delete", &[("name", &name)])
     };
@@ -192,7 +201,10 @@ fn header_menu(series: &RecurringTransaction) -> Menu {
                     t("recurring_transactions.actions.resume")
                 })
                 .icon(if active { "pause" } else { "play" })
-                .href(&format!("/recurring_transactions/{}/toggle_status", series.id))
+                .href(&format!(
+                    "/recurring_transactions/{}/toggle_status",
+                    series.id
+                ))
                 .method("post")
                 .frame("_top"),
         )
@@ -227,7 +239,10 @@ fn summary(
             let paid = row.confirmed;
             let expected = row.expected;
             let headline = if row.paid() {
-                t_with("bills.summary.paid_headline", &[("amount", &money_text(paid, &series.currency))])
+                t_with(
+                    "bills.summary.paid_headline",
+                    &[("amount", &money_text(paid, &series.currency))],
+                )
             } else {
                 t_with(
                     "bills.summary.remaining",
@@ -262,8 +277,20 @@ fn summary(
                     escape(&t_with(
                         "bills.amount_range",
                         &[
-                            ("min", &money_text(series.expected_amount_min.unwrap_or_default(), &series.currency)),
-                            ("max", &money_text(series.expected_amount_max.unwrap_or_default(), &series.currency)),
+                            (
+                                "min",
+                                &money_text(
+                                    series.expected_amount_min.unwrap_or_default(),
+                                    &series.currency
+                                )
+                            ),
+                            (
+                                "max",
+                                &money_text(
+                                    series.expected_amount_max.unwrap_or_default(),
+                                    &series.currency
+                                )
+                            ),
                         ],
                     ))
                 ));
@@ -274,7 +301,10 @@ fn summary(
             let prefix = if has_amount_variance(series) { "~" } else { "" };
             let next = t_with(
                 "bills.detail.around",
-                &[("date", &helper::upcoming_date(series.next_expected_date, today))],
+                &[(
+                    "date",
+                    &helper::upcoming_date(series.next_expected_date, today),
+                )],
             );
             out.push_str(&format!(
                 "<div class=\"space-y-0.5\">\
@@ -342,4 +372,3 @@ fn has_amount_variance(series: &RecurringTransaction) -> bool {
 fn money_text(amount: rust_decimal::Decimal, currency: &str) -> String {
     format_money(Some(&Money::new(amount, currency))).unwrap_or_default()
 }
-

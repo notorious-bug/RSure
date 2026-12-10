@@ -609,11 +609,13 @@ impl Bills {
 
     /// `RecurringOccurrence.find(id)`.
     pub async fn occurrence(&self, id: Uuid) -> RecurringOccurrence {
-        sqlx::query_as::<_, RecurringOccurrence>("SELECT * FROM recurring_occurrences WHERE id = $1")
-            .bind(id)
-            .fetch_one(&*self.db)
-            .await
-            .expect("occurrence found")
+        sqlx::query_as::<_, RecurringOccurrence>(
+            "SELECT * FROM recurring_occurrences WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(&*self.db)
+        .await
+        .expect("occurrence found")
     }
 
     /// `RecurringTransaction.find(id)`.
@@ -661,11 +663,13 @@ impl Bills {
 
     /// `bill.recurring_occurrences.count`.
     pub async fn occurrence_count(&self, series: Uuid) -> i64 {
-        sqlx::query_scalar("SELECT count(*) FROM recurring_occurrences WHERE recurring_transaction_id = $1")
-            .bind(series)
-            .fetch_one(&*self.db)
-            .await
-            .expect("occurrences counted")
+        sqlx::query_scalar(
+            "SELECT count(*) FROM recurring_occurrences WHERE recurring_transaction_id = $1",
+        )
+        .bind(series)
+        .fetch_one(&*self.db)
+        .await
+        .expect("occurrences counted")
     }
 
     /// `family.recurring_occurrences.count`.

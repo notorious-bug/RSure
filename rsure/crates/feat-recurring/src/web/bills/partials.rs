@@ -1,4 +1,4 @@
-﻿//! The partials the bills pages share (Sure's `app/views/bills/_*.html.erb` that the overview, the
+//! The partials the bills pages share (Sure's `app/views/bills/_*.html.erb` that the overview, the
 //! All bills list and the drawer all render): the view switcher, the occurrence sections and rows,
 //! the row's verb, the series avatar and menu, the state chips, the cancellation notice and the
 //! review notices. Markup, ids, classes and `data-*` attributes follow the ERB.
@@ -333,7 +333,10 @@ pub fn pay_link(row: &Row) -> Html {
         .attr("target", "_blank")
         .aria(
             "label",
-            t_with("recurring_transactions.pay_action.pay_aria", &[("name", &row.display_name())]),
+            t_with(
+                "recurring_transactions.pay_action.pay_aria",
+                &[("name", &row.display_name())],
+            ),
         )
         .render()
 }

@@ -184,12 +184,7 @@ pub fn show(drawer: &Drawer) -> Html {
            {close}\
          </div>",
             name = escape(series::display_name(series, None).unwrap_or_default()),
-            due = escape(&labels::due_label(
-                occurrence,
-                series,
-                drawer.today,
-                drawer.overdue
-            )),
+            due = escape(&labels::due_label(occurrence, series, drawer.today)),
             close = dialog.close_button().0,
         )));
 

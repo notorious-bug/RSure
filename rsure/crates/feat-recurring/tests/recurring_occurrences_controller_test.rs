@@ -301,7 +301,6 @@ async fn view_bill_swaps_to_the_bill_s_drawer_without_a_hover_prefetch() {
 }
 
 #[tokio::test]
-#[ignore = "needs the bills locale (bills.due_label.* keys) from the bills worker; not loaded in this worktree yet"]
 async fn recurring_occurrence_feedback_is_localized_in_german() {
     let ctx = setup().await;
     set_locale(&ctx.app.db, "family_admin", "de").await;
@@ -548,7 +547,6 @@ async fn the_ranked_list_shows_a_reference_payment_ahead_of_better_scoring_ordin
 }
 
 #[tokio::test]
-#[ignore = "the reason lines come from bills.match.* keys, which need the bills locale from the bills worker"]
 async fn the_suggested_payment_is_the_one_the_matcher_would_have_picked() {
     let ctx = setup().await;
     let seven_eleven = label("netflix");

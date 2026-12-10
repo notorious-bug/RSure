@@ -24,16 +24,22 @@
 //! - pay period markers: "a pay period marker totals the bills due after the month's end"
 //! - history: "the drawer and its history keep every section, once", "history names what paid each
 //!   settled cycle", "every settled cycle in history opens the payment drawer for its own cycle"
+//! - history halves of drawer tests: "the drawer loads the bill's history and analytics lazily" (the
+//!   history frame's contents), "bill analytics average what was charged, not what was expected"
+//! - drawer rule lines are rendered through the history frame: the three ignored drawer-rule tests
+//! - the calendar and paycheck views of "a bill visited directly opens over whichever bills view it
+//!   names"; the income-plan half of "the overview and the income plan label things with one eyebrow style"
+//! - "only an occurrence past its grace is marked overdue" (the calendar and pay-period overdue rule)
 
-#[path = "common/p3.rs"]
-mod p3;
 #[path = "common/p2c.rs"]
 mod p2c;
+#[path = "common/p3.rs"]
+mod p3;
 
 use axum::http::StatusCode;
 use chrono::Datelike;
-use kernel::db::Db;
 use feat_recurring::engine::series_create;
+use kernel::db::Db;
 use kernel::models::{
     AmountStrategy, BillType, OccurrenceStatus, RecurringOccurrence, RecurringStatus,
     RecurringTransaction,
@@ -48,7 +54,8 @@ use uuid::Uuid;
 
 /// `BILL_ROW_LINK`: a bill row's drawer link (the scope leaves out Next up, whose items open the same
 /// drawer URL from outside the lists).
-const BILL_ROW_LINK: &str = "[class~='@container'] a[data-turbo-frame=drawer][href*='display=drawer']";
+const BILL_ROW_LINK: &str =
+    "[class~='@container'] a[data-turbo-frame=drawer][href*='display=drawer']";
 
 fn dec(text: &str) -> Decimal {
     text.parse().expect("a decimal literal")
@@ -157,9 +164,7 @@ async fn no_bills_view_frames_a_list_in_the_pages_own_colour() {
     // P2b: the calendar and paycheck views of this test are checked with their own pages.
     let s = setup().await;
     let family = s.family;
-    s.bills
-        .set_depository_balance(family, dec("5000"))
-        .await;
+    s.bills.set_depository_balance(family, dec("5000")).await;
     s.bills
         .create_bill(family, "Rent", dec("1200"), |_| {})
         .await;
@@ -204,12 +209,19 @@ async fn no_bills_view_frames_a_list_in_the_pages_own_colour() {
         assert_eq!(StatusCode::OK, status(&response));
         let html = body(response).await;
         let framed = nested_outside_card(&html, ".bg-container-inset");
-        assert_eq!(0, framed, "{path} frames something in container-inset on the page");
+        assert_eq!(
+            0, framed,
+            "{path} frames something in container-inset on the page"
+        );
     }
 
     let html = body(s.client.get("/bills").await).await;
     assert!(
-        has_text(&html, "main .bg-surface-inset h2", &t("bills.index.this_month")),
+        has_text(
+            &html,
+            "main .bg-surface-inset h2",
+            &t("bills.index.this_month")
+        ),
         "the This month heading sits on the inset"
     );
 }
@@ -270,7 +282,10 @@ async fn a_bill_row_opens_its_drawer_from_anywhere_on_the_row_like_a_transaction
     );
     assert_eq!(
         0,
-        count(&html, "[data-controller~=clickable-row].hover\\:bg-surface-hover")
+        count(
+            &html,
+            "[data-controller~=clickable-row].hover\\:bg-surface-hover"
+        )
     );
 }
 
@@ -534,7 +549,11 @@ async fn a_paused_bills_leftover_reads_paused_with_no_overdue_and_no_red() {
             .map(|element| element.html())
             .expect("the paused bill's link")
     };
-    assert!(contains_text(&link, "p.text-xs", &t("bills.attention.paused")));
+    assert!(contains_text(
+        &link,
+        "p.text-xs",
+        &t("bills.attention.paused")
+    ));
     assert!(count(&link, "div.text-secondary[class~='@lg:block']") >= 1);
     assert_eq!(0, count(&link, ".text-destructive"));
     assert!(!link.to_lowercase().contains("overdue"));
@@ -563,7 +582,11 @@ async fn paused_bills_sit_under_the_all_bills_filters_word_for_them_in_every_lan
 
     assert_eq!(StatusCode::OK, status(&response));
     let html = body(response).await;
-    assert!(has_text(&html, "main h2", &t("bills.all.status_filters.paused")));
+    assert!(has_text(
+        &html,
+        "main h2",
+        &t("bills.all.status_filters.paused")
+    ));
     for locale in bills_locales() {
         let filter = kernel::i18n::t_in(&locale, "bills.all.status_filters.paused");
         let dormant = kernel::i18n::t_in(&locale, "bills.index.dormant");
@@ -660,7 +683,9 @@ async fn a_paused_bills_drawer_schedule_leaves_out_autopay() {
     // The schedule line carries the status word and no autopay word.
     let lines = texts_of(&html, "p");
     assert!(
-        lines.iter().any(|line| line.contains(&t("recurring_transactions.status.inactive"))),
+        lines
+            .iter()
+            .any(|line| line.contains(&t("recurring_transactions.status.inactive"))),
         "the schedule line names the paused status: {lines:?}"
     );
     assert!(
@@ -913,7 +938,10 @@ async fn an_estimated_bills_range_leaves_the_row_on_a_phone_and_stays_in_the_dra
     assert!(html.contains(&range), "the range is on the row");
     let _ = bill;
 
-    let response = s.client.get_frame(&format!("/bills/{}?display=drawer", bill.id)).await;
+    let response = s
+        .client
+        .get_frame(&format!("/bills/{}?display=drawer", bill.id))
+        .await;
     assert_eq!(StatusCode::OK, status(&response));
     assert!(body(response).await.contains(&range));
 }
@@ -956,7 +984,11 @@ async fn the_month_summary_reads_as_one_story_not_a_row_of_statistics() {
     assert!(html.contains(&t("bills.month_pulse.pulse_next_seven")));
     assert!(html.contains(&t("bills.month_pulse.next_up")));
     assert!(html.contains("Amazon Prime"));
-    assert!(has_text(&html, "a.focus-ring", &t("bills.month_pulse.view_calendar")));
+    assert!(has_text(
+        &html,
+        "a.focus-ring",
+        &t("bills.month_pulse.view_calendar")
+    ));
     assert!(
         !main_html(&html).contains("stroke-dasharray"),
         "the donut is gone; progress is a rule, not a centrepiece"
@@ -992,10 +1024,7 @@ async fn every_link_on_the_overview_shows_the_ds_focus_ring() {
         t("bills.manage"),
         t("bills.month_pulse.view_calendar"),
     ] {
-        assert!(
-            html.contains(&text),
-            "the overview names {text}"
-        );
+        assert!(html.contains(&text), "the overview names {text}");
     }
     assert!(count(&html, "main a") >= 3);
     let document = scraper::Html::parse_document(&html);
@@ -1003,7 +1032,9 @@ async fn every_link_on_the_overview_shows_the_ds_focus_ring() {
     for stop in document.select(&stops) {
         let classes = stop.value().attr("class").unwrap_or_default();
         assert!(
-            classes.split_whitespace().any(|class| class == "focus-ring"),
+            classes
+                .split_whitespace()
+                .any(|class| class == "focus-ring"),
             "falls back to the browser outline: {}",
             stop.html()
         );
@@ -1023,16 +1054,24 @@ async fn next_up_holds_nothing_that_is_already_past_due_grace_period_included() 
         .declare_bill(family, "Very Late Co", dec("49.41"), long_late)
         .await;
     let soon = s.bills.today() + chrono::Duration::days(4);
-    s.bills.declare_bill(family, "Soon Co", dec("30"), soon).await;
+    s.bills
+        .declare_bill(family, "Soon Co", dec("30"), soon)
+        .await;
 
     let html = body(s.client.get("/bills").await).await;
 
     // The Next up strip's items are the links of width w-36, each opening with its date. Past-due
     // cycles must not be among them; a late bill's later cycle may be.
     let next_up = links_in(&html, "a.w-36");
-    assert!(next_up.iter().any(|text| text.contains("Soon Co")), "{next_up:?}");
+    assert!(
+        next_up.iter().any(|text| text.contains("Soon Co")),
+        "{next_up:?}"
+    );
     let today = s.bills.today();
-    for late in [today - chrono::Duration::days(2), today - chrono::Duration::days(10)] {
+    for late in [
+        today - chrono::Duration::days(2),
+        today - chrono::Duration::days(10),
+    ] {
         let date = kernel::i18n::l_date(late, "short");
         assert!(
             !next_up.iter().any(|text| text.starts_with(&date)),
@@ -1067,7 +1106,10 @@ async fn the_drawer_is_the_whole_bill_actions_included() {
             .join("")
     };
     assert!(header.contains("Power Co"));
-    assert!(header.contains(&format!("/recurring_transactions/{}/toggle_status", bill.id)));
+    assert!(header.contains(&format!(
+        "/recurring_transactions/{}/toggle_status",
+        bill.id
+    )));
     assert!(header.contains(&format!("/recurring_transactions/{}\"", bill.id)));
     assert!(header.contains(&format!("/recurring_transactions/{}/edit", bill.id)));
     assert!(
@@ -1102,7 +1144,10 @@ async fn next_seven_days_counts_every_occurrence_across_the_month_end() {
 
     assert_eq!(StatusCode::OK, status(&response));
     let html = body(response).await;
-    assert!(html.contains("$50.00"), "both occurrences in the window are summed");
+    assert!(
+        html.contains("$50.00"),
+        "both occurrences in the window are summed"
+    );
     assert!(html.contains(&kernel::i18n::l_date(d(2026, 11, 4), "short")));
 }
 
@@ -1116,7 +1161,9 @@ async fn the_all_view_desktop_table_has_name_next_and_amount_columns() {}
 async fn the_all_view_lists_every_current_series_and_filters_compose() {
     let s = setup().await;
     let family = s.family;
-    s.bills.create_bill(family, "Alpha bill", dec("10"), |_| {}).await;
+    s.bills
+        .create_bill(family, "Alpha bill", dec("10"), |_| {})
+        .await;
     s.bills
         .create_bill(family, "Beta paused", dec("20"), |row| {
             row.status = RecurringStatus::Inactive;
@@ -1149,7 +1196,9 @@ async fn the_all_view_lists_every_current_series_and_filters_compose() {
 async fn the_all_view_hides_dismissed_bills_unless_the_dismissed_filter_asks_for_them() {
     let s = setup().await;
     let family = s.family;
-    s.bills.create_bill(family, "Live bill", dec("10"), |_| {}).await;
+    s.bills
+        .create_bill(family, "Live bill", dec("10"), |_| {})
+        .await;
     s.bills
         .create_bill(family, "Dismissed bill", dec("20"), |row| {
             row.status = RecurringStatus::Ended;
@@ -1159,7 +1208,11 @@ async fn the_all_view_hides_dismissed_bills_unless_the_dismissed_filter_asks_for
     let html = body(s.client.get("/bills?view=all").await).await;
     assert!(html.contains("Live bill"));
     assert!(!html.contains("Dismissed bill"));
-    assert!(has_text(&html, "select[name='q[status]'] option", &t("bills.all.current_bills")));
+    assert!(has_text(
+        &html,
+        "select[name='q[status]'] option",
+        &t("bills.all.current_bills")
+    ));
 
     let html = body(s.client.get("/bills?view=all&q%5Bstatus%5D=ended").await).await;
     assert!(html.contains("Dismissed bill"));
@@ -1210,7 +1263,10 @@ async fn the_all_view_dismissed_state_is_localized_in_german() {
         &kernel::i18n::t_in("de", "bills.all.current_bills")
     ));
     assert!(html.contains(&kernel::i18n::t_in("de", "bills.all.no_matches_title")));
-    assert!(html.contains(&kernel::i18n::t_in("de", "bills.all.dismissed_hidden_description")));
+    assert!(html.contains(&kernel::i18n::t_in(
+        "de",
+        "bills.all.dismissed_hidden_description"
+    )));
     assert!(has_text(
         &html,
         "a[href*='q%5Bstatus%5D=ended']",
@@ -1229,14 +1285,19 @@ async fn the_all_view_empty_state_is_localized_in_german() {
     assert_eq!(StatusCode::OK, status(&response));
     let html = body(response).await;
     assert!(html.contains(&kernel::i18n::t_in("de", "bills.all.no_matches_title")));
-    assert!(html.contains(&kernel::i18n::t_in("de", "bills.all.no_matches_description")));
+    assert!(html.contains(&kernel::i18n::t_in(
+        "de",
+        "bills.all.no_matches_description"
+    )));
 }
 
 #[tokio::test]
 async fn the_all_view_keeps_its_filters_on_one_card() {
     let s = setup().await;
     let family = s.family;
-    s.bills.create_bill(family, "Alpha bill", dec("10"), |_| {}).await;
+    s.bills
+        .create_bill(family, "Alpha bill", dec("10"), |_| {})
+        .await;
 
     let response = s.client.get("/bills?view=all").await;
 
@@ -1261,7 +1322,10 @@ async fn the_overview_and_all_views_offer_both_add_actions_and_income_opens_an_i
         let html = body(s.client.get(&path).await).await;
         let header = header_html(&html);
 
-        assert!(header.contains("href=\"/recurring_transactions/new\""), "{view}: a bill action");
+        assert!(
+            header.contains("href=\"/recurring_transactions/new\""),
+            "{view}: a bill action"
+        );
         assert!(
             header.contains("href=\"/recurring_transactions/new?income=true\""),
             "{view}: an income action in the menu"
@@ -1276,7 +1340,11 @@ async fn the_overview_and_all_views_offer_both_add_actions_and_income_opens_an_i
         )
         .await;
     assert_eq!(StatusCode::OK, status(&response));
-    assert!(body(response).await.contains(&t("recurring_transactions.new.income_title")));
+    assert!(
+        body(response)
+            .await
+            .contains(&t("recurring_transactions.new.income_title"))
+    );
 }
 
 /// The `header` element of a page, as HTML.
@@ -1302,7 +1370,11 @@ async fn opening_a_row_describes_that_rows_cycle_not_the_series_next_one() {
     let settled = s.bills.first_open_occurrence_of(bill.id).await;
     s.bills.allocate(&settled, dec("15.99")).await;
     let settled = s.bills.occurrence(settled.id).await;
-    assert_eq!(OccurrenceStatus::Paid, settled.status, "premise: the row is settled");
+    assert_eq!(
+        OccurrenceStatus::Paid,
+        settled.status,
+        "premise: the row is settled"
+    );
 
     let response = s
         .client
@@ -1393,7 +1465,9 @@ async fn the_bill_drawers_figure_leads_at_the_payment_drawers_size() {
 async fn the_overview_labels_things_with_one_eyebrow_style() {
     let s = setup().await;
     let family = s.family;
-    s.bills.create_bill(family, "Rent", dec("1200"), |_| {}).await;
+    s.bills
+        .create_bill(family, "Rent", dec("1200"), |_| {})
+        .await;
 
     let html = body(s.client.get("/bills").await).await;
     assert!(count(&html, "main .uppercase") >= 1);
@@ -1439,8 +1513,12 @@ async fn an_occurrence_id_from_another_bill_is_ignored() {
 async fn a_family_that_has_never_worked_with_bills_is_told_where_its_bills_came_from() {
     let s = setup().await;
     let family = s.family;
-    s.bills.create_bill(family, "Rent", dec("2150"), |_| {}).await;
-    s.bills.create_bill(family, "Streaming", dec("20"), |_| {}).await;
+    s.bills
+        .create_bill(family, "Rent", dec("2150"), |_| {})
+        .await;
+    s.bills
+        .create_bill(family, "Streaming", dec("20"), |_| {})
+        .await;
 
     let response = s.client.get("/bills").await;
 
@@ -1456,10 +1534,12 @@ async fn a_family_that_has_never_worked_with_bills_is_told_where_its_bills_came_
 async fn the_prompt_clears_itself_once_the_user_has_worked_with_bills() {
     let s = setup().await;
     let family = s.family;
-    let review = |count: i64| {
-        kernel::i18n::t_with("bills.index.detected_review", &[("count", &count)])
-    };
-    let detected = s.bills.create_bill(family, "Rent", dec("2150"), |_| {}).await;
+    let review =
+        |count: i64| kernel::i18n::t_with("bills.index.detected_review", &[("count", &count)]);
+    let detected = s
+        .bills
+        .create_bill(family, "Rent", dec("2150"), |_| {})
+        .await;
 
     let html = body(s.client.get("/bills").await).await;
     assert!(html.contains(&review(1)));
@@ -1467,7 +1547,12 @@ async fn the_prompt_clears_itself_once_the_user_has_worked_with_bills() {
     // Declaring a bill by hand.
     let declared = s
         .bills
-        .declare_bill(family, "Water", dec("45"), s.bills.today() + chrono::Duration::days(3))
+        .declare_bill(
+            family,
+            "Water",
+            dec("45"),
+            s.bills.today() + chrono::Duration::days(3),
+        )
         .await;
     let html = body(s.client.get("/bills").await).await;
     assert!(!html.contains(&review(1)));
@@ -1518,12 +1603,23 @@ async fn detected_income_and_savings_transfers_dont_raise_the_review_banner() {
 
     let html = body(s.client.get("/bills").await).await;
     assert!(html.contains(&t("bills.index.empty.title")));
-    assert!(!html.contains(&kernel::i18n::t_with("bills.index.detected_review", &[("count", &1)])));
-    assert!(!html.contains(&kernel::i18n::t_with("bills.index.detected_review", &[("count", &2)])));
+    assert!(!html.contains(&kernel::i18n::t_with(
+        "bills.index.detected_review",
+        &[("count", &1)]
+    )));
+    assert!(!html.contains(&kernel::i18n::t_with(
+        "bills.index.detected_review",
+        &[("count", &2)]
+    )));
 
-    s.bills.create_bill(family, "Rent", dec("2150"), |_| {}).await;
+    s.bills
+        .create_bill(family, "Rent", dec("2150"), |_| {})
+        .await;
     let html = body(s.client.get("/bills").await).await;
-    assert!(html.contains(&kernel::i18n::t_with("bills.index.detected_review", &[("count", &1)])));
+    assert!(html.contains(&kernel::i18n::t_with(
+        "bills.index.detected_review",
+        &[("count", &1)]
+    )));
 }
 
 #[tokio::test]
@@ -1543,8 +1639,14 @@ async fn an_overview_row_opens_its_bill_in_the_drawer_for_that_rows_cycle() {
 
     let html = body(s.client.get("/bills").await).await;
 
-    let href = format!("/bills/{}?display=drawer&occurrence={}", bill.id, occurrence.id);
-    assert_eq!(1, count(&html, &format!("a[data-turbo-frame=drawer][href='{href}']")));
+    let href = format!(
+        "/bills/{}?display=drawer&occurrence={}",
+        bill.id, occurrence.id
+    );
+    assert_eq!(
+        1,
+        count(&html, &format!("a[data-turbo-frame=drawer][href='{href}']"))
+    );
 }
 
 // Next up opens the same drawer as the row does, for the same cycle.
@@ -1560,7 +1662,10 @@ async fn a_next_up_item_opens_the_same_drawer_as_its_row() {
 
     let html = body(s.client.get("/bills").await).await;
 
-    let href = format!("/bills/{}?display=drawer&occurrence={}", bill.id, occurrence.id);
+    let href = format!(
+        "/bills/{}?display=drawer&occurrence={}",
+        bill.id, occurrence.id
+    );
     assert_eq!(
         2,
         count(&html, &format!("a[data-turbo-frame=drawer][href='{href}']")),
@@ -1587,7 +1692,10 @@ async fn a_bill_opens_in_the_drawer_and_tells_its_story_there() {
     assert_eq!(StatusCode::OK, status(&response));
     let html = body(response).await;
     assert!(has_text(&html, "turbo-frame#drawer dialog h2", "Rent"));
-    assert!(!html.contains("<html"), "the drawer renders frame-only, no layout");
+    assert!(
+        !html.contains("<html"),
+        "the drawer renders frame-only, no layout"
+    );
     assert!(!html.contains(&t("bills.detail.rules")));
     assert!(!html.contains(&t("bills.detail.key_metrics")));
 }
@@ -1600,7 +1708,12 @@ async fn a_pending_match_makes_the_drawers_verb_review() {
     let account = label("depository");
     let bill = s
         .bills
-        .declare_bill(family, "CITY WATER", dec("80"), s.bills.today() - chrono::Duration::days(3))
+        .declare_bill(
+            family,
+            "CITY WATER",
+            dec("80"),
+            s.bills.today() - chrono::Duration::days(3),
+        )
         .await;
     let occurrence = s.bills.first_open_occurrence_of(bill.id).await;
     let charge = p3::entry(
@@ -1682,8 +1795,14 @@ async fn a_bill_visited_directly_opens_over_the_overview() {
 
     assert_eq!(StatusCode::OK, status(&response));
     let html = body(response).await;
-    assert!(html.contains("id=\"drawer\""), "the drawer frame is on the page");
-    assert!(html.contains(&format!("/bills/{}?display=drawer&amp;occurrence={}", bill.id, occurrence.id)));
+    assert!(
+        html.contains("id=\"drawer\""),
+        "the drawer frame is on the page"
+    );
+    assert!(html.contains(&format!(
+        "/bills/{}?display=drawer&amp;occurrence={}",
+        bill.id, occurrence.id
+    )));
     assert!(html.contains(&t("bills.index.title")));
 }
 
@@ -1734,7 +1853,10 @@ async fn the_old_subscriptions_link_lands_on_all_bills_filtered() {
     let response = s.client.get("/bills?view=subscriptions").await;
 
     assert_eq!(StatusCode::FOUND, status(&response));
-    assert_eq!("/bills?q%5Bbill_type%5D=subscription&view=all", location(&response));
+    assert_eq!(
+        "/bills?q%5Bbill_type%5D=subscription&view=all",
+        location(&response)
+    );
 }
 
 #[tokio::test]
@@ -1749,10 +1871,19 @@ async fn filtering_all_bills_by_subscription_rolls_up_cost_and_lists_price_chang
         })
         .await;
     s.bills
-        .price_change_on(sub.id, months_before(s.bills.today(), 2), dec("19.99"), dec("24.99"), "detected")
+        .price_change_on(
+            sub.id,
+            months_before(s.bills.today(), 2),
+            dec("19.99"),
+            dec("24.99"),
+            "detected",
+        )
         .await;
 
-    let response = s.client.get("/bills?view=all&q%5Bbill_type%5D=subscription").await;
+    let response = s
+        .client
+        .get("/bills?view=all&q%5Bbill_type%5D=subscription")
+        .await;
 
     assert_eq!(StatusCode::OK, status(&response));
     let html = body(response).await;
@@ -1774,7 +1905,13 @@ async fn the_subscription_price_change_list_skips_dismissed_subscriptions() {
         })
         .await;
     s.bills
-        .price_change_on(active.id, months_before(s.bills.today(), 2), dec("19.99"), dec("24.99"), "detected")
+        .price_change_on(
+            active.id,
+            months_before(s.bills.today(), 2),
+            dec("19.99"),
+            dec("24.99"),
+            "detected",
+        )
         .await;
     let dismissed = s
         .bills
@@ -1784,10 +1921,21 @@ async fn the_subscription_price_change_list_skips_dismissed_subscriptions() {
         })
         .await;
     s.bills
-        .price_change_on(dismissed.id, months_before(s.bills.today(), 2), dec("7.99"), dec("9.99"), "detected")
+        .price_change_on(
+            dismissed.id,
+            months_before(s.bills.today(), 2),
+            dec("7.99"),
+            dec("9.99"),
+            "detected",
+        )
         .await;
 
-    let html = body(s.client.get("/bills?view=all&q%5Bbill_type%5D=subscription").await).await;
+    let html = body(
+        s.client
+            .get("/bills?view=all&q%5Bbill_type%5D=subscription")
+            .await,
+    )
+    .await;
 
     assert!(html.contains(&t("bills.all.subscription_price_changes")));
     assert!(html.contains("STREAMFLIX"));
@@ -1806,7 +1954,13 @@ async fn the_subscription_price_change_list_skips_other_bill_types() {
         })
         .await;
     s.bills
-        .price_change_on(sub.id, months_before(s.bills.today(), 2), dec("19.99"), dec("24.99"), "detected")
+        .price_change_on(
+            sub.id,
+            months_before(s.bills.today(), 2),
+            dec("19.99"),
+            dec("24.99"),
+            "detected",
+        )
         .await;
     let bill = s
         .bills
@@ -1815,10 +1969,21 @@ async fn the_subscription_price_change_list_skips_other_bill_types() {
         })
         .await;
     s.bills
-        .price_change_on(bill.id, months_before(s.bills.today(), 2), dec("40"), dec("45"), "detected")
+        .price_change_on(
+            bill.id,
+            months_before(s.bills.today(), 2),
+            dec("40"),
+            dec("45"),
+            "detected",
+        )
         .await;
 
-    let html = body(s.client.get("/bills?view=all&q%5Bbill_type%5D=subscription").await).await;
+    let html = body(
+        s.client
+            .get("/bills?view=all&q%5Bbill_type%5D=subscription")
+            .await,
+    )
+    .await;
 
     assert!(html.contains(&t("bills.all.subscription_price_changes")));
     assert!(html.contains("STREAMFLIX"));
@@ -1830,7 +1995,9 @@ async fn the_subscription_price_change_list_skips_other_bill_types() {
 async fn the_all_bills_filters_are_boxed_fields_like_the_search_beside_them() {
     let s = setup().await;
     let family = s.family;
-    s.bills.create_bill(family, "Rent", dec("1200"), |_| {}).await;
+    s.bills
+        .create_bill(family, "Rent", dec("1200"), |_| {})
+        .await;
 
     let html = body(s.client.get("/bills?view=all").await).await;
 
@@ -1886,11 +2053,17 @@ async fn trial_and_renewal_follow_the_bill_into_its_drawer() {
 
     assert!(html.contains(&kernel::i18n::t_with(
         "bills.detail.trial_chip",
-        &[("date", &kernel::i18n::l_date(s.bills.today() + chrono::Duration::days(5), "short"))]
+        &[(
+            "date",
+            &kernel::i18n::l_date(s.bills.today() + chrono::Duration::days(5), "short")
+        )]
     )));
     assert!(html.contains(&kernel::i18n::t_with(
         "bills.detail.renews_chip",
-        &[("date", &kernel::i18n::l_date(s.bills.today() + chrono::Duration::days(30), "short"))]
+        &[(
+            "date",
+            &kernel::i18n::l_date(s.bills.today() + chrono::Duration::days(30), "short")
+        )]
     )));
 }
 
@@ -1906,7 +2079,13 @@ async fn notices_surface_trials_renewals_and_price_changes() {
         })
         .await;
     s.bills
-        .price_change_on(sub.id, s.bills.today() - chrono::Duration::days(5), dec("19.99"), dec("24.99"), "detected")
+        .price_change_on(
+            sub.id,
+            s.bills.today() - chrono::Duration::days(5),
+            dec("19.99"),
+            dec("24.99"),
+            "detected",
+        )
         .await;
 
     let html = body(s.client.get("/bills").await).await;
@@ -1930,7 +2109,13 @@ async fn ended_and_income_series_raise_no_price_notice() {
         })
         .await;
     s.bills
-        .price_change_on(old.id, s.bills.today() - chrono::Duration::days(5), dec("15"), dec("20"), "detected")
+        .price_change_on(
+            old.id,
+            s.bills.today() - chrono::Duration::days(5),
+            dec("15"),
+            dec("20"),
+            "detected",
+        )
         .await;
     let payroll = s
         .bills
@@ -1939,7 +2124,13 @@ async fn ended_and_income_series_raise_no_price_notice() {
         })
         .await;
     s.bills
-        .price_change_on(payroll.id, s.bills.today() - chrono::Duration::days(5), dec("-2300"), dec("-2400"), "detected")
+        .price_change_on(
+            payroll.id,
+            s.bills.today() - chrono::Duration::days(5),
+            dec("-2300"),
+            dec("-2400"),
+            "detected",
+        )
         .await;
 
     let html = body(s.client.get("/bills").await).await;
@@ -2007,7 +2198,10 @@ async fn a_cancelled_but_still_scheduled_bill_says_so_with_the_action_that_stops
         "bills.cancelled_still_scheduled",
         &[("date", &kernel::i18n::l_date(cancelled, "short"))]
     )));
-    assert!(html.contains(&format!("/recurring_transactions/{}/toggle_status", bill.id)));
+    assert!(html.contains(&format!(
+        "/recurring_transactions/{}/toggle_status",
+        bill.id
+    )));
 }
 
 #[tokio::test]
@@ -2042,8 +2236,12 @@ async fn a_paused_bill_does_not_repeat_the_cancellation_notice() {
 async fn the_paid_from_account_is_quiet_when_every_bill_uses_the_same_one() {
     let s = setup().await;
     let family = s.family;
-    s.bills.create_bill(family, "Netflix", dec("15.99"), |_| {}).await;
-    s.bills.create_bill(family, "Spotify", dec("11.99"), |_| {}).await;
+    s.bills
+        .create_bill(family, "Netflix", dec("15.99"), |_| {})
+        .await;
+    s.bills
+        .create_bill(family, "Spotify", dec("11.99"), |_| {})
+        .await;
 
     let html = body(s.client.get("/bills").await).await;
 
@@ -2058,9 +2256,17 @@ async fn the_paid_from_account_is_quiet_when_every_bill_uses_the_same_one() {
 async fn the_paid_from_account_returns_as_soon_as_it_tells_rows_apart() {
     let s = setup().await;
     let family = s.family;
-    s.bills.create_bill(family, "Netflix", dec("15.99"), |_| {}).await;
     s.bills
-        .create_bill_on(family, "Amex bill", dec("40"), Some(label("credit_card")), |_| {})
+        .create_bill(family, "Netflix", dec("15.99"), |_| {})
+        .await;
+    s.bills
+        .create_bill_on(
+            family,
+            "Amex bill",
+            dec("40"),
+            Some(label("credit_card")),
+            |_| {},
+        )
         .await;
 
     let html = body(s.client.get("/bills").await).await;
@@ -2086,7 +2292,10 @@ async fn autopay_reads_on_the_bills_line_rather_than_in_the_action_slot() {
 
     let html = body(s.client.get("/bills").await).await;
     assert!(html.contains(&t("recurring_transactions.pay_action.autopay")));
-    assert!(!html.contains("refresh-cw"), "autopay is a state; the row's action belongs to a verb");
+    assert!(
+        !html.contains("refresh-cw"),
+        "autopay is a state; the row's action belongs to a verb"
+    );
     assert!(
         !html.contains("https://example.com/pay"),
         "an autopay bill on schedule needs nothing from you, so its row offers no portal"
@@ -2098,7 +2307,10 @@ async fn autopay_reads_on_the_bills_line_rather_than_in_the_action_slot() {
             .await,
     )
     .await;
-    assert!(html.contains("https://example.com/pay"), "the portal stays one tap away");
+    assert!(
+        html.contains("https://example.com/pay"),
+        "the portal stays one tap away"
+    );
 }
 
 #[tokio::test]
@@ -2113,7 +2325,10 @@ async fn a_bill_you_paused_is_findable_under_paused() {
     let bill = s.bills.create_bill(family, "Gym", dec("40"), |_| {}).await;
     let response = s
         .client
-        .post(&format!("/recurring_transactions/{}/toggle_status", bill.id), "")
+        .post(
+            &format!("/recurring_transactions/{}/toggle_status", bill.id),
+            "",
+        )
         .await;
     assert!(status(&response).is_redirection());
     assert_eq!(
@@ -2124,7 +2339,10 @@ async fn a_bill_you_paused_is_findable_under_paused() {
 
     let html = body(s.client.get("/bills?view=all&q%5Bstatus%5D=paused").await).await;
 
-    assert!(html.contains("Gym"), "the filter has to ask for what the button actually writes");
+    assert!(
+        html.contains("Gym"),
+        "the filter has to ask for what the button actually writes"
+    );
 }
 
 #[tokio::test]
@@ -2133,7 +2351,10 @@ async fn the_word_for_a_paused_bill_is_the_same_everywhere_the_user_sees_it() {
     let family = s.family;
     let bill = s.bills.create_bill(family, "Gym", dec("40"), |_| {}).await;
     s.client
-        .post(&format!("/recurring_transactions/{}/toggle_status", bill.id), "")
+        .post(
+            &format!("/recurring_transactions/{}/toggle_status", bill.id),
+            "",
+        )
         .await;
 
     // The badge, the filter option and the confirmation all have to agree. "Pause" stays the verb on the
@@ -2179,19 +2400,41 @@ async fn notices_lead_with_what_is_still_actionable_not_with_what_is_oldest() {
         .await;
     let big = s.bills.create_bill(family, "Gym", dec("90"), |_| {}).await;
     s.bills
-        .price_change_on(big.id, today - chrono::Duration::days(20), dec("90"), dec("200"), "detected")
+        .price_change_on(
+            big.id,
+            today - chrono::Duration::days(20),
+            dec("90"),
+            dec("200"),
+            "detected",
+        )
         .await;
-    let small = s.bills.create_bill(family, "Power", dec("60"), |_| {}).await;
+    let small = s
+        .bills
+        .create_bill(family, "Power", dec("60"), |_| {})
+        .await;
     s.bills
-        .price_change_on(small.id, today - chrono::Duration::days(30), dec("60"), dec("61"), "detected")
+        .price_change_on(
+            small.id,
+            today - chrono::Duration::days(30),
+            dec("60"),
+            dec("61"),
+            "detected",
+        )
         .await;
 
     let html = body(s.client.get("/bills").await).await;
 
     let trial_at = html.find("Streamflix").expect("the trial is noticed");
-    let big_at = html.find("Gym changed price").expect("the big change is noticed");
-    let small_at = html.find("Power changed price").expect("the small change is noticed");
-    assert!(trial_at < small_at, "a trial converting tomorrow must outrank a month-old $1 rise");
+    let big_at = html
+        .find("Gym changed price")
+        .expect("the big change is noticed");
+    let small_at = html
+        .find("Power changed price")
+        .expect("the small change is noticed");
+    assert!(
+        trial_at < small_at,
+        "a trial converting tomorrow must outrank a month-old $1 rise"
+    );
     assert!(big_at < small_at, "a 122% rise must outrank a 2% one");
 }
 
@@ -2209,7 +2452,12 @@ async fn small_changes_collapse_rather_than_pushing_the_worklist_down() {
     for i in 0..3i64 {
         let quiet = s
             .bills
-            .create_bill(family, &format!("Utility {i}"), dec(&format!("{}", 60 + i)), |_| {})
+            .create_bill(
+                family,
+                &format!("Utility {i}"),
+                dec(&format!("{}", 60 + i)),
+                |_| {},
+            )
             .await;
         s.bills
             .price_change_on(
@@ -2225,7 +2473,10 @@ async fn small_changes_collapse_rather_than_pushing_the_worklist_down() {
     let html = body(s.client.get("/bills").await).await;
 
     assert!(
-        html.contains(&kernel::i18n::t_with("bills.index.notices_routine", &[("count", &3)])),
+        html.contains(&kernel::i18n::t_with(
+            "bills.index.notices_routine",
+            &[("count", &3)]
+        )),
         "the quiet ones collapse behind a count"
     );
     // Collapsed, not dropped: a hidden notice is still a dead end.
@@ -2250,7 +2501,9 @@ async fn the_overview_leads_with_the_bills_late_ones_first_then_the_queues_and_t
             row.trial_ends_on = Some(today + chrono::Duration::days(1));
         })
         .await;
-    s.bills.create_bill(family, "Rent", dec("1200"), |_| {}).await;
+    s.bills
+        .create_bill(family, "Rent", dec("1200"), |_| {})
+        .await;
     let overdue_day = today - chrono::Duration::days(10);
     s.bills
         .create_bill(family, "Late bill", dec("75"), |row| {
@@ -2261,7 +2514,12 @@ async fn the_overview_leads_with_the_bills_late_ones_first_then_the_queues_and_t
         .await;
     let water = s
         .bills
-        .declare_bill(family, "CITY WATER", dec("80"), today - chrono::Duration::days(3))
+        .declare_bill(
+            family,
+            "CITY WATER",
+            dec("80"),
+            today - chrono::Duration::days(3),
+        )
         .await;
     let occurrence = s.bills.first_open_occurrence_of(water.id).await;
     let charge = p3::entry(
@@ -2293,11 +2551,17 @@ async fn the_overview_leads_with_the_bills_late_ones_first_then_the_queues_and_t
     ];
     let positions: Vec<usize> = order
         .iter()
-        .map(|heading| html.find(heading.as_str()).unwrap_or_else(|| panic!("missing section {heading}")))
+        .map(|heading| {
+            html.find(heading.as_str())
+                .unwrap_or_else(|| panic!("missing section {heading}"))
+        })
         .collect();
     let mut sorted = positions.clone();
     sorted.sort_unstable();
-    assert_eq!(sorted, positions, "the sections lead in the order: {order:?}");
+    assert_eq!(
+        sorted, positions,
+        "the sections lead in the order: {order:?}"
+    );
 }
 
 #[tokio::test]
@@ -2306,7 +2570,13 @@ async fn a_price_notice_says_how_big_the_change_was() {
     let family = s.family;
     let gym = s.bills.create_bill(family, "Gym", dec("90"), |_| {}).await;
     s.bills
-        .price_change_on(gym.id, s.bills.today() - chrono::Duration::days(5), dec("90"), dec("200"), "detected")
+        .price_change_on(
+            gym.id,
+            s.bills.today() - chrono::Duration::days(5),
+            dec("90"),
+            dec("200"),
+            "detected",
+        )
         .await;
 
     let html = body(s.client.get("/bills").await).await;
@@ -2326,7 +2596,13 @@ async fn among_changes_of_equal_weight_the_most_recent_leads() {
     for (name, days) in [("Oldest", 30), ("Middle", 20), ("Newest", 5)] {
         let bill = s.bills.create_bill(family, name, dec("60"), |_| {}).await;
         s.bills
-            .price_change_on(bill.id, today - chrono::Duration::days(days), dec("60"), dec("61"), "detected")
+            .price_change_on(
+                bill.id,
+                today - chrono::Duration::days(days),
+                dec("60"),
+                dec("61"),
+                "detected",
+            )
             .await;
     }
 
@@ -2341,7 +2617,10 @@ async fn among_changes_of_equal_weight_the_most_recent_leads() {
         .collect();
     let mut sorted = positions.clone();
     sorted.sort_unstable();
-    assert_eq!(sorted, positions, "equally small changes should read newest first");
+    assert_eq!(
+        sorted, positions,
+        "equally small changes should read newest first"
+    );
 }
 
 // --- Onboarding: detection from the Bills page ---
@@ -2362,7 +2641,10 @@ async fn empty_page_with_transaction_history_offers_detection_beside_add_bill() 
 
     let html = body(s.client.get("/bills").await).await;
 
-    assert!(html.contains("/bills/detect"), "detection is offered on the empty page");
+    assert!(
+        html.contains("/bills/detect"),
+        "detection is offered on the empty page"
+    );
     assert!(html.contains(&t("bills.index.empty.action")));
 }
 
@@ -2458,7 +2740,10 @@ async fn detect_refuses_get() {
 async fn index_materializes_occurrences_for_an_upgraded_instance() {
     let s = setup().await;
     let family = s.family;
-    let bill = s.bills.create_bill(family, "Rent", dec("1200"), |_| {}).await;
+    let bill = s
+        .bills
+        .create_bill(family, "Rent", dec("1200"), |_| {})
+        .await;
     s.bills.clear_occurrences(bill.id).await;
 
     let html = body(s.client.get("/bills").await).await;
@@ -2517,7 +2802,10 @@ async fn a_page_of_only_paused_bills_shows_the_dormant_section_without_the_month
         })
         .await;
     s.bills.mark_inactive(bill.id).await;
-    assert!(s.bills.has_open_occurrence(bill.id).await, "the paused bill keeps its overdue occurrence");
+    assert!(
+        s.bills.has_open_occurrence(bill.id).await,
+        "the paused bill keeps its overdue occurrence"
+    );
 
     let html = body(s.client.get("/bills").await).await;
 
@@ -2556,7 +2844,10 @@ async fn a_page_of_only_bills_due_after_this_month_keeps_the_month_pulse() {
 async fn a_page_whose_only_pulse_row_is_a_paid_one_keeps_the_month_pulse() {
     let s = setup().await;
     let family = s.family;
-    let bill = s.bills.create_bill(family, "Water Co", dec("30"), |_| {}).await;
+    let bill = s
+        .bills
+        .create_bill(family, "Water Co", dec("30"), |_| {})
+        .await;
     let settled = s.bills.first_open_occurrence_of(bill.id).await;
     let entry = p3::entry(
         &s.bills.db,
@@ -2578,7 +2869,10 @@ async fn a_page_whose_only_pulse_row_is_a_paid_one_keeps_the_month_pulse() {
     )
     .await
     .expect("allocation recorded");
-    assert_eq!(OccurrenceStatus::Paid, s.bills.occurrence(settled.id).await.status);
+    assert_eq!(
+        OccurrenceStatus::Paid,
+        s.bills.occurrence(settled.id).await.status
+    );
     // Paused after paying, so nothing is open: the paid row is all the pulse has.
     s.bills.mark_inactive(bill.id).await;
 
@@ -2591,7 +2885,10 @@ async fn a_page_whose_only_pulse_row_is_a_paid_one_keeps_the_month_pulse() {
 async fn a_page_whose_only_pulse_row_is_paid_and_paused_shows_no_paused_section() {
     let s = setup().await;
     let family = s.family;
-    let bill = s.bills.create_bill(family, "Water Co", dec("30"), |_| {}).await;
+    let bill = s
+        .bills
+        .create_bill(family, "Water Co", dec("30"), |_| {})
+        .await;
     let settled = s.bills.first_open_occurrence_of(bill.id).await;
     let entry = p3::entry(
         &s.bills.db,
@@ -2603,9 +2900,16 @@ async fn a_page_whose_only_pulse_row_is_paid_and_paused_shows_no_paused_section(
         None,
     )
     .await;
-    p3::allocate(&s.bills.db, family, settled.id, Some(entry.id), Some(dec("30")), None)
-        .await
-        .expect("allocation recorded");
+    p3::allocate(
+        &s.bills.db,
+        family,
+        settled.id,
+        Some(entry.id),
+        Some(dec("30")),
+        None,
+    )
+    .await
+    .expect("allocation recorded");
     s.bills.mark_inactive(bill.id).await;
 
     let html = body(s.client.get("/bills").await).await;
@@ -2643,8 +2947,26 @@ async fn detect_counts_only_bills_not_income_it_found() {
     let family = s.family;
     let today = s.bills.today();
     for i in 0..3 {
-        p3::entry(&s.bills.db, label("depository"), months_before(today, i), dec("40"), "GYM MEMBERSHIP", None, None).await;
-        p3::entry(&s.bills.db, label("depository"), months_before(today, i), dec("-2500"), "ACME PAYROLL", None, None).await;
+        p3::entry(
+            &s.bills.db,
+            label("depository"),
+            months_before(today, i),
+            dec("40"),
+            "GYM MEMBERSHIP",
+            None,
+            None,
+        )
+        .await;
+        p3::entry(
+            &s.bills.db,
+            label("depository"),
+            months_before(today, i),
+            dec("-2500"),
+            "ACME PAYROLL",
+            None,
+            None,
+        )
+        .await;
     }
 
     let response = s.client.post("/bills/detect", "").await;
@@ -2671,10 +2993,34 @@ async fn a_pre_existing_income_suggestion_stays_out_of_the_payment_review_queue(
     let s = setup().await;
     let family = s.family;
     let payday = s.bills.today() - chrono::Duration::days(3);
-    let income = s.bills.declare_income(family, "ACME PAYROLL", dec("-1840"), payday).await;
-    let bill = s.bills.declare_bill(family, "CITY WATER", dec("80"), payday).await;
-    let deposit = p3::entry(&s.bills.db, label("depository"), payday, dec("-1900"), "ACME PAYROLL", None, None).await;
-    let charge = p3::entry(&s.bills.db, label("depository"), payday, dec("85.50"), "CITY WATER", None, None).await;
+    let income = s
+        .bills
+        .declare_income(family, "ACME PAYROLL", dec("-1840"), payday)
+        .await;
+    let bill = s
+        .bills
+        .declare_bill(family, "CITY WATER", dec("80"), payday)
+        .await;
+    let deposit = p3::entry(
+        &s.bills.db,
+        label("depository"),
+        payday,
+        dec("-1900"),
+        "ACME PAYROLL",
+        None,
+        None,
+    )
+    .await;
+    let charge = p3::entry(
+        &s.bills.db,
+        label("depository"),
+        payday,
+        dec("85.50"),
+        "CITY WATER",
+        None,
+        None,
+    )
+    .await;
     for (series, entry) in [(income.id, deposit.id), (bill.id, charge.id)] {
         let occurrence = s.bills.first_open_occurrence_of(series).await;
         p3::suggest(&s.bills.db, family, occurrence.id, entry).await;
@@ -2698,9 +3044,21 @@ async fn a_suggestion_against_an_ended_bill_stays_out_of_the_payment_review_queu
     let s = setup().await;
     let family = s.family;
     let due = s.bills.today() - chrono::Duration::days(3);
-    let bill = s.bills.declare_bill(family, "OLD GYM", dec("40"), due).await;
+    let bill = s
+        .bills
+        .declare_bill(family, "OLD GYM", dec("40"), due)
+        .await;
     let occurrence = s.bills.first_open_occurrence_of(bill.id).await;
-    let charge = p3::entry(&s.bills.db, label("depository"), due, dec("40"), "OLD GYM", None, None).await;
+    let charge = p3::entry(
+        &s.bills.db,
+        label("depository"),
+        due,
+        dec("40"),
+        "OLD GYM",
+        None,
+        None,
+    )
+    .await;
     p3::suggest(&s.bills.db, family, occurrence.id, charge.id).await;
     sqlx::query("UPDATE recurring_transactions SET status = 'ended' WHERE id = $1")
         .bind(bill.id)
@@ -2727,9 +3085,21 @@ async fn a_suggestion_against_a_skipped_occurrence_from_last_month_stays_out_of_
     let first = today.with_day(1).expect("first of month");
     s.bills.travel_to(first + chrono::Duration::days(9));
     let due = first - chrono::Duration::days(10);
-    let bill = s.bills.declare_bill(family, "SKIPPED GYM", dec("40"), due).await;
+    let bill = s
+        .bills
+        .declare_bill(family, "SKIPPED GYM", dec("40"), due)
+        .await;
     let occurrence = s.bills.first_open_occurrence_of(bill.id).await;
-    let charge = p3::entry(&s.bills.db, label("depository"), due, dec("40"), "SKIPPED GYM", None, None).await;
+    let charge = p3::entry(
+        &s.bills.db,
+        label("depository"),
+        due,
+        dec("40"),
+        "SKIPPED GYM",
+        None,
+        None,
+    )
+    .await;
     p3::suggest(&s.bills.db, family, occurrence.id, charge.id).await;
     feat_recurring::engine::occurrence::skip(&s.bills.db, family, occurrence.id, s.bills.clock())
         .await
@@ -2756,9 +3126,21 @@ async fn a_suggestion_against_next_months_bill_paid_early_stays_out_of_this_mont
         .expect("end of month");
     s.bills.travel_to(end_of_month);
     let due = end_of_month + chrono::Duration::days(1);
-    let bill = s.bills.declare_bill(family, "EARLY GYM", dec("40"), due).await;
+    let bill = s
+        .bills
+        .declare_bill(family, "EARLY GYM", dec("40"), due)
+        .await;
     let occurrence = s.bills.first_open_occurrence_of(bill.id).await;
-    let charge = p3::entry(&s.bills.db, label("depository"), end_of_month, dec("40"), "EARLY GYM", None, None).await;
+    let charge = p3::entry(
+        &s.bills.db,
+        label("depository"),
+        end_of_month,
+        dec("40"),
+        "EARLY GYM",
+        None,
+        None,
+    )
+    .await;
     p3::suggest(&s.bills.db, family, occurrence.id, charge.id).await;
     s.bills.pay(&occurrence).await;
 
@@ -2791,11 +3173,28 @@ fn manage_payments_count(html: &str) -> usize {
 #[tokio::test]
 async fn an_open_cycles_drawer_offers_manage_payments_for_the_latest_settled_cycle() {
     let s = setup().await;
-    let bill = s.bills.declare_bill(s.family, "Power Co", dec("80"), s.bills.today() + chrono::Duration::days(5)).await;
+    let bill = s
+        .bills
+        .declare_bill(
+            s.family,
+            "Power Co",
+            dec("80"),
+            s.bills.today() + chrono::Duration::days(5),
+        )
+        .await;
     let settled = settle_past_cycle(&s, &bill, 2, dec("78.50")).await;
-    assert_eq!(OccurrenceStatus::Scheduled, s.bills.first_open_occurrence_of(bill.id).await.status, "premise: the drawer shows the next open cycle");
+    assert_eq!(
+        OccurrenceStatus::Scheduled,
+        s.bills.first_open_occurrence_of(bill.id).await.status,
+        "premise: the drawer shows the next open cycle"
+    );
 
-    let html = body(s.client.get_frame(&format!("/bills/{}?display=drawer", bill.id)).await).await;
+    let html = body(
+        s.client
+            .get_frame(&format!("/bills/{}?display=drawer", bill.id))
+            .await,
+    )
+    .await;
 
     assert!(html.contains(&format!("/recurring_occurrences/{}", settled.id)));
     assert!(manage_payments_count(&html) >= 1);
@@ -2804,11 +3203,24 @@ async fn an_open_cycles_drawer_offers_manage_payments_for_the_latest_settled_cyc
 #[tokio::test]
 async fn the_latest_settled_cycle_is_the_one_manage_payments_opens() {
     let s = setup().await;
-    let bill = s.bills.declare_bill(s.family, "Power Co", dec("80"), s.bills.today() + chrono::Duration::days(5)).await;
+    let bill = s
+        .bills
+        .declare_bill(
+            s.family,
+            "Power Co",
+            dec("80"),
+            s.bills.today() + chrono::Duration::days(5),
+        )
+        .await;
     settle_past_cycle(&s, &bill, 3, dec("79")).await;
     let latest = settle_past_cycle(&s, &bill, 2, dec("78.50")).await;
 
-    let html = body(s.client.get_frame(&format!("/bills/{}?display=drawer", bill.id)).await).await;
+    let html = body(
+        s.client
+            .get_frame(&format!("/bills/{}?display=drawer", bill.id))
+            .await,
+    )
+    .await;
 
     assert!(html.contains(&format!("/recurring_occurrences/{}", latest.id)));
 }
@@ -2823,7 +3235,12 @@ async fn skipped_and_missed_cycles_still_offer_the_latest_settled_payment() {
     ] {
         let bill = s
             .bills
-            .declare_bill(s.family, &format!("Power Co {closing}"), dec("80"), s.bills.today() + chrono::Duration::days(5))
+            .declare_bill(
+                s.family,
+                &format!("Power Co {closing}"),
+                dec("80"),
+                s.bills.today() + chrono::Duration::days(5),
+            )
             .await;
         let settled = settle_past_cycle(&s, &bill, 2, dec("80")).await;
         for open in sqlx::query_scalar::<_, Uuid>(
@@ -2839,9 +3256,17 @@ async fn skipped_and_missed_cycles_still_offer_the_latest_settled_payment() {
                 .expect("cycle closed");
         }
 
-        let html = body(s.client.get_frame(&format!("/bills/{}?display=drawer", bill.id)).await).await;
+        let html = body(
+            s.client
+                .get_frame(&format!("/bills/{}?display=drawer", bill.id))
+                .await,
+        )
+        .await;
 
-        assert!(html.contains(&format!("/recurring_occurrences/{}", settled.id)), "{closing} cycle still offers the payment");
+        assert!(
+            html.contains(&format!("/recurring_occurrences/{}", settled.id)),
+            "{closing} cycle still offers the payment"
+        );
     }
 }
 
@@ -2849,7 +3274,15 @@ async fn skipped_and_missed_cycles_still_offer_the_latest_settled_payment() {
 #[tokio::test]
 async fn a_settled_payment_older_than_the_history_window_is_still_offered() {
     let s = setup().await;
-    let bill = s.bills.declare_bill(s.family, "Power Co", dec("80"), s.bills.today() + chrono::Duration::days(5)).await;
+    let bill = s
+        .bills
+        .declare_bill(
+            s.family,
+            "Power Co",
+            dec("80"),
+            s.bills.today() + chrono::Duration::days(5),
+        )
+        .await;
     let settled = settle_past_cycle(&s, &bill, 18, dec("80")).await;
     for due in (0..13).map(|i| months_before(s.bills.today(), i)) {
         let cycle = s.bills.insert_cycle(&bill, due).await;
@@ -2858,7 +3291,12 @@ async fn a_settled_payment_older_than_the_history_window_is_still_offered() {
             .expect("cycle skipped");
     }
 
-    let html = body(s.client.get_frame(&format!("/bills/{}?display=drawer", bill.id)).await).await;
+    let html = body(
+        s.client
+            .get_frame(&format!("/bills/{}?display=drawer", bill.id))
+            .await,
+    )
+    .await;
 
     assert!(html.contains(&format!("/recurring_occurrences/{}", settled.id)));
 }
@@ -2867,12 +3305,23 @@ async fn a_settled_payment_older_than_the_history_window_is_still_offered() {
 #[tokio::test]
 async fn the_drawer_does_not_repeat_manage_payments_when_it_already_shows_the_settled_cycle() {
     let s = setup().await;
-    let bill = s.bills.declare_bill(s.family, "Power Co", dec("80"), s.bills.today() + chrono::Duration::days(5)).await;
+    let bill = s
+        .bills
+        .declare_bill(
+            s.family,
+            "Power Co",
+            dec("80"),
+            s.bills.today() + chrono::Duration::days(5),
+        )
+        .await;
     let settled = settle_past_cycle(&s, &bill, 2, dec("78.50")).await;
 
     let html = body(
         s.client
-            .get_frame(&format!("/bills/{}?display=drawer&occurrence={}", bill.id, settled.id))
+            .get_frame(&format!(
+                "/bills/{}?display=drawer&occurrence={}",
+                bill.id, settled.id
+            ))
             .await,
     )
     .await;
@@ -2883,9 +3332,22 @@ async fn the_drawer_does_not_repeat_manage_payments_when_it_already_shows_the_se
 #[tokio::test]
 async fn a_bill_with_no_settled_payment_offers_no_manage_payments_action() {
     let s = setup().await;
-    let bill = s.bills.declare_bill(s.family, "Power Co", dec("80"), s.bills.today() + chrono::Duration::days(5)).await;
+    let bill = s
+        .bills
+        .declare_bill(
+            s.family,
+            "Power Co",
+            dec("80"),
+            s.bills.today() + chrono::Duration::days(5),
+        )
+        .await;
 
-    let html = body(s.client.get_frame(&format!("/bills/{}?display=drawer", bill.id)).await).await;
+    let html = body(
+        s.client
+            .get_frame(&format!("/bills/{}?display=drawer", bill.id))
+            .await,
+    )
+    .await;
 
     assert_eq!(0, manage_payments_count(&html));
 }
@@ -2894,12 +3356,34 @@ async fn a_bill_with_no_settled_payment_offers_no_manage_payments_action() {
 #[tokio::test]
 async fn a_suggested_allocation_does_not_create_a_manage_payments_action() {
     let s = setup().await;
-    let bill = s.bills.declare_bill(s.family, "Power Co", dec("80"), s.bills.today() + chrono::Duration::days(5)).await;
+    let bill = s
+        .bills
+        .declare_bill(
+            s.family,
+            "Power Co",
+            dec("80"),
+            s.bills.today() + chrono::Duration::days(5),
+        )
+        .await;
     let occurrence = s.bills.first_open_occurrence_of(bill.id).await;
-    let charge = p3::entry(&s.bills.db, label("depository"), occurrence.due_on, dec("80"), "POWER CO", None, None).await;
+    let charge = p3::entry(
+        &s.bills.db,
+        label("depository"),
+        occurrence.due_on,
+        dec("80"),
+        "POWER CO",
+        None,
+        None,
+    )
+    .await;
     p3::suggest(&s.bills.db, s.family, occurrence.id, charge.id).await;
 
-    let html = body(s.client.get_frame(&format!("/bills/{}?display=drawer", bill.id)).await).await;
+    let html = body(
+        s.client
+            .get_frame(&format!("/bills/{}?display=drawer", bill.id))
+            .await,
+    )
+    .await;
 
     assert_eq!(0, manage_payments_count(&html));
 }
@@ -2908,7 +3392,15 @@ async fn a_suggested_allocation_does_not_create_a_manage_payments_action() {
 #[tokio::test]
 async fn a_settled_cycle_with_no_confirmed_allocation_offers_no_manage_payments_action() {
     let s = setup().await;
-    let bill = s.bills.declare_bill(s.family, "Power Co", dec("80"), s.bills.today() + chrono::Duration::days(5)).await;
+    let bill = s
+        .bills
+        .declare_bill(
+            s.family,
+            "Power Co",
+            dec("80"),
+            s.bills.today() + chrono::Duration::days(5),
+        )
+        .await;
     let settled = settle_past_cycle(&s, &bill, 2, dec("78.50")).await;
     sqlx::query("DELETE FROM recurring_allocations WHERE recurring_occurrence_id = $1")
         .bind(settled.id)
@@ -2916,7 +3408,12 @@ async fn a_settled_cycle_with_no_confirmed_allocation_offers_no_manage_payments_
         .await
         .expect("allocations unlinked");
 
-    let html = body(s.client.get_frame(&format!("/bills/{}?display=drawer", bill.id)).await).await;
+    let html = body(
+        s.client
+            .get_frame(&format!("/bills/{}?display=drawer", bill.id))
+            .await,
+    )
+    .await;
 
     assert_eq!(0, manage_payments_count(&html));
 }
@@ -2925,17 +3422,26 @@ async fn a_settled_cycle_with_no_confirmed_allocation_offers_no_manage_payments_
 #[tokio::test]
 async fn a_bill_visited_directly_opens_over_the_all_view_it_names() {
     let s = setup().await;
-    let bill = s.bills.create_bill(s.family, "Power Co", dec("80"), |_| {}).await;
+    let bill = s
+        .bills
+        .create_bill(s.family, "Power Co", dec("80"), |_| {})
+        .await;
     let occurrence = s.bills.first_open_occurrence_of(bill.id).await;
 
     let html = body(
         s.client
-            .get(&format!("/bills/{}?view=all&occurrence={}", bill.id, occurrence.id))
+            .get(&format!(
+                "/bills/{}?view=all&occurrence={}",
+                bill.id, occurrence.id
+            ))
             .await,
     )
     .await;
 
-    assert!(html.contains("id=\"drawer\""), "the drawer frame is on the All view");
+    assert!(
+        html.contains("id=\"drawer\""),
+        "the drawer frame is on the All view"
+    );
     assert!(html.contains(&format!(
         "/bills/{}?display=drawer&amp;occurrence={}",
         bill.id, occurrence.id
@@ -2948,7 +3454,8 @@ async fn detect_on_an_upgraded_instance_reconstructs_paid_history() {
     let s = setup().await;
     let family = s.family;
     let today = s.bills.today();
-    let last_month_ninth = months_before(today.with_day(1).expect("first"), 1) + chrono::Duration::days(8);
+    let last_month_ninth =
+        months_before(today.with_day(1).expect("first"), 1) + chrono::Duration::days(8);
     let bill = s
         .bills
         .create_bill(family, "CITY WATER", dec("80"), |row| {
@@ -2959,7 +3466,16 @@ async fn detect_on_an_upgraded_instance_reconstructs_paid_history() {
                 .expect("next month");
         })
         .await;
-    p3::entry(&s.bills.db, label("depository"), last_month_ninth, dec("80"), "CITY WATER", None, None).await;
+    p3::entry(
+        &s.bills.db,
+        label("depository"),
+        last_month_ninth,
+        dec("80"),
+        "CITY WATER",
+        None,
+        None,
+    )
+    .await;
     s.bills.clear_occurrences(bill.id).await;
 
     s.client.post("/bills/detect", "").await;
@@ -2972,7 +3488,10 @@ async fn detect_on_an_upgraded_instance_reconstructs_paid_history() {
     .fetch_one(&*s.bills.db)
     .await
     .expect("paid counted");
-    assert_eq!(1, paid, "the first-run backfill closes history a real entry anchors");
+    assert_eq!(
+        1, paid,
+        "the first-run backfill closes history a real entry anchors"
+    );
 }
 
 #[tokio::test]
@@ -3001,7 +3520,10 @@ async fn overdue_bills_are_lifted_out_of_the_month_list_into_their_own_section()
         .find("Late bill")
         .map(|offset| attention_at + offset)
         .expect("the late bill is listed");
-    assert!(attention_at < late_at, "the late bill belongs under Needs attention");
+    assert!(
+        attention_at < late_at,
+        "the late bill belongs under Needs attention"
+    );
     if let Some(month_at) = month_at {
         assert!(late_at < month_at, "and above This month, not inside it");
     }
@@ -3028,8 +3550,14 @@ async fn the_all_view_filters_by_payment_state_not_just_lifecycle() {
     // The filter is only meaningful if the fixtures are in the states it sorts by.
     let late_open = s.bills.first_open_occurrence_of(late.id).await;
     let future_open = s.bills.first_open_occurrence_of(upcoming.id).await;
-    assert!(late_open.due_on < s.bills.today(), "Late Co must actually be overdue");
-    assert!(future_open.due_on >= s.bills.today(), "Future Co must not be");
+    assert!(
+        late_open.due_on < s.bills.today(),
+        "Late Co must actually be overdue"
+    );
+    assert!(
+        future_open.due_on >= s.bills.today(),
+        "Future Co must not be"
+    );
 
     let response = s.client.get("/bills?view=all&q%5Bstatus%5D=overdue").await;
 
@@ -3040,7 +3568,10 @@ async fn the_all_view_filters_by_payment_state_not_just_lifecycle() {
 
     let response = s.client.get("/bills?view=all&q%5Bstatus%5D=paused").await;
     assert_eq!(StatusCode::OK, status(&response));
-    assert!(!body(response).await.contains("Late Co"), "lifecycle filtering still works");
+    assert!(
+        !body(response).await.contains("Late Co"),
+        "lifecycle filtering still works"
+    );
 }
 
 #[tokio::test]
@@ -3151,7 +3682,10 @@ async fn index_still_totals_what_it_can_when_a_rate_is_missing() {
     assert_eq!(StatusCode::OK, status(&response));
     let html = body(response).await;
     assert!(html.contains("Unconvertible bill"));
-    assert!(html.contains(&kernel::i18n::t_with("bills.index.unconvertible", &[("count", &1)])));
+    assert!(html.contains(&kernel::i18n::t_with(
+        "bills.index.unconvertible",
+        &[("count", &1)]
+    )));
 }
 
 #[tokio::test]
@@ -3188,7 +3722,13 @@ async fn index_shows_the_account_a_bill_is_paid_from_and_its_notes() {
         })
         .await;
     s.bills
-        .create_bill_on(family, "Card bill", dec("25"), Some(label("credit_card")), |_| {})
+        .create_bill_on(
+            family,
+            "Card bill",
+            dec("25"),
+            Some(label("credit_card")),
+            |_| {},
+        )
         .await;
 
     let response = s.client.get("/bills").await;
@@ -3250,7 +3790,10 @@ async fn index_sums_the_remaining_kpi_from_open_occurrences() {
 async fn partial_payment_moves_the_remaining_kpi_and_shows_progress() {
     let s = setup().await;
     let family = s.family;
-    let bill = s.bills.create_bill(family, "Rent", dec("2000"), |_| {}).await;
+    let bill = s
+        .bills
+        .create_bill(family, "Rent", dec("2000"), |_| {})
+        .await;
     let occurrence = s.bills.first_open_occurrence_of(bill.id).await;
     s.bills.allocate(&occurrence, dec("750")).await;
 
@@ -3260,10 +3803,18 @@ async fn partial_payment_moves_the_remaining_kpi_and_shows_progress() {
     let html = body(response).await;
     // What is left leads, and the row says it once: Partial on the left, the remainder on the right.
     let row = row_link_with(&html, "Rent").expect("the Rent row");
-    assert!(contains_text(&row, "p.text-xs", &t("bills.attention.partial")));
+    assert!(contains_text(
+        &row,
+        "p.text-xs",
+        &t("bills.attention.partial")
+    ));
     assert!(has_text(&row, "p.privacy-sensitive", "$1,250.00"));
     assert!(contains_text(&row, "p", &t("bills.remaining_label")));
-    assert_eq!(1, row.matches("$1,250.00").count(), "the remainder is printed once");
+    assert_eq!(
+        1,
+        row.matches("$1,250.00").count(),
+        "the remainder is printed once"
+    );
 }
 
 #[tokio::test]
@@ -3280,7 +3831,10 @@ async fn the_drawer_and_the_bills_page_tell_the_same_story_about_an_overdue_bill
         })
         .await;
     let occurrence = s.bills.first_open_occurrence_of(bill.id).await;
-    assert!(occurrence.due_on < s.bills.today(), "the fixture must actually be overdue");
+    assert!(
+        occurrence.due_on < s.bills.today(),
+        "the fixture must actually be overdue"
+    );
 
     let days = (s.bills.today() - occurrence.due_on).num_days();
     let overdue_phrase = kernel::i18n::t_with(
@@ -3297,8 +3851,14 @@ async fn the_drawer_and_the_bills_page_tell_the_same_story_about_an_overdue_bill
         .await;
     assert_eq!(StatusCode::OK, status(&response));
     let html = body(response).await;
-    assert!(html.contains(&overdue_phrase), "the drawer states the status");
-    assert!(!html.contains(&t("bills.detail.next_payment")), "an overdue bill is not a next payment");
+    assert!(
+        html.contains(&overdue_phrase),
+        "the drawer states the status"
+    );
+    assert!(
+        !html.contains(&t("bills.detail.next_payment")),
+        "an overdue bill is not a next payment"
+    );
 }
 
 #[tokio::test]
@@ -3328,7 +3888,10 @@ async fn the_drawer_loads_the_bills_history_and_analytics_lazily() {
         )),
         "the history loads lazily"
     );
-    assert!(!html.contains(&t("bills.detail.ytd")), "the aggregates wait for the frame");
+    assert!(
+        !html.contains(&t("bills.detail.ytd")),
+        "the aggregates wait for the frame"
+    );
 }
 
 /// The `family.currency` of a family.

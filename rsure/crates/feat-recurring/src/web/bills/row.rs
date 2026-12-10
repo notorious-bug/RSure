@@ -76,6 +76,25 @@ impl Row {
 }
 
 impl Row {
+    /// A row for one occurrence of `series`, with no list context: what the drawer's due label and
+    /// overdue check need.
+    pub fn for_occurrence(occurrence: &RecurringOccurrence, series: &RecurringTransaction) -> Row {
+        Row {
+            occurrence: occurrence.clone(),
+            series: series.clone(),
+            merchant_name: None,
+            account_name: None,
+            rules: Vec::new(),
+            price_changes: Vec::new(),
+            expected: series.amount.abs(),
+            confirmed: Decimal::ZERO,
+            paid_count: 0,
+            converted_expected: None,
+            converted_remaining: None,
+            converted_paid: None,
+        }
+    }
+
     /// `effective_due_on`: the snoozed date when a snooze moved it past the due date.
     pub fn effective_due_on(&self) -> NaiveDate {
         occurrence::effective_due_on(self.occurrence.due_on, self.occurrence.snoozed_until)

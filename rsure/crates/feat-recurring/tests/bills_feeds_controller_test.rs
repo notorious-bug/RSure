@@ -1,4 +1,4 @@
-﻿//! Port of Sure's `test/controllers/bills_feeds_controller_test.rb` (WS-23b, task P2c).
+//! Port of Sure's `test/controllers/bills_feeds_controller_test.rb` (WS-23b, task P2c).
 //!
 //! The feed token is not Rails' `message_verifier`: it is an HMAC over `[member, stamp]` under a key
 //! derived from the app secret (see `bills_feed`). The observable behaviour is the same: a member's
@@ -69,7 +69,8 @@ impl Ctx {
 async fn a_member_token_serves_the_feed_without_a_session() {
     let ctx = setup().await;
 
-    let response = anonymous_get(&ctx.app.state,
+    let response = anonymous_get(
+        &ctx.app.state,
         &format!("/bills_feed/{}", ctx.token_for(ctx.user)),
     )
     .await;
@@ -112,7 +113,8 @@ fn base64_url(text: &str) -> String {
 async fn the_raw_family_secret_is_not_itself_a_feed_token() {
     let ctx = setup().await;
 
-    let response = anonymous_get(&ctx.app.state, &format!("/bills_feed/{}", ctx.family_token)).await;
+    let response =
+        anonymous_get(&ctx.app.state, &format!("/bills_feed/{}", ctx.family_token)).await;
 
     assert_eq!(StatusCode::NOT_FOUND, status(&response));
 }
@@ -134,7 +136,8 @@ async fn resetting_the_token_revokes_every_member_url_and_freshly_minted_ones_wo
     let response = anonymous_get(&ctx.app.state, &format!("/bills_feed/{old_token}")).await;
     assert_eq!(StatusCode::NOT_FOUND, status(&response));
 
-    let response = anonymous_get(&ctx.app.state,
+    let response = anonymous_get(
+        &ctx.app.state,
         &format!("/bills_feed/{}", ctx.token_for(ctx.user)),
     )
     .await;
