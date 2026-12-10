@@ -1,4 +1,4 @@
-//! Fixtures, the signed-in test client and raw-SQL helpers for the recurring-transactions page tests
+﻿//! Fixtures, the signed-in test client and raw-SQL helpers for the recurring-transactions page tests
 //! (WS-23b, task P1). Each test binary uses a part of it.
 #![allow(dead_code)]
 
@@ -111,6 +111,50 @@ pub async fn create_series(db: &Db, family_id: Uuid, args: SeriesArgs<'_>) -> Uu
     .expect("series inserted")
 }
 
+/// Sets the family's category lock, which the category selects read from their data attribute.
+pub async fn set_categories_locked(db: &Db, family_id: Uuid, locked: bool) {
+    sqlx::query("UPDATE families SET categories_locked = $1 WHERE id = $2")
+        .bind(locked)
+        .bind(family_id)
+        .execute(db)
+        .await
+        .expect("family updated");
+}
+/// A transaction and its entry on `account_id`, dated `days_ago` days before today. Outflows are
+/// positive, as Sure's entries are.
+pub async fn create_entry(
+    db: &Db,
+    account_id: Uuid,
+    name: &str,
+    amount: rust_decimal::Decimal,
+    days_ago: i64,
+    category_id: Option<Uuid>,
+) -> Uuid {
+    let now = Utc::now().naive_utc();
+    let date = kernel::period::today_in("UTC") - chrono::Duration::days(days_ago);
+    let transaction_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO transactions (category_id, created_at, updated_at) VALUES ($1, $2, $2) RETURNING id",
+    )
+    .bind(category_id)
+    .bind(now)
+    .fetch_one(db)
+    .await
+    .expect("transaction inserted");
+    sqlx::query_scalar(
+        "INSERT INTO entries \
+         (account_id, amount, currency, date, name, entryable_id, entryable_type, created_at, updated_at) \
+         VALUES ($1, $2, 'USD', $3, $4, $5, 'Transaction', $6, $6) RETURNING id",
+    )
+    .bind(account_id)
+    .bind(amount)
+    .bind(date)
+    .bind(name)
+    .bind(transaction_id)
+    .bind(now)
+    .fetch_one(db)
+    .await
+    .expect("entry inserted")
+}
 /// Whether a row with this id exists in `table`.
 pub async fn row_exists(db: &Db, table: &'static str, id: Uuid) -> bool {
     let sql = format!("SELECT EXISTS (SELECT 1 FROM {table} WHERE id = $1)");

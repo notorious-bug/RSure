@@ -1,4 +1,4 @@
-//! The add and edit dialogs of `RecurringTransactionsController`: `new` (with the picker and the
+﻿//! The add and edit dialogs of `RecurringTransactionsController`: `new` (with the picker and the
 //! detected candidates), `create`, `edit` and `update`. Each renders into the shared modal frame, or
 //! as a full page on a direct visit (`dialog_layout`).
 
@@ -765,7 +765,11 @@ async fn apply_editable_fields(
         }
     };
     if let Some(url) = optional_text("recurring_transaction[payment_url]") {
-        row.payment_url = (!url.is_empty()).then_some(url);
+        row.payment_url = if url.is_empty() {
+            None
+        } else {
+            series::normalize_payment_url(&url)
+        };
     }
     if let Some(notes) = optional_text("recurring_transaction[notes]") {
         row.notes = (!notes.is_empty()).then_some(notes);
