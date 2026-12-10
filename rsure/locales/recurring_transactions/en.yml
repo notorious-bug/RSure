@@ -1,0 +1,22 @@
+---
+en:
+  recurring_transactions:
+    frequency:
+      monthly: "Monthly on the %{day}"
+      weekly: "Weekly on %{weekday}"
+      biweekly: "Every 2 weeks on %{weekday}"
+      semimonthly: "Twice a month, the %{first} and %{second}"
+      quarterly: "Quarterly on the %{day}"
+      semiannual: "Every 6 months on the %{day}"
+      annual: "Yearly on %{month} %{day}"
+      once: Once
+      once_on: "Once on %{date}"
+      every_n_weeks: "Every %{interval} weeks on %{weekday}"
+      every_n_months: "Every %{interval} months on the %{day}"
+      every_n_years: "Every %{interval} years on %{month} %{day}"
+      custom: Custom schedule
+      last_day: last day
+    create:
+      due_date_required: "Enter the bill's next due date"
+    update:
+      once_date_locked: This payment is already recorded, so its date can't be moved.

@@ -1,0 +1,16 @@
+---
+es:
+  recurring_transactions:
+    frequency:
+      monthly: Mensual, el día %{day}
+      weekly: Semanal, los %{weekday}
+      biweekly: Cada 2 semanas, los %{weekday}
+      semimonthly: Dos veces al mes, los días %{first} y %{second}
+      quarterly: Trimestral, el día %{day}
+      semiannual: Cada 6 meses, el día %{day}
+      annual: Anual, el %{day} de %{month}
+      every_n_weeks: Cada %{interval} semanas, los %{weekday}
+      every_n_months: Cada %{interval} meses, el día %{day}
+      every_n_years: Cada %{interval} años, el %{day} de %{month}
+      custom: Calendario personalizado
+      last_day: último día
