@@ -1,5 +1,141 @@
-//! WS-23a: jobs (see plan/workstreams/WS-23-recurring-bills.md for the Sure file it ports).
+//! WS-23a: the recurring jobs (see plan/workstreams/WS-23-recurring-bills.md for the Sure files they port).
+//!
+//! `register` is the one entry point `lib.rs` calls. Each job registers through its own
+//! `register_*` function, so the other WS-23a jobs can join without touching the generator's code.
 
-pub fn register(_registry: &mut kernel::jobs::Registry) {}
+use chrono::Utc;
+use kernel::AppState;
+use kernel::db::Db;
+use kernel::jobs::{CronEntry, JobOptions, Registry};
+use kernel::models::{Family, RecurrenceRule as Row, RecurringTransaction};
+use md5::{Digest, Md5};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::occurrence_generator::{Clock, OccurrenceGenerator};
+
+/// Sure's `GenerateRecurringOccurrencesJob`.
+pub const GENERATE_RECURRING_OCCURRENCES_JOB: &str = "GenerateRecurringOccurrencesJob";
+
+/// `config/schedule.yml`: `generate_recurring_occurrences`, daily at 05:30 UTC, before insights.
+const GENERATE_CRON_NAME: &str = "generate_recurring_occurrences";
+const GENERATE_CRON: &str = "30 5 * * *";
+
+pub fn register(registry: &mut Registry) {
+    register_generate(registry);
+}
 
 pub fn register_hooks(_hooks: &mut kernel::hooks::Hooks) {}
+
+pub fn register_generate(registry: &mut Registry) {
+    registry.register(
+        GENERATE_RECURRING_OCCURRENCES_JOB,
+        |state: AppState, args: Value| async move { perform(&state.db, &args).await },
+    );
+    // The expression is a constant; a test checks the entry is registered.
+    if let Ok(entry) = CronEntry::new(
+        GENERATE_CRON_NAME,
+        GENERATE_CRON,
+        GENERATE_RECURRING_OCCURRENCES_JOB,
+    ) {
+        registry.cron(entry);
+    }
+}
+
+/// Sure's `GenerateRecurringOccurrencesJob#perform`. Without a `family_id` it fans out one job per
+/// family that has recurring transactions enabled; with one it generates that family's series.
+pub async fn perform(db: &Db, args: &Value) -> anyhow::Result<()> {
+    match args.get("family_id").and_then(Value::as_str) {
+        None => fan_out(db).await,
+        Some(text) => generate_for_family(db, text.parse()?).await,
+    }
+}
+
+async fn fan_out(db: &Db) -> anyhow::Result<()> {
+    let family_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM families WHERE NOT recurring_transactions_disabled ORDER BY id",
+    )
+    .fetch_all(db)
+    .await?;
+    for family_id in family_ids {
+        kernel::jobs::enqueue_with(
+            db,
+            GENERATE_RECURRING_OCCURRENCES_JOB,
+            &json!({ "family_id": family_id }),
+            &JobOptions {
+                unique_key: Some(format!("{GENERATE_RECURRING_OCCURRENCES_JOB}:{family_id}")),
+                run_at: None,
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Sure's `generate_for_family`: under the family's pipeline lock, every active series generates
+/// its window. A family whose lock is held by another run is skipped, as Sure does.
+async fn generate_for_family(db: &Db, family_id: Uuid) -> anyhow::Result<()> {
+    let family: Option<Family> = sqlx::query_as("SELECT * FROM families WHERE id = $1")
+        .bind(family_id)
+        .fetch_optional(db)
+        .await?;
+    let Some(family) = family else {
+        return Ok(());
+    };
+    if family.recurring_transactions_disabled {
+        return Ok(());
+    }
+
+    let clock = Clock {
+        today: kernel::period::today_in(family.timezone.as_deref().unwrap_or("UTC")),
+        now: Utc::now().naive_utc(),
+    };
+
+    let mut tx = db.begin().await?;
+    if !kernel::db::try_advisory_xact_lock_bigint(&mut tx, family_pipeline_lock_key(family_id))
+        .await?
+    {
+        return Ok(());
+    }
+
+    let series: Vec<RecurringTransaction> = sqlx::query_as(
+        "SELECT * FROM recurring_transactions WHERE family_id = $1 AND status = 'active' ORDER BY id",
+    )
+    .bind(family_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let series_ids: Vec<Uuid> = series.iter().map(|row| row.id).collect();
+    // One query for every series' rules, not one per series.
+    let rules: Vec<Row> = sqlx::query_as(
+        "SELECT * FROM recurrence_rules WHERE recurring_transaction_id = ANY($1) \
+         ORDER BY recurring_transaction_id, position",
+    )
+    .bind(&series_ids)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    for row in &series {
+        let series_rules: Vec<Row> = rules
+            .iter()
+            .filter(|rule| rule.recurring_transaction_id == row.id)
+            .cloned()
+            .collect();
+        OccurrenceGenerator::new(row, &series_rules)?
+            .generate(&mut tx, clock, None)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// The advisory-lock key of the family's recurring pipeline: Sure's
+/// `Pipeline.advisory_lock_key`, `MD5("recurring_transaction_identify:<family>") % 2**31`. The
+/// low 31 bits of the digest are the low 31 bits of its last four bytes.
+///
+/// Belongs with the pipeline once it is ported; it lives here so the nightly job can share the
+/// lock today.
+pub fn family_pipeline_lock_key(family_id: Uuid) -> i64 {
+    let digest = Md5::digest(format!("recurring_transaction_identify:{family_id}").as_bytes());
+    let low = u32::from_be_bytes([digest[12], digest[13], digest[14], digest[15]]);
+    i64::from(low & 0x7fff_ffff)
+}

@@ -1050,6 +1050,7 @@ dependencies = [
  "feat-entries",
  "insta",
  "kernel",
+ "md-5",
  "rust_decimal",
  "scraper",
  "serde",
