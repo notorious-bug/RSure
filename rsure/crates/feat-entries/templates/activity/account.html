@@ -37,26 +37,35 @@
     <div class="space-y-4">
       {% for day in days %}
       <div class="bg-container-inset rounded-xl p-1 w-full">
-        <div class="py-2 px-4 flex items-center justify-between font-medium text-xs text-secondary">
-          <p class="uppercase space-x-1.5">
-            <span>{{ day.date }}</span>
-            <span>&middot;</span>
-            <span>{{ day.count }}</span>
-          </p>
-          <div class="flex items-center gap-4">
-            <div class="privacy-sensitive flex gap-2">
-              {% for total in day.totals %}
-              <span>{{ total }}</span>
-              {% endfor %}
+        <details class="group">
+          <summary>
+            <div class="py-2 px-4 flex items-center justify-between font-medium text-xs text-secondary">
+              <p class="uppercase space-x-1.5">
+                <span>{{ day.date }}</span>
+                <span>&middot;</span>
+                <span>{{ day.count }}</span>
+              </p>
+              <div class="flex items-center gap-4">
+                <div class="privacy-sensitive flex gap-2">
+                  {% for total in day.totals %}
+                  <span>{{ total }}</span>
+                  {% endfor %}
+                </div>
+                <div class="flex items-center gap-2">
+                  {% if day.projected %}
+                  <span class="rounded-full bg-container px-2 py-0.5 text-secondary">{{ projected_label }}</span>
+                  {% endif %}
+                  <span class="font-medium privacy-sensitive">{{ day.balance }}</span>
+                </div>
+              </div>
             </div>
-            <div class="flex items-center gap-2">
-              {% if day.projected %}
-              <span class="rounded-full bg-container px-2 py-0.5 text-secondary">{{ projected_label }}</span>
-              {% endif %}
-              <span class="font-medium privacy-sensitive">{{ day.balance }}</span>
-            </div>
+          </summary>
+          {% if day.balance_missing %}
+          <div class="p-4">
+            <p class="text-sm text-secondary">{{ no_balance_label }}</p>
           </div>
-        </div>
+          {% endif %}
+        </details>
         <div class="bg-container shadow-border-xs rounded-lg">
           <ul>
             {% for row in day.rows %}

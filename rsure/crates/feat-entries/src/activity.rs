@@ -62,6 +62,8 @@ struct Day {
     totals: Vec<String>,
     balance: String,
     projected: bool,
+    /// The day has no Balance row, so its note says there is no balance data for the date.
+    balance_missing: bool,
     rows: Vec<Row>,
 }
 
@@ -78,6 +80,7 @@ struct ActivityView {
     badges: Html,
     days: Vec<Day>,
     projected_label: String,
+    no_balance_label: String,
     pagination: Html,
     no_entries_label: String,
     date_label: String,
@@ -219,6 +222,24 @@ pub async fn render_at(
     };
     let current = balance.unwrap_or(Decimal::ZERO);
 
+    // The transfers the page's transactions are legs of (Sure's `transfers_by_date`): a leg's row
+    // links to its transfer.
+    let transaction_ids: Vec<Uuid> = entries
+        .iter()
+        .filter(|entry| entry.5 == "Transaction")
+        .map(|entry| entry.7)
+        .collect();
+    let transfers: HashMap<Uuid, Uuid> = sqlx::query_as::<_, (Uuid, Uuid)>(
+        "SELECT legs.leg, tr.id FROM transfers tr \
+         CROSS JOIN LATERAL (VALUES (tr.inflow_transaction_id), (tr.outflow_transaction_id)) AS legs(leg) \
+         WHERE legs.leg = ANY($1)",
+    )
+    .bind(&transaction_ids)
+    .fetch_all(&state.db)
+    .await?
+    .into_iter()
+    .collect();
+
     let mut grouped: Vec<(NaiveDate, Vec<Entry>)> = Vec::new();
     for entry in entries {
         match grouped.last_mut() {
@@ -247,7 +268,9 @@ pub async fn render_at(
                 group,
                 amount_text(shown, Some(currency.as_str())),
                 projected.is_some(),
+                row_balance.is_none(),
                 linked,
+                &transfers,
             )
         })
         .collect();
@@ -275,6 +298,7 @@ pub async fn render_at(
         badges: badges_html(&context, linked),
         days,
         projected_label: t("UI.account.activity_date.projected"),
+        no_balance_label: t("UI.account.activity_date.no_balance_data"),
         pagination: pagination.render(),
         no_entries_label: t("accounts.show.activity.no_entries"),
         date_label: t("accounts.show.activity.date"),
@@ -345,7 +369,15 @@ async fn scheduled_flows(
 
 /// Builds one day. Sure's `totals_by_currency(negate: true)`: each currency's sum of the stored
 /// amounts, negated, so money out reads negative.
-fn day(date: NaiveDate, group: Vec<Entry>, balance: String, projected: bool, linked: bool) -> Day {
+fn day(
+    date: NaiveDate,
+    group: Vec<Entry>,
+    balance: String,
+    projected: bool,
+    balance_missing: bool,
+    linked: bool,
+    transfers: &HashMap<Uuid, Uuid>,
+) -> Day {
     // Sure's totals_by_currency: one group per currency in the order it first appears, each keeping
     // its currency even when every entry in it is a transfer.
     let mut totals: Vec<(String, Decimal)> = Vec::new();
@@ -368,7 +400,13 @@ fn day(date: NaiveDate, group: Vec<Entry>, balance: String, projected: bool, lin
         // A transaction shows the way the index does: money out is negative. A balance update
         // shows the balance itself, and a linked account's reads as its synced balance.
         let (shown, href, name) = if kind == "Transaction" {
-            (-amount, format!("/transactions/{id}"), name.clone())
+            // Sure's `_transaction` opens a transfer's leg as the transfer.
+            let linked_transfer = transfers.get(entryable_id).filter(|_| transfer);
+            let href = match linked_transfer {
+                Some(transfer) => format!("/transfers/{transfer}"),
+                None => format!("/transactions/{id}"),
+            };
+            (-amount, href, name.clone())
         } else {
             let name = if linked {
                 t("valuations.names.synced_balance")
@@ -405,6 +443,7 @@ fn day(date: NaiveDate, group: Vec<Entry>, balance: String, projected: bool, lin
             .collect(),
         balance,
         projected,
+        balance_missing,
         rows,
     }
 }
