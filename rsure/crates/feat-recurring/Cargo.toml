@@ -13,6 +13,7 @@ axum-extra.workspace = true
 chrono.workspace = true
 feat-entries.workspace = true
 kernel.workspace = true
+md-5 = "0.11"
 rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
