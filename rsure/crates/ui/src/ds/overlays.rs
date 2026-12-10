@@ -790,6 +790,11 @@ impl Dialog {
         self
     }
 
+    /// The id the dialog's title carries, and that `aria-labelledby` points at (`title_id`).
+    pub fn title_id(&self) -> &str {
+        &self.title_id
+    }
+
     pub fn body(mut self, body: Html) -> Self {
         self.body = Some(body);
         self

@@ -1042,9 +1042,29 @@ dependencies = [
 name = "feat-recurring"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "askama",
  "axum",
+ "axum-extra",
+ "base64 0.23.1",
+ "chrono",
+ "feat-taxonomy",
+ "hmac 0.13.0",
+ "insta",
  "kernel",
+ "md-5",
+ "rust_decimal",
+ "scraper",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "tower",
+ "tracing",
  "ui",
+ "uuid",
 ]
 
 [[package]]
@@ -1944,6 +1964,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "engine-balances",
+ "feat-recurring",
  "kernel",
  "rust_decimal",
  "serde",
