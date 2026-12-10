@@ -24,7 +24,7 @@ use kernel::money;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use serde_json::{Map, Value, json};
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Postgres, QueryBuilder};
 use uuid::Uuid;
 
 use super::allocator::{Allocator, AllocatorError, MatchInput, entry_lock_id};
@@ -189,7 +189,7 @@ pub fn normalize_name(name: &str) -> String {
 
 /// `Matcher.with_note_patterns`' LIKE pattern for one needle: `%` and `_` escaped, every run of
 /// whitespace a wildcard.
-fn like_pattern(needle: &str) -> String {
+pub fn like_pattern(needle: &str) -> String {
     let escaped = needle
         .replace('\\', "\\\\")
         .replace('%', "\\%")
@@ -198,6 +198,18 @@ fn like_pattern(needle: &str) -> String {
         "%{}%",
         escaped.split_whitespace().collect::<Vec<_>>().join("%")
     )
+}
+
+/// `Matcher.with_note_patterns(scope, patterns)` for a query over `entries e` joined to
+/// `transactions t`: narrows it to entries whose note matches one of the LIKE `patterns`, or that
+/// are the outflow of a transfer whose inflow note matches. Appends an `AND (...)` predicate.
+pub fn with_note_patterns(query: &mut QueryBuilder<Postgres>, patterns: &[String]) {
+    query
+        .push(" AND (e.notes ILIKE ANY(")
+        .push_bind(patterns.to_vec())
+        .push(") OR t.id IN (SELECT tr.outflow_transaction_id FROM transfers tr JOIN entries ie ON ie.entryable_id = tr.inflow_transaction_id AND ie.entryable_type = 'Transaction' WHERE ie.notes ILIKE ANY(")
+        .push_bind(patterns.to_vec())
+        .push(")))");
 }
 
 /// A series as the matcher reads it: its row and its cycle length in days.
