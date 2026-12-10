@@ -623,8 +623,8 @@ pub async fn create(
 /// caller built new ones). Validations run before anything is written. A price change is recorded
 /// inside the transaction, and the after-commit work runs once the rows are durable.
 ///
-/// Not ported: the activation hook (`reconstruct_history_on_activation`, a suggestion turning active),
-/// which needs the Pipeline and HistoryBackfiller; it is a seam for that task.
+/// The activation hook lives in `activate`, not here, because it needs the pipeline and must run
+/// after the commit.
 pub async fn save(
     db: &Db,
     clock: Clock,
@@ -720,6 +720,61 @@ pub async fn mark_active(
     id: Uuid,
 ) -> Result<RecurringTransaction, SeriesError> {
     update(db, clock, id, |row| row.status = RecurringStatus::Active).await
+}
+
+/// Sure's `activated_from_suggestion?` path: makes a series active and, when it was a suggestion,
+/// rebuilds its history. Resuming a paused series reconstructs nothing.
+pub async fn activate(
+    db: &Db,
+    clock: Clock,
+    id: Uuid,
+) -> Result<RecurringTransaction, SeriesError> {
+    let previous = load(db, id).await?.ok_or(SeriesError::NotFound)?;
+    let row = update(db, clock, id, |row| row.status = RecurringStatus::Active).await?;
+    if previous.status == RecurringStatus::Suggested {
+        reconstruct_history_on_activation(db, row.family_id, id, clock).await;
+    }
+    Ok(row)
+}
+
+/// Sure's `reconstruct_history_on_activation`. A busy family lock, or a failed rebuild, queues the
+/// work for `BackfillRecurringHistoryJob` instead of dropping it. The activation stands either way,
+/// so failures are logged here rather than returned.
+pub async fn reconstruct_history_on_activation(
+    db: &Db,
+    family_id: Uuid,
+    series_id: Uuid,
+    clock: Clock,
+) {
+    let disabled: Result<Option<bool>, sqlx::Error> =
+        sqlx::query_scalar("SELECT recurring_transactions_disabled FROM families WHERE id = $1")
+            .bind(family_id)
+            .fetch_optional(db)
+            .await;
+    match disabled {
+        Ok(Some(false)) | Ok(None) => {}
+        Ok(Some(true)) => return,
+        Err(error) => {
+            tracing::error!(%error, %series_id, "reading the family's recurring switch failed");
+        }
+    }
+
+    match super::pipeline::reconstruct_history(db, family_id, series_id, clock).await {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(error) => {
+            tracing::error!(%error, %series_id, "reconstructing a recurring history failed");
+        }
+    }
+    let queued = kernel::jobs::enqueue(
+        db,
+        super::jobs::BACKFILL_RECURRING_HISTORY_JOB,
+        &serde_json::json!({ "series_id": series_id }),
+    )
+    .await;
+    if let Err(error) = queued {
+        tracing::error!(%error, %series_id, "queueing the recurring history backfill failed");
+    }
 }
 
 /// Sure's `record_occurrence!`: the next date comes from the schedule after the payment's date.

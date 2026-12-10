@@ -2,7 +2,7 @@
 //! detected candidates), `create`, `edit` and `update`. Each renders into the shared modal frame, or
 //! as a full page on a direct visit (`dialog_layout`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -129,6 +129,8 @@ pub async fn new(
             .await
             .map_err(internal)?;
     }
+    // An inflow prefill pre-selects income, so the dialog reads as income too.
+    let income = bill.is_income;
 
     let accounts = service::visible_accounts(db, family_id)
         .await
@@ -201,9 +203,19 @@ async fn covering_for(
     let row = service::covering_series(db, family_id, entry_id)
         .await
         .map_err(|error| AppError(anyhow::Error::new(error)))?;
-    Ok(row.map(|row| CoveringSeries {
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let merchant = match row.merchant_id {
+        Some(merchant_id) => service::merchant_names(db, family_id)
+            .await
+            .map_err(|error| AppError(anyhow::Error::new(error)))?
+            .remove(&merchant_id),
+        None => None,
+    };
+    Ok(Some(CoveringSeries {
         id: row.id,
-        display_name: series::display_name(&row, None)
+        display_name: series::display_name(&row, merchant.as_deref())
             .unwrap_or_default()
             .to_string(),
         status: row.status,
@@ -633,7 +645,16 @@ pub async fn update(
     let mut row = previous.clone();
     let mut errors: Vec<String> = Vec::new();
     apply_editable_fields(&state, &current, &fields, &mut row, &mut errors).await?;
-    let rule_rows = apply_frequency(&fields, &previous, &rules, clock, &mut row, &mut errors);
+    let settled = settled_dates(db, id).await.map_err(internal)?;
+    let rule_rows = apply_frequency(
+        &fields,
+        &previous,
+        &rules,
+        &settled,
+        clock,
+        &mut row,
+        &mut errors,
+    );
     if row.bill_type == BillType::Installment && row.end_after_count.is_some() {
         row.end_mode = EndMode::AfterCount;
         row.anchor_date = row.anchor_date.or(Some(row.last_occurrence_date));
@@ -803,6 +824,15 @@ async fn apply_editable_fields(
     if has("recurring_transaction[category_id]") {
         row.category_id = uuid_of(text("recurring_transaction[category_id]"));
     }
+    // A bill and an installment plan switch between each other; income and transfers keep their shape.
+    if has("recurring_transaction[bill_type]") {
+        let wanted = text("recurring_transaction[bill_type]");
+        match (row.bill_type, wanted) {
+            (BillType::Bill, Some("installment")) => row.bill_type = BillType::Installment,
+            (BillType::Installment, Some("bill")) => row.bill_type = BillType::Bill,
+            _ => {}
+        }
+    }
     if has("recurring_transaction[end_after_count]") {
         row.end_after_count =
             present(text("recurring_transaction[end_after_count]")).and_then(|v| v.parse().ok());
@@ -823,12 +853,28 @@ fn date_of(text: Option<&str>) -> Option<NaiveDate> {
     present(text).and_then(|value| NaiveDate::parse_from_str(value, "%Y-%m-%d").ok())
 }
 
+/// `settled_occurrence?` for every date at once: the original due dates that have a closed
+/// occurrence or any allocation. A paid one-off's date cannot move past these.
+async fn settled_dates(db: &Db, series_id: Uuid) -> sqlx::Result<HashSet<NaiveDate>> {
+    let dates: Vec<NaiveDate> = sqlx::query_scalar(
+        "SELECT DISTINCT o.original_due_on FROM recurring_occurrences o \
+         WHERE o.recurring_transaction_id = $1 \
+           AND (o.closed_at IS NOT NULL OR EXISTS (\
+                SELECT 1 FROM recurring_allocations a WHERE a.recurring_occurrence_id = o.id))",
+    )
+    .bind(series_id)
+    .fetch_all(db)
+    .await?;
+    Ok(dates.into_iter().collect())
+}
+
 /// `FrequencyPreset.apply` on the series' cadence. Returns the rules to write when the cadence
 /// changed (a hand-set cadence is also pinned), and records the refusals.
 fn apply_frequency(
     fields: &Fields,
     previous: &RecurringTransaction,
     rules: &[kernel::models::RecurrenceRule],
+    settled: &HashSet<NaiveDate>,
     clock: Clock,
     row: &mut RecurringTransaction,
     errors: &mut Vec<String>,
@@ -850,7 +896,7 @@ fn apply_frequency(
     let mut cadence = Cadence::from_row(row, rules);
     let env = ApplyEnv {
         next_due_date: row.next_expected_date,
-        is_settled: &|_| false,
+        is_settled: &|date| settled.contains(&date),
     };
     match frequency_preset::apply(&mut cadence, Some(&persisted), &input, &env) {
         Ok(false) => None,

@@ -159,6 +159,11 @@ pub fn form(ctx: &FormContext<'_>) -> Html {
                 .input_class("privacy-sensitive privacy-sensitive-interactive")
                 .maybe_value(bill.amount)
                 .default_currency(ctx.family_currency)
+                .currency_value(if bill.currency.is_empty() {
+                    ctx.family_currency
+                } else {
+                    &bill.currency
+                })
                 .step(amount_step(if bill.currency.is_empty() {
                     ctx.family_currency
                 } else {

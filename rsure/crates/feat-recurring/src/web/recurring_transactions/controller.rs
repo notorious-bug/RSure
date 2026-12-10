@@ -196,7 +196,7 @@ pub async fn toggle_status(
             .map_err(internal)?;
         t("recurring_transactions.marked_inactive")
     } else {
-        series_create::mark_active(&state.db, clock, id)
+        series_create::activate(&state.db, clock, id)
             .await
             .map_err(internal)?;
         t("recurring_transactions.marked_active")
@@ -220,11 +220,9 @@ pub async fn confirm(
     };
     let clock = clock_for(&current);
     let income = row.bill_type == kernel::models::BillType::Income;
-    series_create::update(&state.db, clock, id, |row| {
-        row.status = RecurringStatus::Active
-    })
-    .await
-    .map_err(internal)?;
+    series_create::activate(&state.db, clock, id)
+        .await
+        .map_err(internal)?;
 
     let message = t(if income {
         "recurring_transactions.confirmed_income"
