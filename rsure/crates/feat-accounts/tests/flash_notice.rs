@@ -18,7 +18,27 @@ async fn the_create_notice_renders_on_the_redirected_account_page() {
 
     assert_eq!(page.status(), StatusCode::OK);
     let html = body(page).await;
-    assert!(html.contains("Cash account created"), "{html}");
+    // Sure's notice names the class humanized: `Depository.name.underscore.humanize`.
+    assert!(html.contains("Depository account created"), "{html}");
+}
+
+/// Sure's notice humanizes the class name, so a two-word type reads "Credit card" and "Other asset",
+/// not the display labels.
+#[tokio::test]
+async fn the_create_notice_names_multi_word_types_as_sure_does() {
+    let cases = [
+        ("/credit_cards", "Credit card account created"),
+        ("/other_assets", "Other asset account created"),
+    ];
+    for (path, notice) in cases {
+        let app = SignedIn::new().await;
+        let response = app.send(Method::POST, path, DEPOSITORY).await;
+        assert_eq!(response.status(), StatusCode::FOUND, "{path}");
+
+        let html = body(app.get(&location(&response)).await).await;
+
+        assert!(html.contains(notice), "{path}: {html}");
+    }
 }
 
 #[tokio::test]
@@ -30,5 +50,5 @@ async fn the_notice_is_shown_once() {
 
     let second = body(app.get(&path).await).await;
 
-    assert!(!second.contains("Cash account created"), "{second}");
+    assert!(!second.contains("Depository account created"), "{second}");
 }

@@ -100,6 +100,17 @@ pub fn display_name(kind: AccountableType) -> String {
     t(&format!("accounts.types_plural.{}", type_key(kind)))
 }
 
+/// Sure's `accountable_type.name.underscore.humanize`, which its flash notices use: the class name
+/// as words with the first letter capitalised ("Credit card"). It is not the locale's label.
+pub fn humanized_class_name(kind: AccountableType) -> String {
+    let words = type_key(kind).replace('_', " ");
+    let mut chars = words.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => words,
+    }
+}
+
 /// Sure's `Accountable#subtype_label_for`: the locale's label for `subtype` (`short` or `long`),
 /// falling back to the type's own table. `None` for a subtype the type does not have.
 fn subtype_label(kind: AccountableType, subtype: &str, long: bool) -> Option<String> {

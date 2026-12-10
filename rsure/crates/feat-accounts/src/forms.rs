@@ -11,6 +11,7 @@ use ui::i18n::{t, t_with};
 use ui::layouts::{Layout, Page};
 use uuid::Uuid;
 
+use crate::accountable::humanized_class_name;
 use crate::sidebar::snake_case;
 
 /// What the form shows: the submitted values, or a stored account's.
@@ -145,10 +146,18 @@ pub fn type_label(kind: AccountableType) -> String {
     t(&format!("accounts.types.{}", snake_case(kind.as_str())))
 }
 
-/// A message with the account type's name in it, such as "Cash account created".
+/// A page title with the account type's label in it, such as "New Cash".
 pub fn type_message(key: &str, kind: AccountableType) -> String {
     let label = type_label(kind);
     let arg: &dyn std::fmt::Display = &label;
+    t_with(key, &[("type", arg)])
+}
+
+/// A flash notice with the type's class name in it, such as "Depository account created". Sure's
+/// `accountable_resource` passes `accountable_type.name.underscore.humanize`, not the label.
+pub fn notice_message(key: &str, kind: AccountableType) -> String {
+    let name = humanized_class_name(kind);
+    let arg: &dyn std::fmt::Display = &name;
     t_with(key, &[("type", arg)])
 }
 

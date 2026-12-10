@@ -70,10 +70,10 @@ async fn an_edit_saved_through_turbo_returns_to_the_page_it_was_opened_on_with_a
         "{text}"
     );
     assert_eq!(stored_name(&app, id).await, "Renamed");
-    // The flash the redirect carries is the update notice, shown on the next full page. RSure names
-    // the type by its locale label ("Cash"), as the create notice does.
+    // The flash the redirect carries is the update notice, shown on the next full page. Sure names
+    // the type by its class name humanized ("Depository"), not its display label ("Cash").
     let shown = body(app.get(&format!("/accounts/{id}")).await).await;
-    assert!(shown.contains("Cash account updated"), "{shown}");
+    assert!(shown.contains("Depository account updated"), "{shown}");
 }
 
 #[tokio::test]

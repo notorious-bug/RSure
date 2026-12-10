@@ -414,7 +414,7 @@ async fn update_market_value(
             return Ok(StatusCode::UNPROCESSABLE_ENTITY.into_response());
         }
     }
-    let notice = Flash::notice(forms::type_message("accounts.update.success", KIND));
+    let notice = Flash::notice(forms::notice_message("accounts.update.success", KIND));
     Ok((flash::set(cookies(&headers, state), &notice), redirect(id)).into_response())
 }
 
@@ -490,7 +490,7 @@ pub async fn update_address(
     if draft {
         activate(&state.db, id).await?;
     }
-    let notice = Flash::notice(forms::type_message("accounts.update.success", KIND));
+    let notice = Flash::notice(forms::notice_message("accounts.update.success", KIND));
     let jar = flash::set(cookies(&headers, &state), &notice);
     // Sure's wizard: a draft's address step goes back to the return_to the wizard was opened with,
     // which the session kept. It is consumed here, so it cannot reach a later flow.

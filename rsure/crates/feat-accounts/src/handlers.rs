@@ -358,7 +358,7 @@ pub(crate) async fn create_with(
     };
     let account_id =
         service::create_account(&state, current.user.id, &current.family, kind, input).await?;
-    let notice = Flash::notice(forms::type_message("accounts.create.success", kind));
+    let notice = Flash::notice(forms::notice_message("accounts.create.success", kind));
     if draft {
         return Ok((
             flash::set(cookies(&headers, &state), &notice),
@@ -515,7 +515,7 @@ pub(crate) async fn update_of(
             .await);
         }
     }
-    let notice = Flash::notice(forms::type_message("accounts.update.success", kind));
+    let notice = Flash::notice(forms::notice_message("accounts.update.success", kind));
     let jar = flash::set(cookies(&headers, &state), &notice);
     // Sure's `redirect_back_or_to`: the page the form was opened on, else the account page.
     let target = turbo::same_host_referer(&headers).unwrap_or_else(|| format!("/accounts/{id}"));
