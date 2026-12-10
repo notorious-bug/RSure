@@ -1,24 +1,22 @@
-//! WS-23a test helpers: the series model's create and save callbacks, written as plain functions
-//! until the series model owns them. Dates are relative to the real date, as in the other tests.
+//! WS-23a test helpers: a series row as Sure's factories build it, and the write path (create, save,
+//! update, preset) forwarded to `series_create`, so the T4 tests exercise the same code as the app.
+//! Dates are relative to the real date, as in the other tests.
 #![allow(dead_code)]
 
 use std::collections::HashSet;
 
 use chrono::{Datelike, Months, NaiveDate, NaiveDateTime, Utc};
-use feat_recurring::engine::declared_bill::{insert_rules, insert_series};
 use feat_recurring::engine::frequency_preset::{ApplyEnv, Cadence, PresetInput, apply};
-use feat_recurring::engine::occurrence_generator::{
-    Clock, after_create, after_schedule_change, schedule_shape_changed,
-};
+use feat_recurring::engine::occurrence_generator::Clock;
 use feat_recurring::engine::recurrence_rule::RecurrenceRule;
 use feat_recurring::engine::schedule::Schedule;
+use feat_recurring::engine::series_create;
 use kernel::db::Db;
 use kernel::models::{
     AllocationSource, BillType, EndMode, Frequency, RecurrenceRule as Row, RecurringOccurrence,
     RecurringStatus, RecurringTransaction, WeekendAdjust,
 };
 use rust_decimal::Decimal;
-use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::common::{label, today};
@@ -179,17 +177,12 @@ pub async fn first_open(db: &Db, id: Uuid) -> RecurringOccurrence {
         .expect("an open occurrence")
 }
 
-/// Sure's `create!` followed by its `after_commit :generate_occurrences`.
+/// Sure's `create!` followed by its `after_commit :generate_occurrences`, through the series service.
 pub async fn create(db: &Db, clock: Clock, row: &RecurringTransaction, rules: &[Row]) {
-    let mut tx = db.begin().await.expect("begin");
-    insert_series(&mut tx, row).await.expect("insert series");
-    insert_rules(&mut tx, rules).await.expect("insert rules");
-    tx.commit().await.expect("commit");
-
-    let mut conn = db.acquire().await.expect("connection");
-    after_create(&mut conn, row, rules, clock)
+    let mut row = row.clone();
+    series_create::create(db, clock, &mut row, rules)
         .await
-        .expect("generate on create");
+        .expect("series creates");
 }
 
 /// The rows a series' occurrences settle at: closed, or carrying an allocation. Sure's `is_settled`.
@@ -234,56 +227,8 @@ async fn next_due_date(
     }
 }
 
-/// Writes every column of a series row back, as `update!` does.
-pub async fn write_row(conn: &mut PgConnection, row: &RecurringTransaction) {
-    sqlx::query(
-        "UPDATE recurring_transactions SET \
-            account_id = $2, amount = $3, amount_strategy = $4, amount_tolerance_pct = $5, \
-            anchor_date = $6, autopay = $7, bill_type = $8, cancelled_on = $9, category_id = $10, \
-            currency = $11, dedup_scope = $12, destination_account_id = $13, end_after_count = $14, \
-            end_mode = $15, end_on = $16, expected_day_of_month = $17, holiday_calendar = $18, \
-            last_occurrence_date = $19, manual = $20, matcher_hints = $21, merchant_id = $22, \
-            name = $23, next_expected_date = $24, notes = $25, occurrence_count = $26, \
-            payment_url = $27, status = $28, updated_at = $29, weekend_adjust = $30 \
-         WHERE id = $1",
-    )
-    .bind(row.id)
-    .bind(row.account_id)
-    .bind(row.amount)
-    .bind(row.amount_strategy)
-    .bind(row.amount_tolerance_pct)
-    .bind(row.anchor_date)
-    .bind(row.autopay)
-    .bind(row.bill_type)
-    .bind(row.cancelled_on)
-    .bind(row.category_id)
-    .bind(&row.currency)
-    .bind(&row.dedup_scope)
-    .bind(row.destination_account_id)
-    .bind(row.end_after_count)
-    .bind(row.end_mode)
-    .bind(row.end_on)
-    .bind(row.expected_day_of_month)
-    .bind(&row.holiday_calendar)
-    .bind(row.last_occurrence_date)
-    .bind(row.manual)
-    .bind(&row.matcher_hints)
-    .bind(row.merchant_id)
-    .bind(&row.name)
-    .bind(row.next_expected_date)
-    .bind(&row.notes)
-    .bind(row.occurrence_count)
-    .bind(&row.payment_url)
-    .bind(row.status)
-    .bind(row.updated_at)
-    .bind(row.weekend_adjust)
-    .execute(conn)
-    .await
-    .expect("series update");
-}
-
-/// Sure's `save!` with its after-commit callbacks: writes the row, replaces the rules when they were
-/// rewritten, and regenerates the future when the schedule's shape changed.
+/// Sure's `save!` with its callbacks, through the series service. `rewritten_rules` replaces the rules
+/// when the save rewrote them.
 pub async fn save(
     db: &Db,
     clock: Clock,
@@ -291,30 +236,16 @@ pub async fn save(
     row: &RecurringTransaction,
     rewritten_rules: Option<&[RecurrenceRule]>,
 ) {
-    let mut tx = db.begin().await.expect("begin");
-    write_row(&mut tx, row).await;
-    if let Some(rules) = rewritten_rules {
-        sqlx::query("DELETE FROM recurrence_rules WHERE recurring_transaction_id = $1")
-            .bind(row.id)
-            .execute(&mut *tx)
-            .await
-            .expect("rules delete");
-        let at = clock.now;
-        let rows: Vec<Row> = rules
+    let rows: Option<Vec<Row>> = rewritten_rules.map(|rules| {
+        rules
             .iter()
-            .map(|rule| rule.to_row(Uuid::new_v4(), row.id, at))
-            .collect();
-        insert_rules(&mut tx, &rows).await.expect("rules insert");
-    }
-    tx.commit().await.expect("commit");
-
-    if schedule_shape_changed(previous, row, rewritten_rules.is_some()) {
-        let rules = load_rules(db, row.id).await;
-        let mut conn = db.acquire().await.expect("connection");
-        after_schedule_change(&mut conn, previous, row, &rules, clock)
-            .await
-            .expect("regenerate on change");
-    }
+            .map(|rule| rule.to_row(Uuid::new_v4(), row.id, clock.now))
+            .collect()
+    });
+    let mut row = row.clone();
+    series_create::save(db, clock, previous, &mut row, rows.as_deref())
+        .await
+        .expect("series saves");
 }
 
 /// Sure's `FrequencyPreset.apply(series, ...)` followed by `series.save!`.
@@ -358,11 +289,9 @@ pub async fn update(
     id: Uuid,
     change: impl FnOnce(&mut RecurringTransaction),
 ) -> RecurringTransaction {
-    let previous = load(db, id).await;
-    let mut row = previous.clone();
-    change(&mut row);
-    save(db, clock, &previous, &row, None).await;
-    row
+    series_create::update(db, clock, id, change)
+        .await
+        .expect("series updates")
 }
 
 /// A series created as a test factory builds it: a monthly bill (or an income) due on `due`, with an
