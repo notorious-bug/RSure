@@ -17,6 +17,7 @@ use uuid::Uuid;
 use crate::accounts;
 use crate::decimal_input;
 use crate::forms::{self, FormValues};
+use crate::index;
 use crate::return_to;
 use crate::service::{self, Invalid, NewAccount};
 use crate::turbo;
@@ -315,6 +316,27 @@ pub(crate) async fn new_of(
     headers: HeaderMap,
     query: Fields,
 ) -> Result<Response, kernel::AppError> {
+    // Sure's depository and credit card pages show the method selector on `step=method_select`;
+    // the other simple types ignore the step.
+    let method_select = query
+        .iter()
+        .any(|(key, value)| key == "step" && value == "method_select");
+    if method_select
+        && matches!(
+            kind,
+            AccountableType::Depository | AccountableType::CreditCard
+        )
+    {
+        let response = index::method_selector(
+            &state,
+            &current,
+            &format!("{}/new", collection_path(kind)),
+            "/accounts/new",
+            return_to::query_value(&query),
+        )
+        .await;
+        return Ok(return_to::store(&state, &headers, &query, response));
+    }
     let today = current.family.local_date(Utc::now());
     let values = FormValues {
         opening_balance_date: service::default_opening_date(today).to_string(),
