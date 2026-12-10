@@ -43,7 +43,10 @@ impl TaxTreatment {
 
     /// `accounts.tax_treatment_descriptions.<treatment>`: the badge's tooltip.
     pub fn description(self) -> String {
-        t(&format!("accounts.tax_treatment_descriptions.{}", self.as_str()))
+        t(&format!(
+            "accounts.tax_treatment_descriptions.{}",
+            self.as_str()
+        ))
     }
 
     /// Sure's `TaxTreatable#tax_advantaged?` for one treatment: deferred, exempt and advantaged

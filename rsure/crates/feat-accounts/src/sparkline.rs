@@ -247,8 +247,14 @@ mod tests {
 
         let html = frame("sparkline_account_x", "sparkline_chart_x", "h-5", &empty);
 
-        assert!(html.contains(r#"turbo-frame id="sparkline_account_x""#), "{html}");
-        assert!(!html.contains(r#"class="font-mono"#), "no trend text: {html}");
+        assert!(
+            html.contains(r#"turbo-frame id="sparkline_account_x""#),
+            "{html}"
+        );
+        assert!(
+            !html.contains(r#"class="font-mono"#),
+            "no trend text: {html}"
+        );
     }
 
     /// Sure's `included_in_reports scope excludes accounts marked as exclude_from_reports`: the

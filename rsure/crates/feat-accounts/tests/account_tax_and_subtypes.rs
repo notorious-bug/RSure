@@ -19,7 +19,10 @@ fn tax_treatment_returns_nil_for_non_hsa_depository_accounts() {
             "{subtype}"
         );
     }
-    assert_eq!(accountable::tax_treatment(AccountableType::Depository, None), None);
+    assert_eq!(
+        accountable::tax_treatment(AccountableType::Depository, None),
+        None
+    );
     // Nil reads as no badge: the header shows a treatment only when there is one.
     assert!(accountable::tax_treatment(AccountableType::Depository, Some("checking")).is_none());
 }
@@ -96,8 +99,20 @@ fn gets_short_long_subtype_label() {
 fn accountable_display_names_expose_singular_and_group_contexts() {
     locale();
 
-    assert_eq!(accountable::singular_display_name(AccountableType::Investment), "Investment");
-    assert_eq!(accountable::display_name(AccountableType::Investment), "Investments");
-    assert_eq!(accountable::singular_display_name(AccountableType::Depository), "Cash");
-    assert_eq!(accountable::display_name(AccountableType::Depository), "Cash");
+    assert_eq!(
+        accountable::singular_display_name(AccountableType::Investment),
+        "Investment"
+    );
+    assert_eq!(
+        accountable::display_name(AccountableType::Investment),
+        "Investments"
+    );
+    assert_eq!(
+        accountable::singular_display_name(AccountableType::Depository),
+        "Cash"
+    );
+    assert_eq!(
+        accountable::display_name(AccountableType::Depository),
+        "Cash"
+    );
 }

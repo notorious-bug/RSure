@@ -16,9 +16,9 @@ use kernel::models::AccountableType;
 use kernel::periodable::RequestPeriod;
 use ui::ds::alert::Alert;
 use ui::ds::controls::{Tabs, Tooltip};
-use ui::ds::pill::Pill;
 use ui::ds::link::Link;
 use ui::ds::overlays::{Menu, MenuItem, Trigger};
+use ui::ds::pill::Pill;
 use ui::html::{Attrs, Html, escape};
 use ui::i18n::{t, t_with};
 use ui::icons::{Icon, icon};
@@ -48,7 +48,8 @@ pub async fn show(
     };
 
     let kind = AccountableType::parse(&account.accountable_type);
-    let tax_treatment = kind.and_then(|kind| accountable::tax_treatment(kind, account.subtype.as_deref()));
+    let tax_treatment =
+        kind.and_then(|kind| accountable::tax_treatment(kind, account.subtype.as_deref()));
     let tabs: Vec<&AccountTab> = kind
         .map(|kind| state.hooks.account_tabs(kind))
         .unwrap_or_default();

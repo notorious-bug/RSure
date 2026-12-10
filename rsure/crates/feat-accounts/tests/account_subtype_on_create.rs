@@ -55,7 +55,9 @@ async fn subtype_persists_on_create_when_attributes_arrive_in_permit_order() {
 
     assert_eq!(response.status(), StatusCode::FOUND);
     assert_eq!(
-        stored_subtype(&app, "Permit Order Savings").await.as_deref(),
+        stored_subtype(&app, "Permit Order Savings")
+            .await
+            .as_deref(),
         Some("savings")
     );
 }
@@ -74,7 +76,10 @@ async fn a_nested_subtype_wins_over_a_top_level_one_on_create() {
     )
     .await;
 
-    assert_eq!(stored_subtype(&app, "Both Forms").await.as_deref(), Some("hsa"));
+    assert_eq!(
+        stored_subtype(&app, "Both Forms").await.as_deref(),
+        Some("hsa")
+    );
 }
 
 // `subtype_assigned_before_accountable_is_built_is_not_dropped` and

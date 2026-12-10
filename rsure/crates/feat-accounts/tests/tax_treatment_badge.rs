@@ -50,7 +50,9 @@ async fn an_hsa_account_header_shows_the_tax_advantaged_badge() {
 async fn a_cash_account_header_shows_no_tax_treatment_badge() {
     let app = SignedIn::new().await;
 
-    let response = app.get(&format!("/accounts/{}", identify("depository"))).await;
+    let response = app
+        .get(&format!("/accounts/{}", identify("depository")))
+        .await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let html = body(response).await;

@@ -47,7 +47,9 @@ async fn set_current_balance_schedules_an_account_sync_by_default() {
 async fn create_and_sync_calls_sync_later_by_default() {
     let app = SignedIn::new().await;
 
-    let response = app.send(Method::POST, "/depositories", DEPOSITORY_FORM).await;
+    let response = app
+        .send(Method::POST, "/depositories", DEPOSITORY_FORM)
+        .await;
 
     assert_eq!(response.status(), StatusCode::FOUND);
     let id: Uuid = sqlx::query_scalar("SELECT id FROM accounts WHERE name = 'Test Account'")
