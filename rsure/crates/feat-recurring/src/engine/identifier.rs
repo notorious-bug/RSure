@@ -307,7 +307,9 @@ impl<'a> Identifier<'a> {
         }
 
         let rules = self.rules_by_series(&manual).await?;
-        let matches = self.matching_entries_by_manual_series(&manual, &rules).await?;
+        let matches = self
+            .matching_entries_by_manual_series(&manual, &rules)
+            .await?;
 
         for mut row in manual {
             let entries = matches.get(&row.id).map_or(&[][..], Vec::as_slice);
@@ -605,11 +607,9 @@ impl<'a> Identifier<'a> {
         );
         let income = pattern.amount < Decimal::ZERO;
         let identity = identity_conditions(pattern, scoped);
-        let next_expected_date = next_expected_date_after(
-            pattern.last_occurrence_date,
-            pattern.expected_day_of_month,
-        )?
-        .unwrap_or(pattern.last_occurrence_date);
+        let next_expected_date =
+            next_expected_date_after(pattern.last_occurrence_date, pattern.expected_day_of_month)?
+                .unwrap_or(pattern.last_occurrence_date);
 
         let mut row = RecurringTransaction {
             id: Uuid::new_v4(),
@@ -982,7 +982,7 @@ fn sum_abs(entries: &[Observed]) -> Decimal {
 }
 
 /// `days_cluster_together?`: every day sits within the match tolerance of the expected day.
-fn days_cluster_together(days: &[i64]) -> bool {
+pub fn days_cluster_together(days: &[i64]) -> bool {
     if days.is_empty() {
         return false;
     }
@@ -993,7 +993,7 @@ fn days_cluster_together(days: &[i64]) -> bool {
 
 /// Sure's `calculate_expected_day`: the median after rotating the calendar to the pivot that makes
 /// the cluster contiguous, so a month-wrapping sequence centres on the wrap.
-fn calculate_expected_day(days: &[i64]) -> i64 {
+pub fn calculate_expected_day(days: &[i64]) -> i64 {
     if let [only] = days {
         return *only;
     }
@@ -1002,9 +1002,12 @@ fn calculate_expected_day(days: &[i64]) -> i64 {
     let mut best_pivot = 0;
     let mut min_span = i64::MAX;
     for pivot in 0..=30 {
-        let rotated: Vec<i64> = zero_based.iter().map(|d| (d - pivot).rem_euclid(31)).collect();
-        let span = rotated.iter().max().copied().unwrap_or(0)
-            - rotated.iter().min().copied().unwrap_or(0);
+        let rotated: Vec<i64> = zero_based
+            .iter()
+            .map(|d| (d - pivot).rem_euclid(31))
+            .collect();
+        let span =
+            rotated.iter().max().copied().unwrap_or(0) - rotated.iter().min().copied().unwrap_or(0);
         if span < min_span {
             min_span = span;
             best_pivot = pivot;
