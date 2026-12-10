@@ -18,7 +18,7 @@ use kernel::models::{
 use kernel::money::{Currency, round};
 use rust_decimal::Decimal;
 use serde_json::{Map, Value};
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Postgres, Transaction};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -281,6 +281,19 @@ pub async fn build(
 /// (the series model's create callback). Returns false, with the error recorded, when the bill
 /// duplicates an existing one.
 pub async fn save(db: &Db, bill: &mut DeclaredBill, clock: Clock) -> Result<bool, SaveError> {
+    let tx = db.begin().await?;
+    save_under(db, tx, bill, clock).await
+}
+
+/// `save` for a caller that already holds a transaction-scoped lock (the entry lock the covering
+/// check runs under). The inserts run in `tx`, so the lock covers them until the commit; a refusal
+/// drops `tx`, which releases the lock.
+pub async fn save_under(
+    db: &Db,
+    mut tx: Transaction<'_, Postgres>,
+    bill: &mut DeclaredBill,
+    clock: Clock,
+) -> Result<bool, SaveError> {
     if bill.row.dedup_scope.is_empty() {
         bill.row.dedup_scope = plain_decimal(bill.row.amount);
     }
@@ -298,7 +311,6 @@ pub async fn save(db: &Db, bill: &mut DeclaredBill, clock: Clock) -> Result<bool
         .map(|rule| rule.to_row(Uuid::new_v4(), bill.row.id, clock.now))
         .collect();
 
-    let mut tx = db.begin().await?;
     match insert_series(&mut tx, &bill.row).await {
         Ok(()) => {}
         Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {

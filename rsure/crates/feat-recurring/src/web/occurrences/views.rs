@@ -22,6 +22,7 @@ use ui::ds::progress_ring::ProgressRing;
 use ui::ds::simple::SearchInput;
 use ui::forms::{Field, FormBuilder};
 use ui::html::{Html, escape, hidden_field_tag, random_hex8};
+use ui::icons::Icon;
 use ui::money_field::MoneyField;
 
 use super::labels;
@@ -732,13 +733,67 @@ fn actions(drawer: &Drawer) -> String {
            <div class=\"flex items-center justify-between gap-2\">{view_bill}{pay_action}</div>\
          </div>",
         view_bill = view_bill.0,
-        pay_action = pay_action(),
+        pay_action = pay_action(drawer),
     )
 }
 
-/// The `recurring_transactions/_pay_action` partial, rendered beside "View bill". It belongs to the
-/// recurring transactions pages, which are ported separately; until it lands this is an empty seam,
-/// so the drawer loses only the pay button and never a bill link.
-fn pay_action() -> String {
-    String::new()
+/// `recurring_transactions/_pay_action` as the drawer renders it (`show_add: false`), beside "View
+/// bill". Autopay is information, so its saved link is demoted to a quiet control; otherwise a saved
+/// link is the way to pay. With no link the drawer offers nothing.
+fn pay_action(drawer: &Drawer) -> String {
+    let series = &drawer.series;
+    let name = series::display_name(series, None).unwrap_or_default();
+    let link = series
+        .payment_url
+        .as_deref()
+        .filter(|url| series::valid_payment_url(url));
+    match link {
+        Some(href) if series.autopay => {
+            Link::new()
+                .text(&t("recurring_transactions.pay_action.autopay"))
+                .icon("refresh-cw")
+                .variant("ghost")
+                .size("sm")
+                .href(href)
+                .attr("target", "_blank")
+                .aria(
+                    "label",
+                    t_with(
+                        "recurring_transactions.pay_action.autopay_aria",
+                        &[("name", &name)],
+                    ),
+                )
+                .render()
+                .0
+        }
+        None if series.autopay => format!(
+            "<span class=\"inline-flex items-center gap-1 px-2 py-1 text-sm text-secondary\">{icon}{text}</span>",
+            icon = Icon::new("refresh-cw")
+                .size("sm")
+                .color("current")
+                .render()
+                .0,
+            text = escape(&t("recurring_transactions.pay_action.autopay")),
+        ),
+        Some(href) => {
+            Link::new()
+                .text(&t("recurring_transactions.pay_action.pay"))
+                .icon("external-link")
+                .icon_right()
+                .variant("accent")
+                .size("sm")
+                .href(href)
+                .attr("target", "_blank")
+                .aria(
+                    "label",
+                    t_with(
+                        "recurring_transactions.pay_action.pay_aria",
+                        &[("name", &name)],
+                    ),
+                )
+                .render()
+                .0
+        }
+        None => String::new(),
+    }
 }

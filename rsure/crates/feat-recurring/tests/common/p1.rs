@@ -277,10 +277,15 @@ impl SignedIn {
         let cookie = set_cookie.split(';').next().unwrap_or_default().to_string();
         let token = csrf::token(&state.config.secret_key_base, session.id);
         SignedIn {
+            // As the app stacks them: the request runs in its locale around the protected pages.
             router: kernel::auth::protect(
                 ui::context::layer(feat_recurring::routes(), &state),
                 &state,
             )
+            .layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                kernel::localize::localize,
+            ))
             .with_state(state.clone()),
             db,
             state,

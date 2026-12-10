@@ -1447,3 +1447,59 @@ async fn allocation_state(db: &Db, id: Uuid) -> AllocationState {
 async fn occurrence_status(db: &Db, id: Uuid) -> OccurrenceStatus {
     occurrence(db, id).await.status
 }
+
+// --- The drawer's pay action (`recurring_transactions/_pay_action`) ---------------------------------
+
+const PAY_URL: &str = "https://pay.example.com/netflix";
+
+async fn set_series_payment(db: &Db, series: Uuid, url: Option<&str>, autopay: bool) {
+    sqlx::query("UPDATE recurring_transactions SET payment_url = $2, autopay = $3 WHERE id = $1")
+        .bind(series)
+        .bind(url)
+        .bind(autopay)
+        .execute(db)
+        .await
+        .expect("payment set");
+}
+
+#[tokio::test]
+async fn a_saved_payment_link_is_the_drawers_pay_control() {
+    let ctx = setup().await;
+    let client = ctx.app.sign_in("family_admin").await;
+    set_series_payment(&ctx.app.db, ctx.series, Some(PAY_URL), false).await;
+
+    let html = drawer_html(&client, ctx.occurrence.id).await;
+
+    assert_eq!(
+        count(&html, &format!("a[href='{PAY_URL}'][target='_blank']")),
+        1
+    );
+    assert!(html.contains(&ui::i18n::t("recurring_transactions.pay_action.pay")));
+}
+
+// Autopay is information, so the saved link is a quiet control rather than the call to action.
+#[tokio::test]
+async fn autopay_demotes_the_saved_link_to_a_quiet_control() {
+    let ctx = setup().await;
+    let client = ctx.app.sign_in("family_admin").await;
+    set_series_payment(&ctx.app.db, ctx.series, Some(PAY_URL), true).await;
+
+    let html = drawer_html(&client, ctx.occurrence.id).await;
+
+    assert_eq!(
+        count(&html, &format!("a[href='{PAY_URL}'][target='_blank']")),
+        1
+    );
+    assert!(html.contains(&ui::i18n::t("recurring_transactions.pay_action.autopay")));
+}
+
+#[tokio::test]
+async fn without_a_saved_link_the_drawer_offers_no_pay_control() {
+    let ctx = setup().await;
+    let client = ctx.app.sign_in("family_admin").await;
+    set_series_payment(&ctx.app.db, ctx.series, None, false).await;
+
+    let html = drawer_html(&client, ctx.occurrence.id).await;
+
+    assert_eq!(count(&html, "a[target='_blank']"), 0);
+}

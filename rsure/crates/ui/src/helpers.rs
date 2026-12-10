@@ -21,9 +21,15 @@ pub fn mask_last4(value: &str) -> Option<String> {
     Some(format!("•••{tail}"))
 }
 
-/// Locale-aware ordinal: Catalan has its own suffixes, everything else is English.
+/// Locale-aware ordinal, as Sure's `localized_ordinal`: Catalan has its own suffixes; a locale that
+/// defines `number.nth.ordinals` (Spanish leaves it empty) uses that suffix; English is the default.
 pub fn localized_ordinal(number: i64) -> String {
-    if i18n::current_locale() == "ca" {
+    i18n::ensure_loaded();
+    let locale = i18n::current_locale();
+    if locale != "ca" && i18n::has_key(&locale, "number.nth.ordinals") {
+        return format!("{number}{}", i18n::t_in(&locale, "number.nth.ordinals"));
+    }
+    if locale == "ca" {
         let suffix = match number {
             1 | 3 => "r",
             2 => "n",

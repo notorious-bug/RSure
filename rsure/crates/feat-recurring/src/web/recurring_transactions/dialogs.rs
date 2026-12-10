@@ -28,6 +28,7 @@ use super::views;
 use crate::engine::declared_bill::{self, BillAttrs, BillError};
 use crate::engine::frequency_preset::{self, ApplyEnv, Cadence, PresetInput};
 use crate::engine::occurrence_generator::Clock;
+use crate::engine::recurrence_rule::{RecurrenceRule, RuleError};
 use crate::engine::schedule::{Schedule, ScheduleSpec};
 use crate::engine::series;
 use crate::engine::series_create::{self, SeriesError};
@@ -348,9 +349,12 @@ pub async fn create(
             .map_err(internal)?;
         }
         covering = covering_for(db, family_id, entry.id).await?;
-        tx.commit().await.map_err(internal)?;
         if covering.is_none() && bill.is_valid() && category_errors.is_empty() {
-            saved = save_bill(db, &mut bill, clock).await?;
+            saved = match declared_bill::save_under(db, tx, &mut bill, clock).await {
+                Ok(saved) => saved,
+                Err(declared_bill::SaveError::Sql(error)) => return Err(internal(error)),
+                Err(declared_bill::SaveError::Generate(error)) => return Err(internal(error)),
+            };
         }
     } else if bill.is_valid() && category_errors.is_empty() {
         saved = save_bill(db, &mut bill, clock).await?;
@@ -664,11 +668,14 @@ pub async fn update(
         match series_create::save(db, clock, &previous, &mut row, rule_rows.as_deref()).await {
             Ok(()) => {}
             Err(SeriesError::Invalid(found)) => {
-                errors.extend(
-                    found
-                        .iter()
-                        .map(|error| format!("{} {}", error.field, error.kind)),
-                );
+                for error in &found {
+                    if error.field == "recurrence_rules" {
+                        let saved_rules = rules.as_slice();
+                        errors.extend(rule_messages(rule_rows.as_deref().unwrap_or(saved_rules)));
+                    } else {
+                        errors.push(format!("{} {}", error.field, error.kind));
+                    }
+                }
             }
             Err(error) => return Err(AppError(anyhow::Error::new(error))),
         }
@@ -851,6 +858,39 @@ async fn apply_editable_fields(
 
 fn date_of(text: Option<&str>) -> Option<NaiveDate> {
     present(text).and_then(|value| NaiveDate::parse_from_str(value, "%Y-%m-%d").ok())
+}
+
+/// The refusals of a series' rules, each as Sure's `errors.full_messages` gives it, in the locale.
+fn rule_messages(rules: &[kernel::models::RecurrenceRule]) -> Vec<String> {
+    rules
+        .iter()
+        .flat_map(|row| RecurrenceRule::from_row(row).validate())
+        .map(localized_rule_error)
+        .collect()
+}
+
+/// One rule refusal as the form shows it. Refusals without a Sure key keep the English text.
+fn localized_rule_error(error: RuleError) -> String {
+    let (attribute, kind) = match error {
+        RuleError::DaySpecRequired => {
+            return t("activerecord.errors.models.recurrence_rule.day_spec_required");
+        }
+        RuleError::WeekdayRequiredForWeekly => ("weekday", "required_for_weekly"),
+        RuleError::OrdinalNotAllowedForWeekly => ("weekday_ordinal", "not_allowed_for_weekly"),
+        RuleError::DayOfMonthNotAllowedForWeekly => ("day_of_month", "not_allowed_for_weekly"),
+        RuleError::MonthRequiredForYearly => ("month_of_year", "required_for_yearly"),
+        RuleError::MonthNotAllowed => ("month_of_year", "not_allowed"),
+        _ => return error.to_string(),
+    };
+    format!(
+        "{} {}",
+        t(&format!(
+            "activerecord.attributes.recurrence_rule.{attribute}"
+        )),
+        t(&format!(
+            "activerecord.errors.models.recurrence_rule.attributes.{attribute}.{kind}"
+        ))
+    )
 }
 
 /// `settled_occurrence?` for every date at once: the original due dates that have a closed
