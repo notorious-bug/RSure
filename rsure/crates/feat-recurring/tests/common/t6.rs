@@ -6,7 +6,8 @@
 
 use chrono::NaiveDate;
 use feat_recurring::engine::matcher::Matcher;
-use feat_recurring::engine::occurrence_generator::Clock;
+use feat_recurring::engine::occurrence::{self, DerivedState};
+use feat_recurring::engine::occurrence_generator::{Clock, OccurrenceGenerator};
 use kernel::db::Db;
 use kernel::models::{BillType, Entry, RecurringOccurrence, RecurringTransaction};
 use kernel::test_support::TestDb;
@@ -323,6 +324,66 @@ pub async fn link(
     .fetch_one(pool)
     .await
     .expect("allocation linked")
+}
+
+/// Sure's `update!(excluded: true)` on an entry.
+pub async fn exclude(db: &Db, entry_id: Uuid) {
+    let pool: &Db = db;
+    sqlx::query("UPDATE entries SET excluded = TRUE WHERE id = $1")
+        .bind(entry_id)
+        .execute(pool)
+        .await
+        .expect("entry excluded");
+}
+
+/// Sure's `Matcher.new(family).repair_orphans!`.
+pub async fn repair(db: &Db) -> u64 {
+    Matcher::new(db, dylan_family(), clock())
+        .repair_orphans()
+        .await
+        .expect("orphan repair")
+}
+
+/// `series.recurring_occurrences.order(:due_on)`.
+pub async fn occurrences_sorted(db: &Db, series_id: Uuid) -> Vec<RecurringOccurrence> {
+    let mut occurrences = t4::occurrences(db, series_id).await;
+    occurrences.sort_by_key(|occ| occ.due_on);
+    occurrences
+}
+
+/// Sure's `OccurrenceGenerator.new(series).backfill!(from:)`, through today.
+pub async fn backfill_occurrences(db: &Db, series: &RecurringTransaction, from: NaiveDate) {
+    let rules = t4::load_rules(db, series.id).await;
+    let generator = OccurrenceGenerator::new(series, &rules).expect("generator");
+    let mut conn = db.acquire().await.expect("connection");
+    generator
+        .backfill(&mut conn, clock(), from, today())
+        .await
+        .expect("backfilled");
+}
+
+/// A weekly bill due today (`create_series(preset: "weekly")`).
+pub async fn weekly_series(db: &Db, name: &str, amount: Decimal) -> RecurringTransaction {
+    let spec = t4::Spec {
+        preset: "weekly",
+        ..t4::Spec::monthly(name, amount, today())
+    };
+    t4::create_series(db, clock(), dylan_family(), spec).await
+}
+
+/// `occurrence.overdue?`: the derived state is overdue on today's date.
+pub fn overdue(occ: &RecurringOccurrence, series: &RecurringTransaction) -> bool {
+    matches!(
+        occurrence::derived_state(
+            occ.status,
+            occ.due_on,
+            occ.snoozed_until,
+            series.notify_days_before,
+            series.overdue_grace_days,
+            today(),
+        ),
+        DerivedState::Overdue
+    )
 }
 
 /// Sure's `Matcher.new(family).run!`.
