@@ -83,6 +83,7 @@ pub fn app(state: AppState) -> Router {
     with_layers(with_method_override(
         Router::new()
             .merge(kernel::routes())
+            .merge(feat_recurring::public_routes())
             .merge(features)
             .with_state(state),
     ))

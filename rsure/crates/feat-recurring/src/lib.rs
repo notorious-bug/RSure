@@ -13,6 +13,11 @@ pub fn routes() -> axum::Router<AppState> {
     web::routes()
 }
 
+/// The routes that must stay outside the sign-in layer (the bills calendar feed).
+pub fn public_routes() -> axum::Router<AppState> {
+    web::public_routes()
+}
+
 pub fn register_jobs(registry: &mut kernel::jobs::Registry) {
     engine::jobs::register(registry);
 }

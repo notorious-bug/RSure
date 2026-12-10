@@ -14,8 +14,13 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .merge(recurring_transactions::routes())
         .merge(bills::routes())
-        .merge(bills_feed::routes())
         .merge(occurrences::routes())
         .merge(allocations::routes())
         .merge(mark_recurring::routes())
+}
+
+/// Routes that answer without a session: the calendar feed authenticates by its own token, so the
+/// app mounts these outside the sign-in layer (Sure's `skip_authentication`).
+pub fn public_routes() -> Router<AppState> {
+    bills_feed::routes()
 }
