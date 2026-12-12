@@ -6,12 +6,13 @@ pub mod server;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::extract::{Form, FromRequest, Request};
+use axum::extract::{Form, FromRequest, FromRequestParts, Request};
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{Method, StatusCode};
 use axum::middleware::{self, Next};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Redirect, Response};
 use kernel::AppState;
+use kernel::auth::CurrentUser;
 use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::trace::TraceLayer;
 
@@ -74,8 +75,14 @@ pub fn with_layers(router: Router) -> Router {
 /// The whole application around a ready [`AppState`]. Feature pages run in the request's locale
 /// and time zone; the health check, streams and PWA files don't touch the session.
 pub fn app(state: AppState) -> Router {
+    let public_settings = feat_settings::public_routes().route_layer(
+        middleware::from_fn_with_state(state.clone(), kernel::auth::csrf::verify_csrf),
+    );
     let features = kernel::auth::protect(ui::context::layer(feature_routes(), &state), &state)
-        .merge(ui::context::layer(ui::routes(), &state))
+        .merge(ui::context::layer(
+            ui::routes().merge(public_settings),
+            &state,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             kernel::localize::localize,
@@ -85,8 +92,25 @@ pub fn app(state: AppState) -> Router {
             .merge(kernel::routes())
             .merge(feat_recurring::public_routes())
             .merge(features)
+            .fallback(home_before_dashboard)
             .with_state(state),
     ))
+}
+
+/// A mounted dashboard takes precedence. Until then, start at Accounts so the
+/// usual site URL can still lead through first-run setup and sign-in.
+async fn home_before_dashboard(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    request: Request,
+) -> Response {
+    if request.uri().path() != "/" || !matches!(*request.method(), Method::GET | Method::HEAD) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let (mut parts, _) = request.into_parts();
+    match CurrentUser::from_request_parts(&mut parts, &state).await {
+        Ok(_) => Redirect::to("/accounts").into_response(),
+        Err(rejection) => rejection.into_response(),
+    }
 }
 
 /// Largest form body the method override reads before routing.
