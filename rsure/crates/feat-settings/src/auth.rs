@@ -176,22 +176,14 @@ fn auth_form(
             .attr("type", "submit")
             .render()
             .0,
-        email_label: t(if registration {
-            "helpers.label.user.email"
-        } else {
-            "sessions.new.email"
-        }),
+        email_label: t("sessions.new.email"),
         email_placeholder: if registration {
             "you@example.com".to_string()
         } else {
             t("sessions.new.email_placeholder")
         },
         email_value,
-        password_label: t(if registration {
-            "helpers.label.user.password"
-        } else {
-            "sessions.new.password"
-        }),
+        password_label: t("sessions.new.password"),
         password_placeholder: t(if registration {
             "registrations.new.password_placeholder"
         } else {
@@ -269,7 +261,7 @@ async fn register(
         .get("user[password]")
         .map(String::as_str)
         .unwrap_or_default();
-    if email.is_empty()
+    if !valid_email(&email)
         || !strong_password(password)
         || fields
             .get("user[password_confirmation]")
@@ -328,6 +320,30 @@ fn registration_failure() -> Response {
         ResponseHtml(escape(&t("registrations.create.failure"))),
     )
         .into_response()
+}
+
+fn valid_email(email: &str) -> bool {
+    let Some((local, domain)) = email.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !domain.is_empty()
+        && local
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".!#$%&'*+/=?^_`{|}~-".contains(c))
+        && domain.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                && label
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphanumeric())
+                && label
+                    .chars()
+                    .last()
+                    .is_some_and(|c| c.is_ascii_alphanumeric())
+        })
 }
 
 fn strong_password(password: &str) -> bool {
@@ -407,7 +423,12 @@ async fn change_password(
         .as_ref()
         .map(ToString::to_string)
         .unwrap_or_default();
-    if challenge.is_empty() || password != confirmation || password.is_empty() {
+    if challenge.is_empty()
+        || password != confirmation
+        || password.trim().is_empty()
+        || password.chars().count() < 8
+        || password.len() > kernel::auth::password::MAX_BYTES
+    {
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     }
     let Ok(Some(user)) = users::authenticate_by_email(&state.db, &email, challenge).await else {
@@ -564,7 +585,7 @@ async fn preferences_page(
         locale_label: t("onboardings.preferences.locale"),
         currency_label: t("onboardings.preferences.currency"),
         date_format_label: t("onboardings.preferences.date_format"),
-        timezone_label: t("settings.preferences.timezone"),
+        timezone_label: t("settings.preferences.show.timezone"),
         theme_label: t("onboardings.preferences.color_theme"),
         theme_system: t("onboardings.preferences.theme_system"),
         theme_light: t("onboardings.preferences.theme_light"),
