@@ -40,6 +40,7 @@ async fn body(response: Response) -> String {
 async fn csrf(response: Response) -> String {
     assert_eq!(response.status(), StatusCode::OK);
     let html = body(response).await;
+    assert!(!html.contains("Translation missing:"), "untranslated form");
     html.split_once("name=\"csrf-token\" content=\"")
         .and_then(|(_, tail)| tail.split_once('"'))
         .unwrap()
@@ -290,4 +291,66 @@ async fn first_registration_onboarding_logout_and_login_use_the_app_router() {
         .status(),
         StatusCode::OK
     );
+}
+
+#[tokio::test]
+async fn only_admin_can_change_automatic_transaction_names_for_the_family() {
+    use axum::response::IntoResponse;
+    use axum_extra::extract::cookie::SignedCookieJar;
+    use kernel::auth::{SESSION_COOKIE, cookie_key, csrf::token, session_cookie};
+    use kernel::models::Session;
+    use kernel::test_support::identify;
+
+    let db = test_support::test_db().await;
+    test_support::fixtures(&db).await.unwrap();
+    let state = test_support::app_state(&db);
+    let secret = state.config.secret_key_base.clone();
+    let app = app(state);
+
+    let family_id = identify("dylan_family");
+    sqlx::query("UPDATE families SET auto_generate_transaction_names = false WHERE id = $1")
+        .bind(family_id)
+        .execute(&*db)
+        .await
+        .unwrap();
+
+    for (user, submitted, expected) in [
+        ("family_member", "1", false),
+        ("family_admin", "1", true),
+        ("family_admin", "0", false),
+    ] {
+        let session = Session::create(
+            &db,
+            identify(user),
+            None,
+            None,
+            chrono::Utc::now().naive_utc(),
+        )
+        .await
+        .unwrap();
+        let session_cookie = SignedCookieJar::new(cookie_key(&secret))
+            .add(session_cookie(session.id))
+            .into_response();
+        let response = request(
+            &app,
+            "PATCH",
+            "/settings/appearance",
+            &cookie(&session_cookie, SESSION_COOKIE),
+            &format!(
+                "authenticity_token={}&family[auto_generate_transaction_names]={submitted}",
+                token(&secret, session.id)
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(response.headers()[header::LOCATION], "/settings/appearance");
+        let automatic_names: bool = sqlx::query_scalar(
+            "SELECT auto_generate_transaction_names FROM families WHERE id = $1",
+        )
+        .bind(family_id)
+        .fetch_one(&*db)
+        .await
+        .unwrap();
+        assert_eq!(automatic_names, expected, "{user} submitted {submitted}");
+    }
 }
