@@ -852,10 +852,10 @@ async fn delete_user(
     let mut tx = state.db.begin().await?;
     if let Some(email) = current.user.email.as_deref() {
         let deactivated = email.replacen('@', &format!("-deactivated-{}@", Uuid::new_v4()), 1);
-        sqlx::query("UPDATE users SET email = $2, active = false, updated_at = (now() AT TIME ZONE 'utc') WHERE id = $1")
+        sqlx::query("UPDATE users SET email = $2, active = false, sessions_count = 0, updated_at = (now() AT TIME ZONE 'utc') WHERE id = $1")
             .bind(id).bind(kernel::encryption::EncryptedEmail::new(deactivated)).execute(&mut *tx).await?;
     } else {
-        sqlx::query("UPDATE users SET active = false, updated_at = (now() AT TIME ZONE 'utc') WHERE id = $1")
+        sqlx::query("UPDATE users SET active = false, sessions_count = 0, updated_at = (now() AT TIME ZONE 'utc') WHERE id = $1")
             .bind(id).execute(&mut *tx).await?;
     }
     sqlx::query("DELETE FROM sessions WHERE user_id = $1")
