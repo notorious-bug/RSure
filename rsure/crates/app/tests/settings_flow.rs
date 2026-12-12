@@ -172,6 +172,31 @@ async fn first_registration_onboarding_logout_and_login_use_the_app_router() {
     .await;
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 
+    let today = kernel::period::today_in("Europe/Rome");
+    let yesterday = today.pred_opt().unwrap();
+    sqlx::query(
+        "INSERT INTO exchange_rates (from_currency, to_currency, date, rate, created_at, updated_at)
+         VALUES ('EUR', 'GBP', $1, 0.85, NOW(), NOW()), ('EUR', 'GBP', $2, 0.92, NOW(), NOW())",
+    )
+    .bind(yesterday)
+    .bind(today)
+    .execute(&*db)
+    .await
+    .unwrap();
+    let default_date = request(&app, "GET", "/exchange_rate?from=EUR&to=GBP", &session, "").await;
+    assert_eq!(default_date.status(), StatusCode::OK);
+    assert_eq!(body(default_date).await, r#"{"rate":0.92}"#);
+    let explicit_date = request(
+        &app,
+        "GET",
+        &format!("/exchange_rate?from=EUR&to=GBP&date={yesterday}"),
+        &session,
+        "",
+    )
+    .await;
+    assert_eq!(explicit_date.status(), StatusCode::OK);
+    assert_eq!(body(explicit_date).await, r#"{"rate":0.85}"#);
+
     let tab = request(
         &app,
         "PUT",
