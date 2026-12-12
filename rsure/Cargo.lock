@@ -1963,6 +1963,7 @@ dependencies = [
  "analytics",
  "anyhow",
  "chrono",
+ "clap",
  "engine-balances",
  "feat-recurring",
  "kernel",
@@ -1970,6 +1971,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlx",
+ "sure-copy",
  "tokio",
  "uuid",
 ]
@@ -2878,7 +2880,13 @@ name = "sure-copy"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "clap",
  "kernel",
+ "percent-encoding",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "url",
 ]
 
 [[package]]
