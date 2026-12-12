@@ -1,52 +1,9 @@
+mod settings_support;
+
 use app::app;
-use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::http::{Request, StatusCode, header};
-use axum::response::Response;
+use axum::http::{StatusCode, header};
 use kernel::test_support;
-use tower::ServiceExt;
-
-async fn request(app: &Router, method: &str, path: &str, cookie: &str, fields: &str) -> Response {
-    app.clone()
-        .oneshot(
-            Request::builder()
-                .method(method)
-                .uri(path)
-                .header(header::COOKIE, cookie)
-                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from(fields.to_owned()))
-                .unwrap(),
-        )
-        .await
-        .unwrap()
-}
-
-fn cookie(response: &Response, name: &str) -> String {
-    response
-        .headers()
-        .get_all(header::SET_COOKIE)
-        .iter()
-        .map(|value| value.to_str().unwrap().split(';').next().unwrap())
-        .find(|value| value.split_once('=').is_some_and(|(key, _)| key == name))
-        .unwrap_or_else(|| panic!("missing {name} cookie in {response:?}"))
-        .to_owned()
-}
-
-async fn body(response: Response) -> String {
-    let bytes = to_bytes(response.into_body(), 2_000_000).await.unwrap();
-    String::from_utf8(bytes.to_vec()).unwrap()
-}
-
-async fn csrf(response: Response) -> String {
-    assert_eq!(response.status(), StatusCode::OK);
-    let html = body(response).await;
-    assert!(!html.contains("Translation missing:"), "untranslated form");
-    html.split_once("name=\"csrf-token\" content=\"")
-        .and_then(|(_, tail)| tail.split_once('"'))
-        .unwrap()
-        .0
-        .to_owned()
-}
+use settings_support::{body, cookie, csrf, request};
 
 #[tokio::test]
 async fn first_registration_onboarding_logout_and_login_use_the_app_router() {
@@ -235,8 +192,11 @@ async fn first_registration_onboarding_logout_and_login_use_the_app_router() {
 
     let password_form = request(&app, "GET", "/password/edit", &session, "").await;
     assert_eq!(password_form.status(), StatusCode::OK);
+    kernel::models::Session::create(&db, user_id, None, None, chrono::Utc::now().naive_utc())
+        .await
+        .unwrap();
     let changing = format!(
-        "authenticity_token={token}&user[password]=Replacement123%21&user[password_confirmation]=Replacement123%21"
+        "authenticity_token={token}&user[password]=a%20longer%20passphrase&user[password_confirmation]=a%20longer%20passphrase"
     );
     let rejected = request(
         &app,
@@ -256,6 +216,13 @@ async fn first_registration_onboarding_logout_and_login_use_the_app_router() {
     )
     .await;
     assert!(changed.status().is_redirection(), "{:?}", changed.status());
+    let retained_sessions: Vec<uuid::Uuid> =
+        sqlx::query_scalar("SELECT id FROM sessions WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_all(&*db)
+            .await
+            .unwrap();
+    assert_eq!(retained_sessions, [session_id]);
     let logout = request(
         &app,
         "POST",
@@ -274,7 +241,7 @@ async fn first_registration_onboarding_logout_and_login_use_the_app_router() {
         "/sessions",
         &anonymous,
         &format!(
-            "authenticity_token={token}&email=owner%40example.test&password=Replacement123%21"
+            "authenticity_token={token}&email=owner%40example.test&password=a%20longer%20passphrase"
         ),
     )
     .await;
