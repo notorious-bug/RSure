@@ -242,7 +242,7 @@ impl Layout {
                     email: user.email.as_deref().map(str::to_string),
                     initials: user.initials(),
                     session_path: format!("/sessions/{}", current.session.id),
-                    settings_path: "/accounts".into(),
+                    settings_path: "/settings/profile".into(),
                 },
             }),
             ..Layout::default()
