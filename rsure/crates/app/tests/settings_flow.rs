@@ -99,6 +99,23 @@ async fn first_registration_onboarding_logout_and_login_use_the_app_router() {
     )
     .await;
     assert!(saved.status().is_redirection(), "{}", body(saved).await);
+    let currencies_saved = request(
+        &app,
+        "PATCH",
+        "/settings/preferences",
+        &session,
+        &format!("authenticity_token={token}&user[family_attributes][enabled_currencies][]=USD&user[family_attributes][enabled_currencies][]=JPY"),
+    )
+    .await;
+    assert_eq!(
+        currencies_saved.headers()[header::LOCATION],
+        "/settings/preferences"
+    );
+    let enabled: Vec<String> = sqlx::query_scalar("SELECT enabled_currencies FROM families")
+        .fetch_one(&*db)
+        .await
+        .unwrap();
+    assert_eq!(enabled, ["EUR", "JPY", "USD"]);
     let home = request(&app, "GET", "/", &session, "").await;
     assert_eq!(home.headers()[header::LOCATION], "/accounts");
     let accounts = request(&app, "GET", "/accounts", &session, "").await;

@@ -173,12 +173,26 @@ struct PreferencesPage {
     budget: String,
     transactions: String,
     fields: Vec<PreferenceField>,
+    currency_choices: Vec<CurrencyChoice>,
+    base_currency: String,
+    manage_currencies: String,
+    currency_search: String,
+    no_currencies: String,
+    all_currencies: Html,
+    base_only: Html,
     month_start: i32,
     month_start_label: String,
     investment_contributions: bool,
     investment_label: String,
     submit: Html,
     features: Vec<FeatureSetting>,
+}
+
+struct CurrencyChoice {
+    code: String,
+    name: String,
+    is_base: bool,
+    checked: bool,
 }
 
 struct PreferenceField {
@@ -217,10 +231,29 @@ async fn preferences(State(state): State<AppState>, current: CurrentUser) -> Res
             .into_iter()
             .map(|locale| (locale.into(), locale.into())),
     );
-    let currencies = Currency::as_options()
-        .into_iter()
-        .map(|currency| (currency.iso_code.clone(), currency.name.clone()))
+    let base_currency = family.currency.as_deref().unwrap_or("USD");
+    let enabled_currencies = family.enabled_currencies.as_deref().unwrap_or(&[]);
+    let currencies = Currency::as_options();
+    let currency_choices = currencies
+        .iter()
+        .map(|currency| {
+            let is_base = currency.iso_code == base_currency;
+            CurrencyChoice {
+                code: currency.iso_code.clone(),
+                name: currency.name.clone(),
+                is_base,
+                checked: is_base || enabled_currencies.contains(&currency.iso_code),
+            }
+        })
         .collect();
+    let currency_action = |text: &str, action: &str| {
+        Button::new()
+            .variant("ghost")
+            .text(text)
+            .attr("type", "button")
+            .attr("data-action", action)
+            .render()
+    };
     let timezone = family.timezone.as_deref().unwrap_or("UTC");
     let today = today_in(timezone);
     let date_formats = DATE_FORMATS
@@ -252,18 +285,11 @@ async fn preferences(State(state): State<AppState>, current: CurrentUser) -> Res
             field(
                 "user[family_attributes][currency]",
                 label("base_currency_label", "Currency"),
-                family.currency.as_deref().unwrap_or("USD"),
-                currencies,
-            ),
-            field(
-                "user[family_attributes][enabled_currencies]",
-                label("additional_currencies_label", "Additional currencies"),
-                &family
-                    .enabled_currencies
-                    .as_deref()
-                    .unwrap_or(&[])
-                    .join(","),
-                vec![],
+                base_currency,
+                currencies
+                    .iter()
+                    .map(|currency| (currency.iso_code.clone(), currency.name.clone()))
+                    .collect(),
             ),
             field(
                 "user[family_attributes][date_format]",
@@ -284,6 +310,19 @@ async fn preferences(State(state): State<AppState>, current: CurrentUser) -> Res
                 Period::key_options(),
             ),
         ],
+        currency_choices,
+        base_currency: base_currency.to_owned(),
+        manage_currencies: label("manage_currencies", "Manage currencies"),
+        currency_search: label("currency_search_placeholder", "Search currencies"),
+        no_currencies: label("no_matching_currencies", "No matching currencies"),
+        all_currencies: currency_action(
+            &label("select_all_currencies", "Select all"),
+            "currency-preferences#selectAll",
+        ),
+        base_only: currency_action(
+            &label("select_base_only", "Base currency only"),
+            "currency-preferences#selectBaseOnly",
+        ),
         month_start: family.month_start_day,
         month_start_label: label("month_start_day", "Month start day"),
         investment_contributions: family.investment_contributions_as_spending,
@@ -342,11 +381,45 @@ async fn preferences(State(state): State<AppState>, current: CurrentUser) -> Res
     }
 }
 
+fn selected_currencies(
+    fields: &[(String, String)],
+    base_currency: &str,
+) -> Result<Option<Vec<String>>, ()> {
+    let mut submitted = fields
+        .iter()
+        .filter(|(name, _)| {
+            matches!(
+                name.as_str(),
+                "user[family_attributes][enabled_currencies][]"
+                    | "user[family_attributes][enabled_currencies]"
+            )
+        })
+        .peekable();
+    if submitted.peek().is_none() {
+        return Ok(None);
+    }
+
+    let mut currencies = vec![base_currency.to_owned()];
+    for (_, value) in submitted {
+        for code in value
+            .split(',')
+            .map(str::trim)
+            .filter(|code| !code.is_empty())
+        {
+            currencies.push(kernel::money::parse_currency(Some(code)).ok_or(())?);
+        }
+    }
+    currencies.sort();
+    currencies.dedup();
+    Ok(Some(currencies))
+}
+
 async fn update_preferences(
     State(state): State<AppState>,
     current: CurrentUser,
-    Form(form): Form<HashMap<String, String>>,
+    Form(fields): Form<Vec<(String, String)>>,
 ) -> Result<Response, kernel::AppError> {
+    let form: HashMap<_, _> = fields.iter().cloned().collect();
     let enabled =
         |key: &str| form_value(&form, key).is_some_and(|v| matches!(v, "1" | "true" | "on"));
     let currency = form_value(&form, "user[family_attributes][currency]")
@@ -365,30 +438,9 @@ async fn update_preferences(
     }
     let currency =
         kernel::money::parse_currency(Some(currency)).unwrap_or_else(|| currency.to_string());
-    let enabled_currencies =
-        form_value(&form, "user[family_attributes][enabled_currencies]").map(|value| {
-            let requested: Vec<&str> = value
-                .split(',')
-                .map(str::trim)
-                .filter(|code| !code.is_empty())
-                .collect();
-            let parsed: Option<Vec<String>> = requested
-                .iter()
-                .map(|code| kernel::money::parse_currency(Some(code)))
-                .collect();
-            parsed
-        });
-    if enabled_currencies.as_ref().is_some_and(Option::is_none) {
+    let Ok(enabled_currencies) = selected_currencies(&fields, &currency) else {
         return Ok(Redirect::to("/settings/preferences").into_response());
-    }
-    let enabled_currencies = enabled_currencies.flatten().map(|mut currencies| {
-        if !currencies.contains(&currency) {
-            currencies.push(currency.clone());
-        }
-        currencies.sort();
-        currencies.dedup();
-        currencies
-    });
+    };
     let day = form_value(&form, "user[family_attributes][month_start_day]")
         .and_then(|v| v.parse::<i32>().ok())
         .filter(|v| (1..=28).contains(v));
@@ -404,21 +456,9 @@ async fn update_preferences(
     .bind(locale)
     .execute(&mut *tx)
     .await?;
-    if let Some(period) = form_value(&form, "user[default_period]").filter(|p| {
-        [
-            "last_day",
-            "current_week",
-            "current_month",
-            "last_month",
-            "last_30_days",
-            "last_90_days",
-            "current_year",
-            "last_365_days",
-            "last_10_years",
-            "all_time",
-        ]
-        .contains(p)
-    }) {
+    if let Some(period) = form_value(&form, "user[default_period]")
+        .filter(|period| kernel::period::Period::valid_key(period))
+    {
         sqlx::query("UPDATE users SET default_period = $2 WHERE id = $1")
             .bind(current.user.id)
             .bind(period)
@@ -655,11 +695,12 @@ async fn update_user(
     State(state): State<AppState>,
     current: CurrentUser,
     Path(id): Path<Uuid>,
-    Form(form): Form<HashMap<String, String>>,
+    Form(fields): Form<Vec<(String, String)>>,
 ) -> Result<Response, kernel::AppError> {
     if id != current.user.id {
         return Ok(StatusCode::NOT_FOUND.into_response());
     }
+    let form: HashMap<_, _> = fields.iter().cloned().collect();
     let family_key = |name: &str| format!("user[family_attributes][{name}]");
     let regional = ["currency", "locale", "date_format", "timezone"];
     let family_fields = ["name", "moniker", "country", "month_start_day"];
@@ -667,12 +708,24 @@ async fn update_user(
         current.user.role,
         kernel::models::Role::Admin | kernel::models::Role::SuperAdmin
     );
-    let family_changed = may_update_family
-        && regional
-            .iter()
-            .chain(&family_fields)
-            .any(|field| form.contains_key(&family_key(field)));
     let currency = form_value(&form, &family_key("currency"));
+    let base_currency = currency
+        .or(current.family.currency.as_deref())
+        .unwrap_or("USD");
+    let enabled_currencies = if may_update_family {
+        let Ok(value) = selected_currencies(&fields, base_currency) else {
+            return Ok(Redirect::to("/settings/preferences").into_response());
+        };
+        value
+    } else {
+        None
+    };
+    let family_changed = may_update_family
+        && (enabled_currencies.is_some()
+            || regional
+                .iter()
+                .chain(&family_fields)
+                .any(|field| form.contains_key(&family_key(field))));
     let locale = form_value(&form, &family_key("locale"));
     let date_format = form_value(&form, &family_key("date_format"));
     let timezone = form_value(&form, &family_key("timezone"));
@@ -704,7 +757,8 @@ async fn update_user(
                country = COALESCE($4,country), currency = COALESCE($5,currency),
                locale = COALESCE($6,locale), date_format = COALESCE($7,date_format),
                timezone = CASE WHEN $8::text IS NULL THEN timezone ELSE NULLIF($8,'') END,
-               month_start_day = COALESCE($9,month_start_day), updated_at = $10
+               month_start_day = COALESCE($9,month_start_day), updated_at = $10,
+               enabled_currencies = COALESCE($11, enabled_currencies)
              WHERE id = $1",
         )
         .bind(current.family.id)
@@ -717,6 +771,7 @@ async fn update_user(
         .bind(timezone)
         .bind(month_start)
         .bind(chrono::Utc::now().naive_utc())
+        .bind(enabled_currencies)
         .execute(&mut *tx)
         .await?;
     }
