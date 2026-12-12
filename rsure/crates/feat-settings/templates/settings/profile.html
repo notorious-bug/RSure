@@ -1,0 +1,16 @@
+<section class="rounded-xl border border-primary bg-surface p-5 space-y-4">
+  <div class="flex items-center gap-3">
+    <span class="grid size-12 place-items-center rounded-full bg-container text-primary">{{ initials }}</span>
+    <div><h2 class="font-medium text-primary">{{ first_name }} {{ last_name }}</h2><p class="text-sm text-secondary">{{ email_label }} <span>{{ email }}</span></p></div>
+  </div>
+  <form action="/users/{{ user_id }}" method="post" class="space-y-4">
+    <input type="hidden" name="_method" value="patch"><input type="hidden" name="authenticity_token" value="{{ csrf_token }}">
+    <label class="block text-sm">{{ first_name_label }}<input class="mt-1 block w-full rounded-lg border border-primary bg-container px-3 py-2" name="user[first_name]" value="{{ first_name }}"></label>
+    <label class="block text-sm">{{ last_name_label }}<input class="mt-1 block w-full rounded-lg border border-primary bg-container px-3 py-2" name="user[last_name]" value="{{ last_name }}"></label>
+    <button class="rounded-lg bg-primary px-4 py-2 text-on-primary">{{ save }}</button>
+  </form>
+</section>
+<section class="mt-6 rounded-xl border border-primary p-5">
+  <h2 class="font-medium text-primary">{{ danger_title }}</h2>
+  <form action="/users/{{ user_id }}" method="post" class="mt-4" data-turbo-confirm="{{ confirm_delete }}"><input type="hidden" name="_method" value="delete"><input type="hidden" name="authenticity_token" value="{{ csrf_token }}"><button class="rounded-lg border border-destructive px-4 py-2 text-destructive">{{ delete_label }}</button></form>
+</section>

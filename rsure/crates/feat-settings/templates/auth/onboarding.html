@@ -1,0 +1,20 @@
+<div class="grow max-w-lg w-full mx-auto bg-surface flex flex-col justify-center md:py-0 py-2 px-4 md:px-0" data-controller="onboarding" data-onboarding-household-name-label-value="{{ household_label }}" data-onboarding-household-name-placeholder-value="{{ household_placeholder }}" data-onboarding-group-name-label-value="{{ group_label }}" data-onboarding-group-name-placeholder-value="{{ group_placeholder }}">
+  <div class="space-y-1 mb-6 text-center"><h1 class="text-2xl font-medium">{{ title }}</h1><p class="text-secondary text-sm">{{ subtitle }}</p></div>
+  <form action="/users/{{ user_id }}" method="post" class="space-y-4">
+    <input type="hidden" name="_method" value="patch"><input type="hidden" name="authenticity_token" value="{{ csrf_token }}"><input type="hidden" name="user[redirect_to]" value="onboarding_preferences">
+    <div class="flex flex-col md:flex-row md:justify-between md:items-center md:gap-4 space-y-4 md:space-y-0 mb-4">
+      <label class="block text-sm text-primary">{{ first_name_label }}<input class="mt-1 block w-full rounded-lg border border-primary bg-container px-3 py-2 text-primary" name="user[first_name]" value="{{ first_name }}" placeholder="{{ first_name_placeholder }}" required></label>
+      <label class="block text-sm text-primary">{{ last_name_label }}<input class="mt-1 block w-full rounded-lg border border-primary bg-container px-3 py-2 text-primary" name="user[last_name]" value="{{ last_name }}" placeholder="{{ last_name_placeholder }}" required></label>
+    </div>
+    {% if !invited %}
+    <section class="bg-container rounded-lg p-4 space-y-3">
+      <p class="text-sm font-medium text-primary">{{ moniker_prompt }}</p>
+      <label class="flex items-center gap-2 text-sm text-primary"><input type="radio" name="user[family_attributes][moniker]" value="Family" {% if moniker == "Family" %}checked{% endif %} required data-action="onboarding#updateNameFieldForCurrentMoniker" data-onboarding-target="monikerRadio" data-onboarding-moniker="Family">{{ moniker_family }}</label>
+      <label class="flex items-center gap-2 text-sm text-primary"><input type="radio" name="user[family_attributes][moniker]" value="Group" {% if moniker == "Group" %}checked{% endif %} required data-action="onboarding#updateNameFieldForCurrentMoniker" data-onboarding-target="monikerRadio" data-onboarding-moniker="Group">{{ moniker_group }}</label>
+      <label class="form-field block text-sm text-primary"><span class="form-field__label">{{ family_name_label }}</span><input class="mt-1 block w-full rounded-lg border border-primary bg-container px-3 py-2 text-primary" name="user[family_attributes][name]" value="{{ family_name }}" placeholder="{{ family_name_placeholder }}" data-onboarding-target="nameField"></label>
+      <label class="block text-sm text-primary">{{ country_label }}<input class="mt-1 block w-full rounded-lg border border-primary bg-container px-3 py-2 text-primary" name="user[family_attributes][country]" value="{{ country }}" required ></label>
+    </section>
+    {% endif %}
+    {{ button_html|safe }}
+  </form>
+</div>
