@@ -1,9 +1,17 @@
-//! WS-20: dashboard. See `rsure/plan/workstreams/` for the scope and the Sure files it ports.
+//! WS-20: dashboard routes and page data.
+
+mod data;
+mod exchange_rate_notes;
+mod financial_sections;
+mod routes;
+mod widgets;
+
+pub mod views;
 
 use kernel::AppState;
 
 pub fn routes() -> axum::Router<AppState> {
-    axum::Router::new()
+    routes::routes()
 }
 
 pub fn register_jobs(_registry: &mut kernel::jobs::Registry) {}

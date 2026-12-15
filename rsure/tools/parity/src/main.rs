@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use anyhow::{Context, Result, ensure};
 use checks::{Check, Mismatch, feature, recompute, rows};
 use chrono::NaiveDate;
-use clap::{Parser, ValueEnum};
+use clap::{Parser, Subcommand, ValueEnum};
 use kernel::db::Db;
 use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
@@ -23,6 +23,9 @@ enum Selection {
 #[derive(Parser)]
 #[command(about = "Compare Sure and an RSure copy")]
 struct Args {
+    #[command(subcommand)]
+    command: Option<Command>,
+
     /// Check to run. Repeat this option to select several checks.
     #[arg(long, value_enum, default_value = "rows")]
     check: Vec<Selection>,
@@ -38,6 +41,12 @@ struct Args {
     /// Confirm the exact dedicated, disposable database to recompute in.
     #[arg(long)]
     recompute_target: Option<String>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Compare dashboard sections and chart data from two HTML files.
+    Dashboard { sure: PathBuf, rsure: PathBuf },
 }
 
 #[tokio::main]
@@ -70,6 +79,12 @@ async fn connect(var: &str, read_only: bool) -> Result<Db> {
 }
 
 async fn run(args: Args) -> Result<u8> {
+    if let Some(Command::Dashboard { sure, rsure }) = args.command {
+        checks::ws20::compare(&sure, &rsure)?;
+        println!("Dashboard sections and chart data match");
+        return Ok(0);
+    }
+
     let selected = |check| args.check.contains(&check);
     let dated = [
         Selection::Recompute,

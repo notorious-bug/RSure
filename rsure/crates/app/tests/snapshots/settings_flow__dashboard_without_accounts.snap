@@ -1,0 +1,12 @@
+---
+source: crates/app/tests/settings_flow.rs
+expression: empty_dashboard.html()
+---
+<turbo-frame id="dashboard_sections" target="_top"><div aria-label="Sezioni dashboard" class="grid grid-cols-1  gap-6 pb-6 lg:pb-12" data-action="dragover-&gt;sortable-list#dragOver drop-&gt;sortable-list#drop turbo:before-visit@window-&gt;sortable-list#saveBeforeVisit turbo:morph@document-&gt;dashboard-masonry#refresh" data-controller="sortable-list dashboard-masonry" data-sortable-list-drop-target-value="nearest" data-sortable-list-hold-delay-value="800" data-sortable-list-own-keys-only-value="true" data-sortable-list-param-value="preferences.section_order" data-sortable-list-url-value="/dashboard/preferences" role="list"><section><div class="h-[300px] lg:h-[340px] bg-container shadow-border-xs rounded-xl py-4 flex flex-col items-center justify-center">
+  <div class="space-y-3 text-center flex flex-col items-center">
+    <div class="inline-flex h-10 w-10 items-center justify-center rounded-full bg-container-inset text-secondary"><svg aria-hidden="true" class="shrink-0 w-5 h-5 text-secondary" fill="none" height="24" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24" width="24"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"></path><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"></path><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"></path></svg></div>
+    <p class="text-sm font-medium text-primary">Nessun conto ancora</p>
+    <p class="text-secondary text-sm">Aggiungi conti per visualizzare i dati del patrimonio netto</p>
+    <a class="font-medium whitespace-nowrap focus-ring disabled:cursor-not-allowed aria-disabled:cursor-not-allowed aria-disabled:opacity-50 inline-flex items-center gap-1 rounded-lg px-3 py-2 text-sm text-inverse bg-inverse hover:bg-inverse-hover disabled:bg-gray-500 theme-dark:disabled:bg-gray-400" data-turbo-frame="modal" href="/accounts/new"><svg aria-hidden="true" class="shrink-0 w-5 h-5 text-inverse" fill="none" height="24" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24" width="24"><path d="M5 12h14"></path><path d="M12 5v14"></path></svg>Aggiungi conto</a>
+  </div>
+</div></section></div></turbo-frame>

@@ -2,6 +2,7 @@
 
 pub mod ws12;
 pub mod ws15;
+pub mod ws20;
 pub mod ws23;
 
 pub(crate) mod feature;

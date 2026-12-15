@@ -75,7 +75,14 @@ async fn first_registration_onboarding_logout_and_login_use_the_app_router() {
         .unwrap();
     assert_eq!(enabled, ["EUR", "JPY", "USD"]);
     let home = request(&app, "GET", "/", &session, "").await;
-    assert_eq!(home.headers()[header::LOCATION], "/accounts");
+    assert_eq!(home.status(), StatusCode::OK);
+    let dashboard = body(home).await;
+    assert!(dashboard.contains("id=\"dashboard_sections\""));
+    assert!(!dashboard.contains("data-section-key=\"net_worth_chart\""));
+    let document = scraper::Html::parse_document(&dashboard);
+    let frame = scraper::Selector::parse("#dashboard_sections").unwrap();
+    let empty_dashboard = document.select(&frame).next().unwrap();
+    insta::assert_snapshot!("dashboard_without_accounts", empty_dashboard.html());
     let accounts = request(&app, "GET", "/accounts", &session, "").await;
     assert_eq!(accounts.status(), StatusCode::OK);
     let currencies = request(&app, "GET", "/currencies/jpy", &session, "").await;

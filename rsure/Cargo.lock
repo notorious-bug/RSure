@@ -175,8 +175,11 @@ dependencies = [
  "feat-taxonomy",
  "feat-transfers",
  "http-body-util",
+ "insta",
  "kernel",
  "market-data",
+ "scraper",
+ "serde_json",
  "sqlx",
  "tokio",
  "tower",
@@ -993,9 +996,21 @@ dependencies = [
 name = "feat-dashboard"
 version = "0.1.0"
 dependencies = [
+ "analytics",
+ "anyhow",
+ "askama",
  "axum",
+ "axum-extra",
+ "chrono",
+ "engine-balances",
+ "form_urlencoded",
  "kernel",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "sqlx",
  "ui",
+ "uuid",
 ]
 
 [[package]]
@@ -1981,6 +1996,7 @@ dependencies = [
  "feat-recurring",
  "kernel",
  "rust_decimal",
+ "scraper",
  "serde",
  "serde_json",
  "sqlx",

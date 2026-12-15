@@ -18,6 +18,7 @@ struct Browser {
     db: TestDb,
     router: Router,
     cookie: Option<String>,
+    session_id: uuid::Uuid,
     token: String,
 }
 
@@ -45,6 +46,7 @@ impl Browser {
             db,
             router: app::app(state),
             cookie: Some(cookie),
+            session_id: session.id,
             token,
         }
     }
@@ -150,6 +152,62 @@ async fn a_signed_out_page_is_sent_to_sign_in() {
 
     assert_eq!(response.status(), StatusCode::FOUND);
     assert_eq!(location(&response), "/sessions/new");
+}
+
+#[tokio::test]
+async fn dashboard_routes_require_sign_in() {
+    let browser = Browser::signed_in().await.signed_out();
+    for (method, path) in [
+        (Method::GET, "/"),
+        (Method::GET, "/dashboard/cash_flow"),
+        (Method::PATCH, "/dashboard/preferences"),
+        (Method::PATCH, "/dashboard/sections/net_worth_chart/hidden"),
+    ] {
+        let response = browser.send(method, path, "").await;
+        assert_eq!(response.status(), StatusCode::FOUND, "{path}");
+        assert_eq!(location(&response), "/sessions/new", "{path}");
+    }
+}
+
+#[tokio::test]
+async fn dashboard_mutations_require_the_authenticity_token() {
+    let browser = Browser::signed_in().await;
+    for (path, form) in [
+        (
+            "/dashboard/preferences",
+            "preferences[section_order][]=net_worth_chart",
+        ),
+        ("/dashboard/sections/net_worth_chart/hidden", "hidden=true"),
+    ] {
+        let response = browser.send(Method::PATCH, path, form).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_inactive_users_dashboard_session_is_revoked() {
+    let browser = Browser::signed_in().await;
+    let user_id = identify("family_admin");
+    sqlx::query("UPDATE users SET active = false WHERE id = $1")
+        .bind(user_id)
+        .execute(&*browser.db)
+        .await
+        .unwrap();
+
+    let response = browser.send(Method::GET, "/", "").await;
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(location(&response), "/sessions/new");
+    let still_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM sessions WHERE id = $1)")
+            .bind(browser.session_id)
+            .fetch_one(&*browser.db)
+            .await
+            .unwrap();
+    assert!(!still_exists);
 }
 
 /// A pending sync of the signed-in user's family, which the cancel route may reach.
