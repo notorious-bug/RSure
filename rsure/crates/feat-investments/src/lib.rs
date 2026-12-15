@@ -3,6 +3,10 @@
 use kernel::AppState;
 
 pub mod engine;
+pub mod holding;
+pub mod investment;
+pub mod security;
+pub mod trade;
 
 pub fn routes() -> axum::Router<AppState> {
     axum::Router::new()
