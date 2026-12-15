@@ -676,6 +676,11 @@ impl PortfolioCache {
         }))
     }
 
+    /// The stored rates the cache converts with, for the trade helpers' conversions.
+    pub fn rates(&self) -> &RateBook {
+        &self.rates
+    }
+
     /// The securities the cache prices, in load order.
     pub fn get_securities(&self) -> Vec<&Security> {
         self.security_order

@@ -427,3 +427,127 @@ pub fn trade_ids(cache: &PortfolioCache, date: Option<NaiveDate>) -> Vec<Uuid> {
         .map(|trade: &EntryTrade| trade.entry.id)
         .collect()
 }
+
+/// `Security.create!(ticker:, name:)` with no exchange: the mic is NULL.
+pub async fn create_ticker(db: &Db, ticker: &str, name: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO securities (ticker, name, created_at, updated_at) \
+         VALUES ($1, $2, now(), now()) RETURNING id",
+    )
+    .bind(ticker)
+    .bind(name)
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+/// `create_trade(security, account:, qty:, date:, price:, currency:, fee:)`: a trade in `currency`
+/// with a fee, labelled Buy or Sell by its sign as Sure labels it.
+pub async fn create_trade_fx(
+    db: &Db,
+    account_id: Uuid,
+    security_id: Uuid,
+    qty: Decimal,
+    date: NaiveDate,
+    price: Decimal,
+    currency: &str,
+    fee: Decimal,
+) -> TradeEntry {
+    let label = if qty > Decimal::ZERO { "Buy" } else { "Sell" };
+    let trade_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO trades (security_id, qty, price, fee, currency, investment_activity_label, \
+           created_at, updated_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, now(), now()) RETURNING id",
+    )
+    .bind(security_id)
+    .bind(qty)
+    .bind(price)
+    .bind(fee)
+    .bind(currency)
+    .bind(label)
+    .fetch_one(db)
+    .await
+    .unwrap();
+    let entry_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO entries (account_id, name, date, amount, currency, entryable_type, entryable_id, \
+           created_at, updated_at) \
+         VALUES ($1, 'Trade', $2, $3, $4, 'Trade', $5, now(), now()) RETURNING id",
+    )
+    .bind(account_id)
+    .bind(date)
+    .bind(qty * price)
+    .bind(currency)
+    .bind(trade_id)
+    .fetch_one(db)
+    .await
+    .unwrap();
+    TradeEntry {
+        entry_id,
+        date,
+        price,
+    }
+}
+
+/// `entry.entryable.update!(investment_activity_label: label)`.
+pub async fn set_trade_label(db: &Db, entry_id: Uuid, label: &str) {
+    sqlx::query(
+        "UPDATE trades SET investment_activity_label = $2 \
+         WHERE id = (SELECT entryable_id FROM entries WHERE id = $1)",
+    )
+    .bind(entry_id)
+    .bind(label)
+    .execute(db)
+    .await
+    .unwrap();
+}
+
+/// `entry.entryable.update!(exchange_rate: rate)`: the rate a trade carries itself, in `extra`.
+pub async fn set_trade_exchange_rate(db: &Db, entry_id: Uuid, rate: Decimal) {
+    sqlx::query(
+        "UPDATE trades SET extra = jsonb_set(extra, '{exchange_rate}', to_jsonb($2::numeric)) \
+         WHERE id = (SELECT entryable_id FROM entries WHERE id = $1)",
+    )
+    .bind(entry_id)
+    .bind(rate)
+    .execute(db)
+    .await
+    .unwrap();
+}
+
+/// `account.entries.destroy_all`.
+pub async fn destroy_account_entries(db: &Db, account_id: Uuid) {
+    sqlx::query("DELETE FROM entries WHERE account_id = $1")
+        .bind(account_id)
+        .execute(db)
+        .await
+        .unwrap();
+}
+
+/// `account.holdings.destroy_all`.
+pub async fn destroy_account_holdings(db: &Db, account_id: Uuid) {
+    sqlx::query("DELETE FROM holdings WHERE account_id = $1")
+        .bind(account_id)
+        .execute(db)
+        .await
+        .unwrap();
+}
+
+/// `holding.update_columns(updated_at:)` on the holding of `security_id` dated `date`.
+pub async fn set_holding_updated_at(
+    db: &Db,
+    account_id: Uuid,
+    security_id: Uuid,
+    date: NaiveDate,
+    updated_at: NaiveDateTime,
+) {
+    sqlx::query(
+        "UPDATE holdings SET updated_at = $4 WHERE account_id = $1 AND security_id = $2 AND date = $3",
+    )
+    .bind(account_id)
+    .bind(security_id)
+    .bind(date)
+    .bind(updated_at)
+    .execute(db)
+    .await
+    .unwrap();
+}
