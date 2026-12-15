@@ -36,6 +36,16 @@ pub enum SplitError {
 }
 
 impl Ratio {
+    /// One share stays one share: what an unsplit position multiplies by.
+    pub const ONE: Ratio = Ratio {
+        numerator: 1,
+        denominator: 1,
+    };
+
+    pub fn is_one(&self) -> bool {
+        self.numerator == self.denominator
+    }
+
     /// Reduces `numerator / denominator` by their gcd, keeping the sign on the
     /// numerator. Fails when the denominator is zero, as Ruby's `Rational` does.
     pub fn new(numerator: i64, denominator: i64) -> Result<Self, SplitError> {

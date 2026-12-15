@@ -215,7 +215,7 @@ impl SplitIndex<'_> {
         self.all
             .iter()
             .filter(|s| s.security_id == security_id && s.ex_date > from && s.ex_date <= to)
-            .fold(Ratio::ONE, |factor, s| factor.times(ratio_of(s)))
+            .fold(Ratio::ONE, |factor, s| factor * ratio_of(s))
     }
 
     fn recorded_on(&self, security_id: Uuid, date: NaiveDate) -> bool {
@@ -227,6 +227,7 @@ impl SplitIndex<'_> {
 
 fn ratio_of(split: &SecuritySplit) -> Ratio {
     Ratio::new(i64::from(split.numerator), i64::from(split.denominator))
+        .expect("security_splits terms are positive")
 }
 
 fn is_positive(price: Option<Decimal>) -> bool {
@@ -717,7 +718,7 @@ impl PortfolioCache {
                     && s.ex_date > from
                     && s.ex_date <= to
             })
-            .fold(Ratio::ONE, |factor, s| factor.times(ratio_of(s)))
+            .fold(Ratio::ONE, |factor, s| factor * ratio_of(s))
     }
 }
 

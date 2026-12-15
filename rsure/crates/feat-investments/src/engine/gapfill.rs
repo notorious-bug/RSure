@@ -40,7 +40,8 @@ pub async fn load_split_ratios(
         .map(|(security_id, ex_date, numerator, denominator)| {
             (
                 (security_id, ex_date),
-                Ratio::new(i64::from(numerator), i64::from(denominator)),
+                Ratio::new(i64::from(numerator), i64::from(denominator))
+                    .expect("security_splits terms are positive"),
             )
         })
         .collect())
