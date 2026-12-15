@@ -2,6 +2,8 @@
 
 use kernel::AppState;
 
+pub mod engine;
+
 pub fn routes() -> axum::Router<AppState> {
     axum::Router::new()
 }
