@@ -19,11 +19,12 @@ use feat_recurring::engine::identifier::{calculate_expected_day, days_cluster_to
 use feat_recurring::engine::schedule::Schedule;
 use feat_recurring::engine::series as rules;
 use kernel::models::{BillType, RecurringStatus};
+use kernel::test_support::capture_sql;
 use rust_decimal::Decimal;
 use t7::{
     Series, account, beginning_of_month_ago, charge, clock_on, day_of_month_ago, family_series,
     family_series_count, fixture, food_and_drink, identifier, identifier_on, months_ago,
-    name_pattern, name_pattern_entries, reload, series, start,
+    name_pattern, name_pattern_entries, reload, series, series_on, start,
 };
 use uuid::Uuid;
 
@@ -33,6 +34,33 @@ fn dec(text: &str) -> Decimal {
 
 fn d(year: i32, month: u32, day: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(year, month, day).expect("valid date")
+}
+
+/// The captured statements with whitespace squeezed and lower-cased, as Sure's `capture_sql_queries`
+/// squishes them.
+fn squished(statements: &[String]) -> Vec<String> {
+    statements
+        .iter()
+        .map(|sql| {
+            sql.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase()
+        })
+        .collect()
+}
+
+/// Per-pattern lookups of a series by name: `SELECT ... FROM recurring_transactions WHERE ... name = ... LIMIT`.
+fn recurring_lookups_by_name(statements: &[String]) -> Vec<String> {
+    squished(statements)
+        .into_iter()
+        .filter(|sql| {
+            sql.starts_with("select")
+                && sql.contains("from recurring_transactions where")
+                && sql.contains("name = ")
+                && sql.contains("limit")
+        })
+        .collect()
 }
 
 async fn accountable_type(db: &kernel::db::Db, account_id: Uuid) -> Option<String> {
@@ -217,12 +245,10 @@ async fn candidate_patterns_offers_undeclared_recurring_shapes_and_skips_claimed
             .manual()
             .last(months_ago(1))
             .next(today() + Duration::days(30))
-            .count(1)
-            .category(food_and_drink())
+            .count(0)
             .status(RecurringStatus::Active),
     )
     .await;
-    // The declared series above is not the Series helper's default bill: keep it manual like the test.
 
     let ident = identifier(&db);
     let bill_names: Vec<Option<String>> = ident
@@ -358,6 +384,7 @@ async fn income_source_candidates_skips_sources_already_declared_as_income_regar
         Series::new("ACME PAYROLL", dec("-1800.00"), 15)
             .income()
             .manual()
+            .count(0)
             .last(days_ago(12))
             .next(today() + Duration::days(2)),
     )
@@ -638,7 +665,6 @@ async fn updates_existing_recurring_transaction_when_pattern_is_found_again() {
 
 #[tokio::test]
 async fn identifies_name_patterns_without_per_pattern_recurring_transaction_lookups() {
-    // Sure counts SQL statements here. The behaviour is what matters: four series, one per name.
     let db = start().await;
     let account = account();
     let names: Vec<String> = (0..4)
@@ -648,21 +674,17 @@ async fn identifies_name_patterns_without_per_pattern_recurring_transaction_look
         name_pattern(&db, account, name, Decimal::from(40 + index as i64), 5).await;
     }
 
-    assert_eq!(
-        identifier(&db)
-            .identify_recurring_patterns()
-            .await
-            .expect("identify"),
-        names.len()
-    );
-    let created: Vec<String> = family_series(&db)
+    let (identified, queries) = capture_sql(identifier(&db).identify_recurring_patterns()).await;
+
+    assert_eq!(identified.expect("identify"), names.len());
+    let lookups = recurring_lookups_by_name(&queries);
+    assert!(lookups.is_empty(), "{lookups:?}");
+    let created = family_series(&db)
         .await
         .into_iter()
-        .filter_map(|row| row.name)
-        .collect();
-    for name in &names {
-        assert!(created.contains(name));
-    }
+        .filter(|row| row.name.as_ref().is_some_and(|name| names.contains(name)))
+        .count();
+    assert_eq!(created, names.len());
 }
 
 #[tokio::test]
@@ -693,11 +715,11 @@ async fn claims_the_nearest_existing_series_per_amount_cluster_without_per_patte
     }
 
     let before = family_series_count(&db).await;
-    identifier(&db)
-        .identify_recurring_patterns()
-        .await
-        .expect("identify");
+    let (identified, queries) = capture_sql(identifier(&db).identify_recurring_patterns()).await;
+    identified.expect("identify");
     assert_eq!(family_series_count(&db).await, before);
+    let lookups = recurring_lookups_by_name(&queries);
+    assert!(lookups.is_empty(), "{lookups:?}");
     for recurring in tiers {
         assert_eq!(reload(&db, recurring.id).await.occurrence_count, 3);
     }
@@ -725,11 +747,21 @@ async fn refreshes_claimed_series_without_per_series_recurrence_rule_or_account_
     }
 
     let before = family_series_count(&db).await;
-    identifier(&db)
-        .identify_recurring_patterns()
-        .await
-        .expect("identify");
+    let (identified, queries) = capture_sql(identifier(&db).identify_recurring_patterns()).await;
+    identified.expect("identify");
     assert_eq!(family_series_count(&db).await, before);
+    // One batched preload is fine; a query per claimed series is the N+1.
+    let squished = squished(&queries);
+    let rule_queries: Vec<_> = squished
+        .iter()
+        .filter(|sql| sql.starts_with("select") && sql.contains("from recurrence_rules"))
+        .collect();
+    let account_queries: Vec<_> = squished
+        .iter()
+        .filter(|sql| sql.starts_with("select") && sql.contains("from accounts where"))
+        .collect();
+    assert!(rule_queries.len() <= 1, "{rule_queries:?}");
+    assert!(account_queries.len() <= 1, "{account_queries:?}");
     for recurring in claimed {
         assert_eq!(reload(&db, recurring.id).await.occurrence_count, 3);
     }
@@ -758,11 +790,19 @@ async fn updates_manual_recurring_variance_without_per_recurring_entry_lookups()
     }
 
     let before = family_series_count(&db).await;
-    identifier(&db)
-        .identify_recurring_patterns()
-        .await
-        .expect("identify");
+    let (identified, queries) = capture_sql(identifier(&db).identify_recurring_patterns()).await;
+    identified.expect("identify");
     assert_eq!(family_series_count(&db).await, before);
+    let entry_lookups: Vec<_> = squished(&queries)
+        .into_iter()
+        .filter(|sql| {
+            sql.starts_with("select")
+                && sql.contains("from entries")
+                && sql.contains("entries.name = ")
+                && sql.contains("order by entries.date desc")
+        })
+        .collect();
+    assert!(entry_lookups.is_empty(), "{entry_lookups:?}");
     for recurring in manual {
         assert_eq!(reload(&db, recurring.id).await.occurrence_count, 3);
     }
@@ -773,13 +813,14 @@ async fn updates_manual_recurring_variance_across_1_to_31_month_boundary() {
     let db = start().await;
     let account = account();
     let name = "Boundary Performance Subscription";
-    let recurring = series(
+    let recurring = series_on(
         &db,
         Series::new(name, dec("72"), 1)
             .manual()
             .count(0)
             .last(d(2026, 3, 7))
             .next(d(2026, 7, 7)),
+        d(2026, 6, 7),
     )
     .await;
     charge(
@@ -812,13 +853,14 @@ async fn updates_manual_recurring_variance_for_expected_end_of_month_in_february
     let account = account();
 
     let name = "Non Leap Boundary Subscription";
-    let recurring = series(
+    let recurring = series_on(
         &db,
         Series::new(name, dec("82"), 31)
             .manual()
             .count(0)
             .last(d(2025, 12, 7))
             .next(d(2026, 4, 7)),
+        d(2026, 3, 7),
     )
     .await;
     charge(
@@ -840,13 +882,14 @@ async fn updates_manual_recurring_variance_for_expected_end_of_month_in_february
     assert_eq!(recurring.last_occurrence_date, d(2026, 2, 28));
 
     let name = "Leap Boundary Subscription";
-    let leap = series(
+    let leap = series_on(
         &db,
         Series::new(name, dec("92"), 31)
             .manual()
             .count(0)
             .last(d(2023, 12, 7))
             .next(d(2024, 4, 7)),
+        d(2024, 3, 7),
     )
     .await;
     charge(
@@ -881,18 +924,16 @@ async fn updates_manual_weekly_variance_from_every_payment_on_the_series_weekday
         d(2026, 6, 12),
         d(2026, 6, 19),
     ];
-    let recurring = series(
+    let recurring = series_on(
         &db,
         Series::new(name, dec("40"), fridays[0].day() as i32)
             .manual()
             .count(0)
+            .anchor(fridays[0])
             .last(fridays[0])
             .next(fridays[1]),
+        d(2026, 6, 20),
     )
-    .await;
-    t4::update(&db, clock_on(d(2026, 6, 20)), recurring.id, |row| {
-        row.anchor_date = Some(fridays[0]);
-    })
     .await;
     let clock = clock_on(d(2026, 6, 20));
     t4::save_preset(
@@ -947,12 +988,13 @@ async fn a_detected_day_shift_moves_next_expected_date_onto_the_new_day() {
     let db = start().await;
     let account = account();
     let name = "Shifted Gym Membership";
-    let recurring = series(
+    let recurring = series_on(
         &db,
         Series::new(name, dec("55"), 5)
             .count(3)
             .last(d(2026, 5, 5))
             .next(d(2026, 7, 5)),
+        d(2026, 6, 20),
     )
     .await;
     for date in [d(2026, 4, 12), d(2026, 5, 12), d(2026, 6, 12)] {
@@ -1613,7 +1655,7 @@ async fn detection_leaves_a_hand_pinned_schedule_alone() {
     )
     .await;
     t4::update(&db, clock, found.id, |row| {
-        rules::pin_schedule(row, "2026-06-01T00:00:00Z");
+        rules::pin_schedule(row, &t5::now().format("%Y-%m-%dT%H:%M:%SZ").to_string());
     })
     .await;
 

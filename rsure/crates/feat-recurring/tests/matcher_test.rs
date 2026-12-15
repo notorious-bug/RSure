@@ -64,7 +64,7 @@ async fn a_merchant_charge_near_the_expected_amount_auto_links_and_settles_the_b
     let occurrence = first_occurrence(&db, series.id).await;
     let entry = charge(
         &db,
-        Charge::new("121.74".parse().unwrap(), today(), "Netflix").merchant(netflix()),
+        Charge::new("121.74".parse().unwrap(), today(), "charge").merchant(netflix()),
     )
     .await;
 
@@ -153,7 +153,9 @@ async fn a_rejected_pair_is_never_suggested_again() {
     .await;
 
     run(&db).await;
-    let suggestion = t6::allocations(&db, occurrence.id).await.remove(0);
+    let mut suggestions = t6::allocations(&db, occurrence.id).await;
+    assert_eq!(suggestions.len(), 1);
+    let suggestion = suggestions.remove(0);
     Allocator::new(dylan_family_id(), occurrence.id, t6::clock())
         .reject_suggestion(&db, suggestion.id)
         .await
@@ -174,7 +176,7 @@ async fn a_pending_charge_is_suggested_at_most_never_auto_linked() {
     let occurrence = first_occurrence(&db, series.id).await;
     charge(
         &db,
-        Charge::new("119.99".parse().unwrap(), today(), "Netflix")
+        Charge::new("119.99".parse().unwrap(), today(), "charge")
             .merchant(netflix())
             .extra(serde_json::json!({ "simplefin": { "pending": true } })),
     )
@@ -236,17 +238,19 @@ async fn a_split_charge_whose_children_are_all_excluded_still_settles_the_bill()
         &db,
         &entry,
         &[
-            Part::new("Interest", "400".parse().unwrap()),
-            Part::new("Principal", "600".parse().unwrap()),
+            Part {
+                excluded: true,
+                ..Part::new("Interest", "400".parse().unwrap())
+            },
+            Part {
+                excluded: true,
+                ..Part::new("Principal", "600".parse().unwrap())
+            },
         ],
     )
     .await;
     for child in &children {
-        sqlx::query("UPDATE entries SET excluded = TRUE WHERE id = $1")
-            .bind(child.id)
-            .execute(&db as &kernel::db::Db)
-            .await
-            .expect("child excluded");
+        assert!(t5::entry(&db, child.id).await.excluded);
     }
 
     assert_eq!(run(&db).await, 1);
@@ -280,7 +284,7 @@ async fn a_charge_split_before_matching_pays_one_bill_never_one_through_the_pare
     .await;
     let entry = charge(
         &db,
-        Charge::new("15.99".parse().unwrap(), today(), "Netflix").merchant(netflix()),
+        Charge::new("15.99".parse().unwrap(), today(), "charge").merchant(netflix()),
     )
     .await;
     t6::split(
@@ -300,11 +304,11 @@ async fn a_charge_split_before_matching_pays_one_bill_never_one_through_the_pare
     let sub_entries: Vec<_> = t6::allocations(&db, sub_occ.id)
         .await
         .into_iter()
-        .filter_map(|a| a.entry_id)
+        .map(|a| a.entry_id)
         .collect();
     assert_eq!(
         sub_entries,
-        vec![entry.id],
+        vec![Some(entry.id)],
         "the parent is the bank charge, so on a tie it pays before a child"
     );
     assert!(t6::allocations(&db, add_occ.id).await.is_empty());
@@ -327,7 +331,7 @@ async fn a_charge_split_after_matching_keeps_paying_only_the_bill_it_already_pai
     .await;
     let entry = charge(
         &db,
-        Charge::new("15.99".parse().unwrap(), today(), "Netflix").merchant(netflix()),
+        Charge::new("15.99".parse().unwrap(), today(), "charge").merchant(netflix()),
     )
     .await;
 
@@ -348,9 +352,9 @@ async fn a_charge_split_after_matching_keeps_paying_only_the_bill_it_already_pai
     let sub_entries: Vec<_> = t6::allocations(&db, sub_occ.id)
         .await
         .into_iter()
-        .filter_map(|a| a.entry_id)
+        .map(|a| a.entry_id)
         .collect();
-    assert_eq!(sub_entries, vec![entry.id]);
+    assert_eq!(sub_entries, vec![Some(entry.id)]);
     assert!(t6::allocations(&db, add_occ.id).await.is_empty());
 }
 
@@ -373,7 +377,7 @@ async fn a_split_parent_pays_its_bill_even_when_a_child_outscores_it() {
     .await;
     let entry = charge(
         &db,
-        Charge::new("15.99".parse().unwrap(), today(), "Netflix").merchant(netflix()),
+        Charge::new("15.99".parse().unwrap(), today(), "charge").merchant(netflix()),
     )
     .await;
     t6::split(
@@ -393,9 +397,9 @@ async fn a_split_parent_pays_its_bill_even_when_a_child_outscores_it() {
     let sub_entries: Vec<_> = t6::allocations(&db, sub_occ.id)
         .await
         .into_iter()
-        .filter_map(|a| a.entry_id)
+        .map(|a| a.entry_id)
         .collect();
-    assert_eq!(sub_entries, vec![entry.id]);
+    assert_eq!(sub_entries, vec![Some(entry.id)]);
     assert!(t6::allocations(&db, add_occ.id).await.is_empty());
 }
 
@@ -417,7 +421,7 @@ async fn the_parts_of_a_split_charge_can_each_pay_their_own_bill() {
     .await;
     let entry = charge(
         &db,
-        Charge::new("20.99".parse().unwrap(), today(), "Netflix").merchant(netflix()),
+        Charge::new("20.99".parse().unwrap(), today(), "charge").merchant(netflix()),
     )
     .await;
     let parts = t6::split(
@@ -437,20 +441,20 @@ async fn the_parts_of_a_split_charge_can_each_pay_their_own_bill() {
     let sub_entries: Vec<_> = t6::allocations(&db, sub_occ.id)
         .await
         .into_iter()
-        .filter_map(|a| a.entry_id)
+        .map(|a| a.entry_id)
         .collect();
     let add_entries: Vec<_> = t6::allocations(&db, add_occ.id)
         .await
         .into_iter()
-        .filter_map(|a| a.entry_id)
+        .map(|a| a.entry_id)
         .collect();
     let plan = parts.iter().find(|e| e.name == "Plan").expect("plan part");
     let extra = parts
         .iter()
         .find(|e| e.name == "Add-on")
         .expect("add-on part");
-    assert_eq!(sub_entries, vec![plan.id]);
-    assert_eq!(add_entries, vec![extra.id]);
+    assert_eq!(sub_entries, vec![Some(plan.id)]);
+    assert_eq!(add_entries, vec![Some(extra.id)]);
 }
 
 fn dylan_family_id() -> uuid::Uuid {
@@ -580,7 +584,7 @@ async fn an_overdue_occurrence_stays_matchable_and_a_very_late_payment_queues_fo
     assert_eq!(t6::allocations(&db, occurrence.id).await.len(), 1);
 
     Allocator::new(dylan_family_id(), occurrence.id, t6::clock())
-        .confirm_suggestion(&db, suggestion.id, true)
+        .confirm_suggestion(&db, suggestion.id, false)
         .await
         .expect("suggestion confirmed");
     assert_eq!(
@@ -641,7 +645,13 @@ async fn a_late_payment_still_matches_a_paused_bills_overdue_leftover() {
     let db = start().await;
     let series = bill(&db, Bill::new("POWER CO", "60".parse().unwrap(), -20)).await;
     let occurrence = first_occurrence(&db, series.id).await;
-    t5::set_series_status(&db, series.id, "paused").await;
+    // `mark_inactive!` sets the status "inactive"; the occurrence is no longer overdue.
+    t5::set_series_status(&db, series.id, "inactive").await;
+    let series_row = t5::series_row(&db, series.id).await;
+    assert!(!t6::overdue(
+        &t5::occurrence(&db, occurrence.id).await,
+        &series_row
+    ));
     let entry = charge(&db, Charge::new("60".parse().unwrap(), today(), "POWER CO")).await;
 
     run(&db).await;
@@ -802,7 +812,7 @@ async fn candidate_collection_looks_up_no_transfer_per_ordinary_charge() {
         "500".parse().unwrap(),
         today(),
         loan,
-        "LOAN TRANSFER",
+        "Transfer",
         None,
         None,
     )
@@ -922,7 +932,7 @@ async fn confirming_a_suggestion_settles_the_bill() {
 
     let suggestion = t6::allocations(&db, occurrence.id).await.remove(0);
     Allocator::new(dylan_family_id(), occurrence.id, t6::clock())
-        .confirm_suggestion(&db, suggestion.id, true)
+        .confirm_suggestion(&db, suggestion.id, false)
         .await
         .expect("suggestion confirmed");
 
@@ -947,7 +957,7 @@ async fn explain_returns_the_signals_behind_a_strong_match() {
     let occurrence = first_occurrence(&db, series.id).await;
     let entry = charge(
         &db,
-        Charge::new("15.99".parse().unwrap(), occurrence.due_on, "Netflix").merchant(netflix()),
+        Charge::new("15.99".parse().unwrap(), occurrence.due_on, "charge").merchant(netflix()),
     )
     .await;
 
@@ -980,7 +990,7 @@ async fn explain_refuses_an_entry_from_another_merchant_outright() {
     let occurrence = first_occurrence(&db, series.id).await;
     let other = charge(
         &db,
-        Charge::new("15.99".parse().unwrap(), occurrence.due_on, "Amazon").merchant(amazon()),
+        Charge::new("15.99".parse().unwrap(), occurrence.due_on, "charge").merchant(amazon()),
     )
     .await;
 
@@ -1109,7 +1119,7 @@ async fn a_recurring_transfer_is_paid_by_the_transfer_into_its_destination_accou
         "500".parse().unwrap(),
         today(),
         loan,
-        "LOAN TRANSFER",
+        "Transfer",
         None,
         None,
     )
@@ -1143,7 +1153,7 @@ async fn a_recurring_transfer_ignores_transfers_into_another_account_and_plain_c
         "500".parse().unwrap(),
         today(),
         credit_card,
-        "CARD PAYMENT",
+        "Transfer",
         None,
         None,
     )
@@ -1197,7 +1207,7 @@ async fn backfill_closes_a_recurring_transfers_past_occurrence_from_its_transfer
         "500".parse().unwrap(),
         occurrence.due_on,
         loan,
-        "LOAN TRANSFER",
+        "Transfer",
         None,
         None,
     )
@@ -1227,7 +1237,7 @@ async fn explain_scores_a_recurring_transfers_own_transfer_and_refuses_others() 
         "500".parse().unwrap(),
         today(),
         loan,
-        "LOAN TRANSFER",
+        "Transfer",
         None,
         None,
     )
@@ -1237,7 +1247,7 @@ async fn explain_scores_a_recurring_transfers_own_transfer_and_refuses_others() 
         "500".parse().unwrap(),
         today(),
         credit_card,
-        "CARD PAYMENT",
+        "Transfer",
         None,
         None,
     )
@@ -1289,21 +1299,20 @@ async fn an_active_transfer_series_links_the_payments_an_ended_detected_twin_hol
             "250".parse().unwrap(),
             cycle.due_on,
             loan,
-            "Allowance",
+            "Transfer",
             None,
             None,
         )
         .await;
-        let allocation_id = t6::link(
+        let allocation_id = t6::allocate_matched(
             &db,
             cycle.id,
             &entry,
-            "250".parse().unwrap(),
-            "confirmed",
-            "auto_matched",
+            kernel::models::AllocationState::Confirmed,
             serde_json::json!({ "transfer": true }),
         )
-        .await;
+        .await
+        .id;
         held.push(allocation_id);
         entries.push(entry);
     }
@@ -1408,13 +1417,11 @@ async fn linking_from_an_ended_series_is_idempotent() {
         Charge::new("80".parse().unwrap(), cycle.due_on, "CITY WATER"),
     )
     .await;
-    t6::link(
+    t6::allocate_matched(
         &db,
         cycle.id,
         &entry,
-        "80".parse().unwrap(),
-        "confirmed",
-        "auto_matched",
+        kernel::models::AllocationState::Confirmed,
         serde_json::json!({ "name": true }),
     )
     .await;
@@ -1454,13 +1461,11 @@ async fn a_live_run_links_a_payment_an_ended_duplicate_holds_to_the_active_bill(
         Charge::new("80".parse().unwrap(), cycle.due_on, "CITY WATER"),
     )
     .await;
-    t6::link(
+    t6::allocate_matched(
         &db,
         cycle.id,
         &entry,
-        "80".parse().unwrap(),
-        "confirmed",
-        "auto_matched",
+        kernel::models::AllocationState::Confirmed,
         serde_json::json!({ "name": true }),
     )
     .await;
@@ -1512,16 +1517,15 @@ async fn an_ended_series_keeps_its_allocation_when_no_active_series_matches_the_
         Charge::new("80".parse().unwrap(), cycle.due_on, "CITY WATER"),
     )
     .await;
-    let allocation_id = t6::link(
+    let allocation_id = t6::allocate_matched(
         &db,
         cycle.id,
         &entry,
-        "80".parse().unwrap(),
-        "confirmed",
-        "auto_matched",
+        kernel::models::AllocationState::Confirmed,
         serde_json::json!({ "name": true }),
     )
-    .await;
+    .await
+    .id;
     t5::set_series_status(&db, ended.id, "ended").await;
 
     t6::backfill(&db).await;
@@ -1597,16 +1601,15 @@ async fn an_active_series_the_person_rejected_for_a_payment_does_not_take_it_fro
         Charge::new("80".parse().unwrap(), cycle.due_on, "CITY WATER"),
     )
     .await;
-    let allocation_id = t6::link(
+    let allocation_id = t6::allocate_matched(
         &db,
         cycle.id,
         &entry,
-        "80".parse().unwrap(),
-        "confirmed",
-        "auto_matched",
+        kernel::models::AllocationState::Confirmed,
         serde_json::json!({ "name": true }),
     )
-    .await;
+    .await
+    .id;
     t6::reject(&db, active.id, entry.id).await;
     t5::set_series_status(&db, ended.id, "ended").await;
 
@@ -2116,7 +2119,7 @@ async fn a_stale_suggestion_for_a_reference_payment_is_confirmed_instead_of_bloc
         Charge::new("70".parse().unwrap(), today(), "CITY WATER").notes("VN 4711"),
     )
     .await;
-    t6::link(
+    t6::link_with(
         &db,
         occurrence.id,
         &entry,
@@ -2124,6 +2127,8 @@ async fn a_stale_suggestion_for_a_reference_payment_is_confirmed_instead_of_bloc
         "suggested",
         "auto_matched",
         serde_json::json!({}),
+        Some("0.7".parse().unwrap()),
+        true,
     )
     .await;
 
@@ -2156,7 +2161,7 @@ async fn a_stale_suggestion_on_another_occurrence_does_not_use_up_the_entry_the_
         Charge::new("70".parse().unwrap(), today(), "CITY WATER").notes("VN 4711"),
     )
     .await;
-    t6::link(
+    t6::link_with(
         &db,
         other.id,
         &entry,
@@ -2164,6 +2169,8 @@ async fn a_stale_suggestion_on_another_occurrence_does_not_use_up_the_entry_the_
         "suggested",
         "auto_matched",
         serde_json::json!({}),
+        Some("0.7".parse().unwrap()),
+        true,
     )
     .await;
 
@@ -2232,6 +2239,7 @@ async fn a_reference_payment_links_regardless_of_the_date_window_three_days_befo
     assert_eq!(run(&db).await, 1);
 
     let allocations = t6::allocations(&db, occurrence.id).await;
+    assert_eq!(allocations.len(), 1);
     assert_eq!(allocations[0].entry_id, Some(entry.id));
     assert_eq!(
         t5::occurrence(&db, occurrence.id).await.status.as_str(),
@@ -2986,7 +2994,7 @@ async fn re_homing_never_touches_hand_made_or_non_reference_allocations() {
         serde_json::json!({ "name": 0.35 }),
     )
     .await;
-    let hand = t6::link(
+    let hand = t6::link_with(
         &db,
         far.id,
         &by_hand,
@@ -2994,6 +3002,8 @@ async fn re_homing_never_touches_hand_made_or_non_reference_allocations() {
         "confirmed",
         "user_confirmed",
         serde_json::json!({ "reference": "REF 123 456" }),
+        None,
+        true,
     )
     .await;
 
@@ -3336,10 +3346,9 @@ async fn reference_only_on_a_recurring_transfer_needs_the_account_pair_and_the_r
     .await;
     assert_eq!(run(&db).await, 1);
     let occurrence = first_occurrence(&db, series.id).await;
-    assert_eq!(
-        t6::allocations(&db, occurrence.id).await[0].entry_id,
-        Some(entry.id)
-    );
+    let allocations = t6::allocations(&db, occurrence.id).await;
+    assert_eq!(allocations.len(), 1);
+    assert_eq!(allocations[0].entry_id, Some(entry.id));
 }
 
 #[tokio::test]
@@ -3475,9 +3484,11 @@ async fn a_reference_payment_nearer_an_old_settled_annual_cycle_than_the_next_on
     )
     .await;
     let input = feat_recurring_preset_annual(due);
-    t6::destroy_occurrences(&db, series.id).await;
     t4::save_preset(&db, t6::clock(), series.id, &input).await;
+    t6::destroy_occurrences(&db, series.id).await;
+    let series = t4::load(&db, series.id).await;
     t6::backfill_occurrences(&db, &series, due - chrono::Duration::days(1)).await;
+    t6::generate_occurrences(&db, &series).await;
     let old_cycle = t6::occurrences_sorted(&db, series.id).await.remove(0);
     assert_eq!(old_cycle.due_on, due);
 
@@ -3619,7 +3630,7 @@ async fn a_payment_moved_to_its_nearest_cycle_replaces_a_suggestion_the_entry_ho
         serde_json::json!({ "reference": "REF 123 456" }),
     )
     .await;
-    t6::link(
+    t6::link_with(
         &db,
         near.id,
         &entry,
@@ -3627,6 +3638,8 @@ async fn a_payment_moved_to_its_nearest_cycle_replaces_a_suggestion_the_entry_ho
         "suggested",
         "auto_matched",
         serde_json::json!({}),
+        Some("0.7".parse().unwrap()),
+        false,
     )
     .await;
 

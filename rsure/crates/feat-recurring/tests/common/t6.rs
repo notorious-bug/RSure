@@ -131,6 +131,10 @@ pub async fn bill(db: &Db, spec: Bill<'_>) -> RecurringTransaction {
         due,
         t5::now(),
     );
+    // Sure's `create_series(name: nil, merchant:)`: a merchant bill carries no name.
+    if spec.name.is_empty() {
+        row.name = None;
+    }
     row.merchant_id = spec.merchant;
     row.dedup_scope = spec.dedup.to_string();
     row.matcher_hints = spec.hints;
@@ -312,7 +316,8 @@ pub async fn reject(db: &Db, series_id: Uuid, entry_id: Uuid) {
     .expect("rejection inserted");
 }
 
-/// Sure's `allocations.create!` on an entry: a raw allocation with its state, source and signals.
+/// Sure's `allocations.create!` on an entry with no `match_confidence` and no source amount: a raw
+/// allocation with its state, source and signals.
 pub async fn link(
     db: &Db,
     occurrence_id: Uuid,
@@ -322,11 +327,39 @@ pub async fn link(
     source: &str,
     signals: Value,
 ) -> Uuid {
+    link_with(
+        db,
+        occurrence_id,
+        entry,
+        amount,
+        state,
+        source,
+        signals,
+        None,
+        false,
+    )
+    .await
+}
+
+/// Sure's `allocations.create!` with an explicit `match_confidence` and, when `with_source`, the
+/// `source_amount` and `source_currency` of the amount in USD.
+#[allow(clippy::too_many_arguments)]
+pub async fn link_with(
+    db: &Db,
+    occurrence_id: Uuid,
+    entry: &Entry,
+    amount: Decimal,
+    state: &str,
+    source: &str,
+    signals: Value,
+    confidence: Option<Decimal>,
+    with_source: bool,
+) -> Uuid {
     let pool: &Db = db;
     sqlx::query_scalar(
         "INSERT INTO recurring_allocations (recurring_occurrence_id, entry_id, allocated_amount, currency, \
-         state, source, paid_on, match_confidence, match_signals, created_at, updated_at) \
-         VALUES ($1, $2, $3, 'USD', $4, $5, $6, 0.9, $7, $8, $8) RETURNING id",
+         source_amount, source_currency, state, source, paid_on, match_confidence, match_signals, created_at, updated_at) \
+         VALUES ($1, $2, $3, 'USD', $9, $10, $4, $5, $6, $11, $7, $8, $8) RETURNING id",
     )
     .bind(occurrence_id)
     .bind(entry.id)
@@ -336,6 +369,9 @@ pub async fn link(
     .bind(entry.date)
     .bind(signals)
     .bind(t5::now())
+    .bind(with_source.then_some(amount))
+    .bind(with_source.then_some("USD"))
+    .bind(confidence)
     .fetch_one(pool)
     .await
     .expect("allocation linked")
@@ -377,6 +413,17 @@ pub async fn backfill_occurrences(db: &Db, series: &RecurringTransaction, from: 
         .expect("backfilled");
 }
 
+/// Sure's `OccurrenceGenerator.new(series).generate!`.
+pub async fn generate_occurrences(db: &Db, series: &RecurringTransaction) {
+    let rules = t4::load_rules(db, series.id).await;
+    let generator = OccurrenceGenerator::new(series, &rules).expect("generator");
+    let mut conn = db.acquire().await.expect("connection");
+    generator
+        .generate(&mut conn, clock(), None)
+        .await
+        .expect("generated");
+}
+
 /// A weekly bill due today (`create_series(preset: "weekly")`).
 pub async fn weekly_series(db: &Db, name: &str, amount: Decimal) -> RecurringTransaction {
     let spec = t4::Spec {
@@ -386,19 +433,20 @@ pub async fn weekly_series(db: &Db, name: &str, amount: Decimal) -> RecurringTra
     t4::create_series(db, clock(), dylan_family(), spec).await
 }
 
-/// `occurrence.overdue?`: the derived state is overdue on today's date.
+/// `occurrence.overdue?`: the series is active and the derived state is overdue on today's date.
 pub fn overdue(occ: &RecurringOccurrence, series: &RecurringTransaction) -> bool {
-    matches!(
-        occurrence::derived_state(
-            occ.status,
-            occ.due_on,
-            occ.snoozed_until,
-            series.notify_days_before,
-            series.overdue_grace_days,
-            today(),
-        ),
-        DerivedState::Overdue
-    )
+    series.status == kernel::models::RecurringStatus::Active
+        && matches!(
+            occurrence::derived_state(
+                occ.status,
+                occ.due_on,
+                occ.snoozed_until,
+                series.notify_days_before,
+                series.overdue_grace_days,
+                today(),
+            ),
+            DerivedState::Overdue
+        )
 }
 
 /// Sure's `Matcher.new(family).explain(occurrence, entry)`.

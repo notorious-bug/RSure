@@ -27,6 +27,7 @@ ui.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+feat-transfers.workspace = true
 insta = { workspace = true, features = ["filters"] }
 scraper.workspace = true
 tokio.workspace = true

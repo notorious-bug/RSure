@@ -156,6 +156,7 @@ pub struct Series<'a> {
     pub bill_type: BillType,
     pub category: Option<Uuid>,
     pub dedup: String,
+    pub anchor: Option<NaiveDate>,
 }
 
 impl<'a> Series<'a> {
@@ -177,7 +178,14 @@ impl<'a> Series<'a> {
             bill_type: BillType::Bill,
             category: None,
             dedup: String::new(),
+            anchor: None,
         }
+    }
+
+    /// `anchor_date:` at creation.
+    pub fn anchor(mut self, anchor: NaiveDate) -> Self {
+        self.anchor = Some(anchor);
+        self
     }
 
     pub fn manual(mut self) -> Self {
@@ -234,6 +242,11 @@ impl<'a> Series<'a> {
 
 /// Creates the series of `spec` in the family.
 pub async fn series(db: &Db, spec: Series<'_>) -> RecurringTransaction {
+    series_on(db, spec, today()).await
+}
+
+/// Like [`series`], created while the clock reads `day` (Sure's `travel_to`).
+pub async fn series_on(db: &Db, spec: Series<'_>, day: NaiveDate) -> RecurringTransaction {
     let due = spec.last_occurrence;
     let mut row = t4::new_row(
         dylan_family(),
@@ -247,7 +260,7 @@ pub async fn series(db: &Db, spec: Series<'_>) -> RecurringTransaction {
     row.name = spec.name.map(str::to_owned);
     row.merchant_id = spec.merchant;
     row.destination_account_id = spec.destination;
-    row.anchor_date = None;
+    row.anchor_date = spec.anchor;
     row.expected_day_of_month = spec.day;
     row.last_occurrence_date = spec.last_occurrence;
     row.next_expected_date = spec.next_expected;
@@ -257,7 +270,7 @@ pub async fn series(db: &Db, spec: Series<'_>) -> RecurringTransaction {
     row.bill_type = spec.bill_type;
     row.category_id = spec.category;
     row.dedup_scope = spec.dedup;
-    t4::create(db, clock_on(today()), &row, &[]).await;
+    t4::create(db, clock_on(day), &row, &[]).await;
     t4::load(db, row.id).await
 }
 

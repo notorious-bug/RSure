@@ -139,6 +139,8 @@ pub struct Identifier<'a> {
     family_id: Uuid,
     clock: Clock,
     claimed_series_ids: Vec<Uuid>,
+    /// Rules batch-loaded for the series a run will refresh, as Sure preloads `recurrence_rules`.
+    preloaded_rules: HashMap<Uuid, Vec<Row>>,
 }
 
 impl<'a> Identifier<'a> {
@@ -148,6 +150,7 @@ impl<'a> Identifier<'a> {
             family_id,
             clock,
             claimed_series_ids: Vec::new(),
+            preloaded_rules: HashMap::new(),
         }
     }
 
@@ -244,6 +247,8 @@ impl<'a> Identifier<'a> {
 
         let mut series = scopes::for_family(self.db, self.family_id).await?;
         let mut index = index_by_identity(&series);
+        self.preload_series_to_refresh(&patterns, &series, &index)
+            .await?;
 
         for pattern in &patterns {
             let identity = pattern_identity(pattern);
@@ -501,6 +506,8 @@ impl<'a> Identifier<'a> {
         row.last_occurrence_date = pattern.last_occurrence_date;
 
         let mut rules = self.rules_of(row.id).await?;
+        // The write below changes the rules, so a later claim of this series reads them afresh.
+        self.preloaded_rules.remove(&row.id);
         let mut rule_changed = false;
         if !schedule_pinned(&row) {
             row.expected_day_of_month = pattern.expected_day_of_month;
@@ -739,6 +746,9 @@ impl<'a> Identifier<'a> {
     }
 
     async fn rules_of(&self, series_id: Uuid) -> Result<Vec<Row>, IdentifierError> {
+        if let Some(rules) = self.preloaded_rules.get(&series_id) {
+            return Ok(rules.clone());
+        }
         let rows = sqlx::query_as(
             "SELECT * FROM recurrence_rules WHERE recurring_transaction_id = $1 ORDER BY position",
         )
@@ -746,6 +756,47 @@ impl<'a> Identifier<'a> {
         .fetch_all(self.db)
         .await?;
         Ok(rows)
+    }
+
+    /// Sure's `preload_series_to_refresh`: batch-loads the rules of only the series this run will
+    /// refresh, not the manual or ended rows that stay in the index purely for claiming. A series
+    /// missed here just loads lazily.
+    async fn preload_series_to_refresh(
+        &mut self,
+        patterns: &[Pattern],
+        series: &[RecurringTransaction],
+        index: &HashMap<Identity, Vec<usize>>,
+    ) -> Result<(), IdentifierError> {
+        self.preloaded_rules.clear();
+        let mut to_refresh: Vec<RecurringTransaction> = Vec::new();
+        for pattern in patterns {
+            let candidates = index
+                .get(&pattern_identity(pattern))
+                .map_or(&[][..], Vec::as_slice);
+            let Some(slot) =
+                nearest_within_tolerance(series, candidates, pattern.expected_amount_avg)
+            else {
+                continue;
+            };
+            let row = &series[slot];
+            if row.manual
+                || row.status == RecurringStatus::Ended
+                || reference_only(row)
+                || to_refresh.iter().any(|seen| seen.id == row.id)
+            {
+                continue;
+            }
+            to_refresh.push(row.clone());
+        }
+        if to_refresh.is_empty() {
+            return Ok(());
+        }
+        let mut rules = self.rules_by_series(&to_refresh).await?;
+        for row in &to_refresh {
+            self.preloaded_rules
+                .insert(row.id, rules.remove(&row.id).unwrap_or_default());
+        }
+        Ok(())
     }
 
     async fn rules_by_series(

@@ -108,10 +108,22 @@ impl<'a> Pipeline<'a> {
         .bind(self.family_id)
         .fetch_all(self.db)
         .await?;
+        let ids: Vec<Uuid> = series.iter().map(|row| row.id).collect();
+        let rules: Vec<Row> = sqlx::query_as(
+            "SELECT * FROM recurrence_rules WHERE recurring_transaction_id = ANY($1) \
+             ORDER BY recurring_transaction_id, position",
+        )
+        .bind(&ids)
+        .fetch_all(self.db)
+        .await?;
         let mut conn = self.db.acquire().await?;
         for row in &series {
-            let rules: Vec<Row> = series_create::load_rules(&mut conn, row.id).await?;
-            OccurrenceGenerator::new(row, &rules)?
+            let series_rules: Vec<Row> = rules
+                .iter()
+                .filter(|rule| rule.recurring_transaction_id == row.id)
+                .cloned()
+                .collect();
+            OccurrenceGenerator::new(row, &series_rules)?
                 .generate(&mut conn, self.clock, None)
                 .await?;
         }

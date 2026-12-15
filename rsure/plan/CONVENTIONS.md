@@ -77,7 +77,7 @@ feat-* ─► kernel, ui, analytics, engine-balances (read API only)
 feat-entries ─► feat-transfers (transfer match partial, transfer hint candidates, destroying a deleted leg's transfer)
 feat-investments ─► feat-entries (activity feed rows), feat-accounts (account page shell)
 feat-loans ─► feat-accounts (account page shell)
-feat-recurring ─► feat-entries (transaction row partials), feat-taxonomy (category badge)
+feat-recurring ─► feat-entries (transaction row partials), feat-taxonomy (category badge); dev only: feat-transfers (confirming and unlinking transfers in tests)
 parity (tool) ─► feat-recurring (ws23 check: Schedule, Matcher::explain, Identifier)
 analytics, engine-balances ─► kernel
 ui ─► kernel
