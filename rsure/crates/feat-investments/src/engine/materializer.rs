@@ -1,1 +1,762 @@
-//! Stub: filled by its worker.
+//! `Holding::Materializer`: turns the calculators' output into the persisted holdings, lots and
+//! disposals of an account, and hands the balance sync the non-cash value of each date.
+//!
+//! The calculators only read. Every write of one run happens in one transaction after the
+//! calculation, so a run that fails leaves the account's rows as they were.
+
+use std::collections::{HashMap, HashSet};
+
+use chrono::{DateTime, NaiveDate, Utc};
+use kernel::db::Db;
+use kernel::fx;
+use kernel::hooks::HoldingsValues;
+use kernel::models::{Family, SecuritySplit};
+use kernel::money::{ExchangeError, Money};
+use rust_decimal::Decimal;
+use sqlx::{PgConnection, Postgres, QueryBuilder};
+use uuid::Uuid;
+
+use super::cost_basis_reconciler::{ExistingHolding, reconcile};
+use super::cost_book::{CalcInputs, CalculationResult, CostBook, load_inputs, ratio_of};
+use super::forward_calculator::ForwardCalculator;
+use super::holding_data::HoldingData;
+use super::holding_lots::{self, DisposalRow, LotRow};
+use super::lot_book::{CostBasisMethod, LotBook};
+use super::portfolio_snapshot::PortfolioSnapshot;
+use super::reverse_calculator::ReverseCalculator;
+use super::split::{Ratio, unscale};
+
+/// Rows per upsert statement, so the rows of a large history never sit in memory all at once.
+const PERSIST_BATCH_SIZE: usize = 2_000;
+
+/// Which calculator an account is materialized with: reverse from the provider's snapshot when
+/// the account is linked, forward from its first trade otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Strategy {
+    Forward,
+    Reverse,
+}
+
+/// The holding sync for one account, as the balance sync's `HoldingsRequest` hook runs it: the
+/// family's "today" (its time zone, at `at`), the strategy the link decides, then the persisted
+/// holdings' non-cash value per date in the account's currency.
+pub async fn materialize_account(
+    db: &Db,
+    family_id: Uuid,
+    account_id: Uuid,
+    at: DateTime<Utc>,
+) -> sqlx::Result<HoldingsValues> {
+    let family: Family = sqlx::query_as("SELECT * FROM families WHERE id = $1")
+        .bind(family_id)
+        .fetch_one(db)
+        .await?;
+    let today = family.local_date(at);
+
+    let linked: bool = sqlx::query_scalar(
+        "SELECT (EXISTS (SELECT 1 FROM account_providers ap WHERE ap.account_id = a.id) \
+           OR EXISTS (SELECT 1 FROM plaid_accounts pa WHERE pa.id = a.plaid_account_id) \
+           OR EXISTS (SELECT 1 FROM simplefin_accounts sa WHERE sa.id = a.simplefin_account_id)) \
+         FROM accounts a WHERE a.id = $1",
+    )
+    .bind(account_id)
+    .fetch_one(db)
+    .await?;
+    let strategy = if linked {
+        Strategy::Reverse
+    } else {
+        Strategy::Forward
+    };
+
+    materialize_holdings(db, account_id, strategy, today, None).await?;
+    holdings_values(db, account_id).await
+}
+
+/// The non-cash value of each date the account has a holding on, converted to the account's
+/// currency the way the balance sync converts the stored rows: at the stored rate, or 1:1 when
+/// there is none.
+pub async fn holdings_values(db: &Db, account_id: Uuid) -> sqlx::Result<HoldingsValues> {
+    let account_currency: Option<String> =
+        sqlx::query_scalar("SELECT currency FROM accounts WHERE id = $1")
+            .bind(account_id)
+            .fetch_one(db)
+            .await?;
+    let account_currency =
+        account_currency.ok_or_else(|| sqlx::Error::Decode("account without a currency".into()))?;
+
+    let rows: Vec<(NaiveDate, Decimal, String)> =
+        sqlx::query_as("SELECT date, amount, currency FROM holdings WHERE account_id = $1")
+            .bind(account_id)
+            .fetch_all(db)
+            .await?;
+    let mut values = HoldingsValues::new();
+    for (date, amount, currency) in rows {
+        let converted = if currency == account_currency {
+            amount
+        } else {
+            match fx::rate(db, &currency, &account_currency, date).await? {
+                Some(rate) if rate > Decimal::ZERO => amount * rate,
+                _ => amount,
+            }
+        };
+        *values.entry(date).or_default() += converted;
+    }
+    Ok(values)
+}
+
+/// `Holding::Materializer.new(account, strategy:, security_ids:).materialize_holdings` with the
+/// lot book the calculators use.
+pub async fn materialize_holdings(
+    db: &Db,
+    account_id: Uuid,
+    strategy: Strategy,
+    today: NaiveDate,
+    security_ids: Option<&[Uuid]>,
+) -> sqlx::Result<Vec<HoldingData>> {
+    materialize_holdings_with_books(db, account_id, strategy, today, security_ids, LotBook::new)
+        .await
+}
+
+/// [`materialize_holdings`] with the calculators' cost books built by `new_book`, which is where a
+/// test stands in for `Holding::LotBook.new`.
+pub async fn materialize_holdings_with_books<B, F>(
+    db: &Db,
+    account_id: Uuid,
+    strategy: Strategy,
+    today: NaiveDate,
+    security_ids: Option<&[Uuid]>,
+    new_book: F,
+) -> sqlx::Result<Vec<HoldingData>>
+where
+    B: CostBook,
+    F: FnMut(CostBasisMethod) -> B,
+{
+    let inputs = load_inputs(
+        db,
+        account_id,
+        today,
+        strategy == Strategy::Reverse,
+        security_ids,
+    )
+    .await?;
+    let result = match strategy {
+        Strategy::Forward => {
+            ForwardCalculator::new(&inputs, security_ids, today, new_book).calculate()
+        }
+        Strategy::Reverse => {
+            let snapshot = PortfolioSnapshot::load(db, account_id).await?;
+            ReverseCalculator::new(&inputs, &snapshot, security_ids, today, new_book).calculate()
+        }
+    };
+
+    let mut tx = db.begin().await?;
+    let costed = costed_security_ids(&result);
+    let lookups = Lookups::load(&mut tx, account_id, &costed).await?;
+    let persist = Persist {
+        db,
+        inputs: &inputs,
+        result: &result,
+        lookups: &lookups,
+        strategy,
+        security_ids,
+        today,
+    };
+
+    persist.persist_holdings(&mut tx, &result.holdings).await?;
+    persist.persist_lots(&mut tx).await?;
+
+    if strategy == Strategy::Forward && security_ids.is_none() {
+        purge_stale_holdings(&mut tx, &inputs).await?;
+    }
+
+    // Clean up only calculated holdings that are directly shadowed by a provider snapshot
+    // on the same date and security (in any currency). Historical calculated rows for provider-linked
+    // securities are still needed to derive sane balance charts between sync snapshots.
+    cleanup_shadowed_calculated_holdings(&mut tx, account_id).await?;
+
+    // Also remove non-provider rows on the provider's latest snapshot date for securities
+    // that appear in the provider snapshot. The provider snapshot is authoritative for
+    // those securities on that day, even when it is denominated in a different currency
+    // than the account or the reverse-calculated holdings.
+    cleanup_stale_calculated_rows_on_latest_provider_snapshot(&mut tx, account_id).await?;
+
+    tx.commit().await?;
+    Ok(result.holdings)
+}
+
+/// The securities whose cost basis is worked out from provider snapshots and splits: the ones
+/// with holdings, and the ones with lots (which can exist with no holding).
+fn costed_security_ids(result: &CalculationResult) -> Vec<Uuid> {
+    let mut ids: HashSet<Uuid> = result.holdings.iter().map(|h| h.security_id).collect();
+    ids.extend(result.lots_by_security.keys().copied());
+    ids.into_iter().collect()
+}
+
+/// What the persistence reads from the database before it writes.
+struct Lookups {
+    /// The provider security of each position, from its latest provider row. `None` where that
+    /// row names none.
+    origins: HashMap<Uuid, Option<Uuid>>,
+    /// The provider cost bases of each costed security, oldest first: date, cost basis, currency.
+    provider_costs: HashMap<Uuid, Vec<(NaiveDate, Decimal, String)>>,
+    /// The splits of each costed security, in ex-date order.
+    splits: HashMap<Uuid, Vec<SecuritySplit>>,
+}
+
+impl Lookups {
+    async fn load(
+        conn: &mut PgConnection,
+        account_id: Uuid,
+        costed: &[Uuid],
+    ) -> sqlx::Result<Self> {
+        let origin_rows: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
+            "SELECT security_id, provider_security_id FROM holdings \
+             WHERE account_id = $1 AND account_provider_id IS NOT NULL ORDER BY date, id",
+        )
+        .bind(account_id)
+        .fetch_all(&mut *conn)
+        .await?;
+        // A later row overwrites an earlier one, as Sure's `to_h` of the ordered pairs does.
+        let origins = origin_rows.into_iter().collect();
+
+        let cost_rows: Vec<(Uuid, String, NaiveDate, Decimal)> = sqlx::query_as(
+            "SELECT security_id, currency, date, cost_basis FROM holdings \
+             WHERE account_id = $1 AND account_provider_id IS NOT NULL AND cost_basis IS NOT NULL \
+               AND security_id = ANY($2) ORDER BY date, id",
+        )
+        .bind(account_id)
+        .bind(costed)
+        .fetch_all(&mut *conn)
+        .await?;
+        let mut provider_costs: HashMap<Uuid, Vec<(NaiveDate, Decimal, String)>> = HashMap::new();
+        for (security_id, currency, date, cost_basis) in cost_rows {
+            provider_costs
+                .entry(security_id)
+                .or_default()
+                .push((date, cost_basis, currency));
+        }
+
+        let split_rows: Vec<SecuritySplit> = sqlx::query_as(
+            "SELECT * FROM security_splits WHERE security_id = ANY($1) ORDER BY ex_date",
+        )
+        .bind(costed)
+        .fetch_all(&mut *conn)
+        .await?;
+        let mut splits: HashMap<Uuid, Vec<SecuritySplit>> = HashMap::new();
+        for split in split_rows {
+            splits.entry(split.security_id).or_default().push(split);
+        }
+
+        Ok(Lookups {
+            origins,
+            provider_costs,
+            splits,
+        })
+    }
+
+    /// The splits of `security_id` that took effect after `from` and on or before `to`, as one
+    /// factor. Sure's `cumulative_split_factor`.
+    fn cumulative_split_factor(&self, security_id: Uuid, from: NaiveDate, to: NaiveDate) -> Ratio {
+        if from >= to {
+            return Ratio::ONE;
+        }
+        self.splits
+            .get(&security_id)
+            .into_iter()
+            .flatten()
+            .filter(|split| split.ex_date > from && split.ex_date <= to)
+            .fold(Ratio::ONE, |factor, split| factor * ratio_of(split))
+    }
+
+    /// `split_adjusted_cost_basis`: a per-share cost restated for the shares held on `holding_date`.
+    fn split_adjusted(
+        &self,
+        cost_basis: Decimal,
+        security_id: Uuid,
+        snap_date: NaiveDate,
+        holding_date: NaiveDate,
+    ) -> Decimal {
+        let factor = self.cumulative_split_factor(security_id, snap_date, holding_date);
+        if factor.is_one() {
+            return cost_basis;
+        }
+        unscale(cost_basis, factor)
+    }
+}
+
+/// One holding row to upsert: the calculated figures, and the cost basis columns when the row
+/// writes them (`cost`: the basis and its source, either of which may be cleared).
+struct HoldingUpsert {
+    security_id: Uuid,
+    date: NaiveDate,
+    currency: String,
+    qty: Decimal,
+    price: Decimal,
+    amount: Decimal,
+    cost: Option<(Option<Decimal>, Option<String>)>,
+}
+
+/// An existing holding row, as the reconciler and the cost basis rules read it.
+struct Existing {
+    account_provider_id: Option<Uuid>,
+    cost_basis: Option<Decimal>,
+    cost_basis_source: Option<String>,
+    cost_basis_locked: bool,
+}
+
+impl Existing {
+    fn view(&self) -> ExistingHolding {
+        ExistingHolding {
+            cost_basis: self.cost_basis,
+            cost_basis_source: self.cost_basis_source.clone(),
+            cost_basis_locked: self.cost_basis_locked,
+        }
+    }
+}
+
+/// Everything one materialization's writes need.
+struct Persist<'a> {
+    db: &'a Db,
+    inputs: &'a CalcInputs,
+    result: &'a CalculationResult,
+    lookups: &'a Lookups,
+    strategy: Strategy,
+    security_ids: Option<&'a [Uuid]>,
+    today: NaiveDate,
+}
+
+impl Persist<'_> {
+    /// `persist_holdings`: upserts the calculated rows, keeping what a locked, provider or
+    /// calculated figure says about the cost basis.
+    async fn persist_holdings(
+        &self,
+        conn: &mut PgConnection,
+        holdings: &[HoldingData],
+    ) -> sqlx::Result<()> {
+        if holdings.is_empty() {
+            return Ok(());
+        }
+        let account_id = self.inputs.account.id;
+        let existing = load_existing_holdings(conn, account_id).await?;
+
+        let mut with_cost = Vec::new();
+        let mut without_cost = Vec::new();
+        for holding in holdings {
+            let key = (holding.security_id, holding.date, holding.currency.clone());
+            let existing = existing.get(&key);
+
+            // Provider-sourced holdings are authoritative and are never overwritten by calculated ones.
+            if existing.is_some_and(|row| row.account_provider_id.is_some()) {
+                continue;
+            }
+
+            let reconciled = reconcile(
+                existing.map(Existing::view).as_ref(),
+                holding.cost_basis,
+                "calculated",
+            );
+
+            let upsert = |cost| HoldingUpsert {
+                security_id: holding.security_id,
+                date: holding.date,
+                currency: holding.currency.clone(),
+                qty: holding.qty,
+                price: holding.price,
+                amount: holding.amount,
+                cost,
+            };
+
+            if existing.is_some_and(|row| row.cost_basis_locked) {
+                // A locked row keeps every cost basis field.
+                without_cost.push(upsert(None));
+            } else if holding.cost_basis_unknown && clearable_calculated_basis(existing) {
+                // The position took in a transfer, so it has no cost basis this app can know. A
+                // figure worked out earlier is cleared, so the read path answers "unknown" rather
+                // than a stale number. A manual or provider figure is somebody's assertion and stays.
+                with_cost.push(upsert(Some((None, None))));
+            } else if reconciled.should_update && reconciled.cost_basis.is_some() {
+                with_cost.push(upsert(Some((
+                    reconciled.cost_basis,
+                    reconciled.cost_basis_source,
+                ))));
+            } else {
+                // No new calculated value: fall back to the most recent provider cost basis for the
+                // security on or before the holding date. Calculated and manual values outrank a
+                // provider carry-forward.
+                let existing_source = existing.and_then(|row| row.cost_basis_source.as_deref());
+                let preserve_existing = existing.is_some_and(|row| {
+                    row.cost_basis.is_some()
+                        && matches!(
+                            row.cost_basis_source.as_deref(),
+                            Some("calculated" | "manual")
+                        )
+                });
+
+                if preserve_existing {
+                    without_cost.push(upsert(None));
+                } else {
+                    let carried = self.carry_forward_provider_cost_basis(holding).await?;
+                    let existing_basis = existing.and_then(|row| row.cost_basis);
+                    match carried {
+                        Some(carried)
+                            if existing_basis != Some(carried)
+                                || existing_source != Some("provider") =>
+                        {
+                            with_cost
+                                .push(upsert(Some((Some(carried), Some("provider".to_string())))));
+                        }
+                        _ => without_cost.push(upsert(None)),
+                    }
+                }
+            }
+        }
+
+        write_holding_upserts(conn, account_id, &with_cost).await?;
+        write_holding_upserts(conn, account_id, &without_cost).await
+    }
+
+    /// `persist_lots`: the account's lots from the lot books, and the clamp rows; a position no
+    /// trade explains takes the provider's cost.
+    async fn persist_lots(&self, conn: &mut PgConnection) -> sqlx::Result<()> {
+        let account = &self.inputs.account;
+        let mut rows = Vec::new();
+        for (security_id, lots) in &self.result.lots_by_security {
+            let explained = lots.iter().any(|lot| lot.source_id.is_some());
+            for lot in lots {
+                let (unit_cost, currency) = if lot.source_id.is_some() || explained {
+                    (lot.unit_cost, account.currency.clone())
+                } else {
+                    self.provider_unit_cost(*security_id)
+                };
+                rows.push(LotRow {
+                    security_id: *security_id,
+                    source_entry_id: lot.source_id,
+                    origin_security_id: self.origin(*security_id, lot.source_id),
+                    acquired_on: lot.acquired_on,
+                    qty: lot.qty,
+                    unit_cost,
+                    currency,
+                    clamped: false,
+                });
+            }
+        }
+        for &security_id in &self.result.clamped_security_ids {
+            rows.push(LotRow {
+                security_id,
+                source_entry_id: None,
+                origin_security_id: self.origin(security_id, None),
+                acquired_on: None,
+                qty: Decimal::ZERO,
+                unit_cost: None,
+                currency: account.currency.clone(),
+                clamped: true,
+            });
+        }
+
+        // Only the reverse walk knows the units held before the trades.
+        holding_lots::store_lots(
+            conn,
+            account.id,
+            &rows,
+            self.security_ids,
+            self.strategy == Strategy::Reverse,
+        )
+        .await?;
+
+        self.persist_lot_disposals(conn).await
+    }
+
+    /// `persist_lot_disposals`: recorded under fifo only, in the account's currency. A scoped run
+    /// keeps to its own securities.
+    async fn persist_lot_disposals(&self, conn: &mut PgConnection) -> sqlx::Result<()> {
+        let account = &self.inputs.account;
+        let rows: Vec<DisposalRow> = self
+            .result
+            .lot_disposals_by_security
+            .iter()
+            .filter(|(security_id, _)| {
+                self.security_ids
+                    .is_none_or(|ids| ids.contains(*security_id))
+            })
+            .flat_map(|(_, disposals)| disposals)
+            .map(|disposal| DisposalRow {
+                sale_entry_id: disposal.sale_id,
+                lot_source_entry_id: disposal.lot_source_id,
+                qty: disposal.qty,
+                unit_cost: disposal.unit_cost,
+                currency: account.currency.clone(),
+            })
+            .collect();
+
+        holding_lots::store_disposals(conn, account.id, &rows, self.security_ids).await
+    }
+
+    /// `opening_origin`: the security an opening lot takes its origin from. Derived lots carry none.
+    fn origin(&self, security_id: Uuid, source_entry_id: Option<Uuid>) -> Option<Uuid> {
+        if source_entry_id.is_some() {
+            return None;
+        }
+        self.lookups
+            .origins
+            .get(&security_id)
+            .copied()
+            .flatten()
+            .or(Some(security_id))
+    }
+
+    /// `provider_unit_cost`: the latest provider cost of the security, restated for the shares
+    /// held today, and the currency it is in.
+    fn provider_unit_cost(&self, security_id: Uuid) -> (Option<Decimal>, String) {
+        let latest = self
+            .lookups
+            .provider_costs
+            .get(&security_id)
+            .and_then(|costs| costs.last());
+        let Some((date, cost_basis, currency)) = latest else {
+            return (None, self.inputs.account.currency.clone());
+        };
+        let adjusted = self
+            .lookups
+            .split_adjusted(*cost_basis, security_id, *date, self.today);
+        (Some(adjusted), currency.clone())
+    }
+
+    /// `carry_forward_provider_cost_basis`: the latest provider cost basis on or before the
+    /// holding's date, split-adjusted and converted at the snapshot date's rate. `None` when there is
+    /// none, or when no rate converts it.
+    async fn carry_forward_provider_cost_basis(
+        &self,
+        holding: &HoldingData,
+    ) -> sqlx::Result<Option<Decimal>> {
+        let Some(snapshots) = self.lookups.provider_costs.get(&holding.security_id) else {
+            return Ok(None);
+        };
+        let Some((snap_date, cost_basis, snap_currency)) = snapshots
+            .iter()
+            .take_while(|(snap_date, _, _)| *snap_date <= holding.date)
+            .last()
+        else {
+            return Ok(None);
+        };
+
+        let cost_basis =
+            self.lookups
+                .split_adjusted(*cost_basis, holding.security_id, *snap_date, holding.date);
+        if *snap_currency == holding.currency {
+            return Ok(Some(cost_basis));
+        }
+
+        match Money::new(cost_basis, snap_currency)
+            .exchange_to(self.db, &holding.currency, *snap_date, None)
+            .await
+        {
+            Ok(money) => Ok(Some(money.amount())),
+            Err(ExchangeError::Conversion(_)) => Ok(None),
+            Err(ExchangeError::Database(error)) => Err(error),
+            Err(ExchangeError::UnknownCurrency(error)) => panic!("{error}"),
+        }
+    }
+}
+
+/// The holding rows the reconciler and the cost basis rules can read: a locked row, a row with a
+/// cost basis or source, and a provider row. Sure's `load_existing_holdings_map`.
+async fn load_existing_holdings(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+) -> sqlx::Result<HashMap<(Uuid, NaiveDate, String), Existing>> {
+    type ExistingRow = (
+        Uuid,
+        NaiveDate,
+        String,
+        Option<Uuid>,
+        Option<Decimal>,
+        Option<String>,
+        bool,
+    );
+    let rows: Vec<ExistingRow> = sqlx::query_as(
+        "SELECT security_id, date, currency, account_provider_id, cost_basis, \
+           cost_basis_source, cost_basis_locked FROM holdings \
+         WHERE account_id = $1 AND (cost_basis_locked OR cost_basis_source IS NOT NULL \
+           OR account_provider_id IS NOT NULL OR cost_basis IS NOT NULL)",
+    )
+    .bind(account_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(security_id, date, currency, account_provider_id, cost_basis, source, locked)| {
+                (
+                    (security_id, date, currency),
+                    Existing {
+                        account_provider_id,
+                        cost_basis,
+                        cost_basis_source: source,
+                        cost_basis_locked: locked,
+                    },
+                )
+            },
+        )
+        .collect())
+}
+
+/// `clearable_calculated_basis?`: nothing to clear, or a figure this app worked out itself.
+fn clearable_calculated_basis(existing: Option<&Existing>) -> bool {
+    let Some(row) = existing else {
+        return false;
+    };
+    if row.cost_basis.is_none() {
+        return false;
+    }
+    matches!(row.cost_basis_source.as_deref(), None | Some("calculated"))
+}
+
+/// Upserts holding rows in batches, on the (account, security, date, currency) key. A row without
+/// cost columns leaves its stored cost basis as it is.
+async fn write_holding_upserts(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    rows: &[HoldingUpsert],
+) -> sqlx::Result<()> {
+    for batch in rows.chunks(PERSIST_BATCH_SIZE) {
+        let with_cost = batch.first().is_some_and(|row| row.cost.is_some());
+        let mut builder: QueryBuilder<Postgres> = QueryBuilder::new(if with_cost {
+            "INSERT INTO holdings (account_id, security_id, date, currency, qty, price, amount, \
+               cost_basis, cost_basis_source, created_at, updated_at) "
+        } else {
+            "INSERT INTO holdings (account_id, security_id, date, currency, qty, price, amount, \
+               created_at, updated_at) "
+        });
+        builder.push_values(batch.iter(), |mut b, row| {
+            b.push_bind(account_id)
+                .push_bind(row.security_id)
+                .push_bind(row.date)
+                .push_bind(row.currency.clone())
+                .push_bind(row.qty)
+                .push_bind(row.price)
+                .push_bind(row.amount);
+            if let Some((cost_basis, source)) = &row.cost {
+                b.push_bind(*cost_basis).push_bind(source.clone());
+            }
+            b.push("now()").push("now()");
+        });
+        builder.push(
+            " ON CONFLICT (account_id, security_id, date, currency) DO UPDATE SET \
+               qty = EXCLUDED.qty, price = EXCLUDED.price, amount = EXCLUDED.amount, ",
+        );
+        if with_cost {
+            builder.push(
+                "cost_basis = EXCLUDED.cost_basis, cost_basis_source = EXCLUDED.cost_basis_source, ",
+            );
+        }
+        builder.push("updated_at = now()");
+        builder.build().execute(&mut *conn).await?;
+    }
+    Ok(())
+}
+
+/// `purge_stale_holdings`: drops the calculated rows of securities no trade touches, and of dates
+/// before the account starts. Provider rows are never purged.
+async fn purge_stale_holdings(conn: &mut PgConnection, inputs: &CalcInputs) -> sqlx::Result<()> {
+    let account_id = inputs.account.id;
+    let portfolio_security_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT t.security_id FROM trades t \
+         JOIN entries e ON e.entryable_id = t.id AND e.entryable_type = 'Trade' \
+         WHERE e.account_id = $1",
+    )
+    .bind(account_id)
+    .fetch_all(&mut *conn)
+    .await?;
+
+    // Without any securities from trades only the calculated rows go; otherwise a calculated row
+    // stays while it is on or after the start date and for a security a trade touches.
+    if portfolio_security_ids.is_empty() {
+        sqlx::query("DELETE FROM holdings WHERE account_id = $1 AND account_provider_id IS NULL")
+            .bind(account_id)
+            .execute(&mut *conn)
+            .await?;
+    } else {
+        sqlx::query(
+            "DELETE FROM holdings WHERE account_id = $1 AND account_provider_id IS NULL \
+               AND (date < $2 OR security_id <> ALL($3))",
+        )
+        .bind(account_id)
+        .bind(inputs.account.start_date)
+        .bind(&portfolio_security_ids)
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Removes calculated rows that a provider snapshot shadows: the same security on the same date,
+/// in any currency. Deleted one security at a time, as Sure does, because one correlated delete over
+/// the account plans badly on a first sync.
+async fn cleanup_shadowed_calculated_holdings(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+) -> sqlx::Result<()> {
+    let provider_dates: Vec<(Uuid, NaiveDate)> = sqlx::query_as(
+        "SELECT DISTINCT security_id, date FROM holdings \
+         WHERE account_id = $1 AND account_provider_id IS NOT NULL",
+    )
+    .bind(account_id)
+    .fetch_all(&mut *conn)
+    .await?;
+
+    let mut dates_by_security: HashMap<Uuid, Vec<NaiveDate>> = HashMap::new();
+    for (security_id, date) in provider_dates {
+        dates_by_security.entry(security_id).or_default().push(date);
+    }
+    for (security_id, dates) in dates_by_security {
+        sqlx::query(
+            "DELETE FROM holdings WHERE account_id = $1 AND account_provider_id IS NULL \
+               AND security_id = $2 AND date = ANY($3)",
+        )
+        .bind(account_id)
+        .bind(security_id)
+        .bind(dates)
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Removes non-provider rows on the latest provider snapshot's date, for the securities that
+/// snapshot holds. The snapshot is authoritative there, in whatever currency it reports.
+async fn cleanup_stale_calculated_rows_on_latest_provider_snapshot(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+) -> sqlx::Result<()> {
+    let latest: Option<NaiveDate> = sqlx::query_scalar(
+        "SELECT MAX(date) FROM holdings WHERE account_id = $1 AND account_provider_id IS NOT NULL",
+    )
+    .bind(account_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    let Some(snapshot_date) = latest else {
+        return Ok(());
+    };
+
+    let provider_security_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT security_id FROM holdings \
+         WHERE account_id = $1 AND account_provider_id IS NOT NULL AND date = $2",
+    )
+    .bind(account_id)
+    .bind(snapshot_date)
+    .fetch_all(&mut *conn)
+    .await?;
+    if provider_security_ids.is_empty() {
+        return Ok(());
+    }
+
+    sqlx::query(
+        "DELETE FROM holdings WHERE account_id = $1 AND account_provider_id IS NULL \
+           AND date = $2 AND security_id = ANY($3)",
+    )
+    .bind(account_id)
+    .bind(snapshot_date)
+    .bind(&provider_security_ids)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
