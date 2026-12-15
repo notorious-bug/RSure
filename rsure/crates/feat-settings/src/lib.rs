@@ -1,9 +1,21 @@
-//! WS-16: settings, preferences and onboarding. See `rsure/plan/workstreams/` for the scope and the Sure files it ports.
+//! Sign-in, onboarding and settings.
 
+mod auth;
+mod helpers;
+mod settings;
+
+use axum::Router;
 use kernel::AppState;
 
-pub fn routes() -> axum::Router<AppState> {
-    axum::Router::new()
+pub fn public_routes() -> Router<AppState> {
+    auth::public_routes()
+}
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .merge(auth::routes())
+        .merge(settings::routes())
+        .merge(helpers::routes())
 }
 
 pub fn register_jobs(_registry: &mut kernel::jobs::Registry) {}

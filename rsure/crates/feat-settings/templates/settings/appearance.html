@@ -1,0 +1,35 @@
+<section class="rounded-xl border border-primary bg-surface p-5 space-y-4">
+  <h2 class="font-medium text-primary">Theme</h2>
+  <form action="/settings/appearance" method="post" class="grid gap-3 sm:grid-cols-3" data-controller="auto-submit-form" data-auto-submit-form-trigger-event-value="change">
+    <input type="hidden" name="_method" value="patch"><input type="hidden" name="authenticity_token" value="{{ csrf_token }}">
+    {% for option in themes %}<label class="rounded-lg border border-primary p-4 text-center"><input type="radio" name="user[theme]" value="{{ option.value }}" {% if option.selected %}checked{% endif %} data-auto-submit-form-target="auto">{{ option.label }}</label>{% endfor %}
+  </form>
+</section>
+<section class="rounded-xl border border-primary bg-surface p-5 space-y-4">
+  <h2 class="font-medium text-primary">Dashboard</h2>
+  <form action="/settings/appearance" method="post" class="space-y-4" data-controller="auto-submit-form">
+    <input type="hidden" name="_method" value="patch"><input type="hidden" name="authenticity_token" value="{{ csrf_token }}">
+    <label class="block text-sm">Page layout<select name="user[ui_layout]" class="mt-1 block w-full rounded-lg border border-primary bg-container px-3 py-2" data-auto-submit-form-target="auto"><option value="dashboard" {% if ui_layout == "dashboard" %}selected{% endif %}>Dashboard</option><option value="intro" {% if ui_layout == "intro" %}selected{% endif %}>Intro</option></select></label>
+    <label class="block text-sm">Default account order<select name="user[default_account_order]" class="mt-1 block w-full rounded-lg border border-primary bg-container px-3 py-2" data-auto-submit-form-target="auto">
+    {% for order in account_orders %}<option value="{{ order.value }}" {% if order.selected %}selected{% endif %}>{{ order.label }}</option>{% endfor %}</select></label>
+    <label class="flex items-center justify-between gap-4"><span class="text-sm">Two column dashboard</span><span><input type="hidden" name="user[dashboard_two_column]" value="0"><input type="checkbox" name="user[dashboard_two_column]" value="1" {% if dashboard_two_column %}checked{% endif %} data-auto-submit-form-target="auto"></span></label>
+    <fieldset class="space-y-2"><legend class="text-sm font-medium">Always expanded account groups</legend>
+    {% for group in account_groups %}<label class="flex items-center gap-2 text-sm"><input type="hidden" name="user[account_groups][]" value=""><input type="checkbox" name="user[account_groups][]" value="{{ group.key }}" {% if group.checked %}checked{% endif %} data-auto-submit-form-target="auto">{{ group.label }}</label>{% endfor %}
+    </fieldset>
+  </form>
+</section>
+<section class="rounded-xl border border-primary bg-surface p-5 space-y-4">
+  <h2 class="font-medium text-primary">Modals</h2>
+  <form action="/settings/appearance" method="post" data-controller="auto-submit-form">
+    <input type="hidden" name="_method" value="patch"><input type="hidden" name="authenticity_token" value="{{ csrf_token }}">
+    <label class="flex items-center justify-between gap-4"><span class="text-sm">Disable closing modals when clicking outside</span><span><input type="hidden" name="user[disable_modal_click_outside]" value="0"><input type="checkbox" name="user[disable_modal_click_outside]" value="1" {% if disable_modal_click_outside %}checked{% endif %} data-auto-submit-form-target="auto"></span></label>
+  </form>
+</section>
+<section class="rounded-xl border border-primary bg-surface p-5 space-y-4">
+  <h2 class="font-medium text-primary">Transactions</h2>
+  <form action="/settings/appearance" method="post" class="space-y-4" data-controller="auto-submit-form">
+    <input type="hidden" name="_method" value="patch"><input type="hidden" name="authenticity_token" value="{{ csrf_token }}">
+    <label class="flex items-center justify-between gap-4"><span class="text-sm">Show split and grouped transactions</span><span><input type="hidden" name="user[show_split_grouped]" value="0"><input type="checkbox" name="user[show_split_grouped]" value="1" {% if show_split_grouped %}checked{% endif %} data-auto-submit-form-target="auto"></span></label>
+    {% if admin %}<label class="flex items-center justify-between gap-4"><span class="text-sm">Automatically generate transaction names</span><span><input type="hidden" name="family[auto_generate_transaction_names]" value="0"><input type="checkbox" name="family[auto_generate_transaction_names]" value="1" {% if auto_generate_transaction_names %}checked{% endif %} data-auto-submit-form-target="auto"></span></label>{% endif %}
+  </form>
+</section>

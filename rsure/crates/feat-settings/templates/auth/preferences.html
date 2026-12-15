@@ -1,0 +1,12 @@
+<div class="grow max-w-lg w-full mx-auto bg-surface flex flex-col justify-center md:py-0 py-6 px-4 md:px-0" data-controller="onboarding">
+  <div class="space-y-1 mb-6"><h1 class="text-2xl font-medium">{{ title }}</h1><p class="text-secondary text-sm">{{ subtitle }}</p></div>
+  <form action="/users/{{ user_id }}" method="post" class="space-y-4" data-turbo="false">
+    <input type="hidden" name="_method" value="patch"><input type="hidden" name="authenticity_token" value="{{ csrf_token }}"><input type="hidden" name="user[redirect_to]" value="tools"><input type="hidden" name="user[set_onboarding_preferences_at]" value="1">
+    <label class="block text-sm text-primary">{{ theme_label }}<select class="mt-1 block w-full rounded-lg border border-primary bg-container px-3 py-2 text-primary" name="user[theme]" data-action="onboarding#setTheme"><option value="system" {% if theme == "system" %}selected{% endif %}>{{ theme_system }}</option><option value="light" {% if theme == "light" %}selected{% endif %}>{{ theme_light }}</option><option value="dark" {% if theme == "dark" %}selected{% endif %}>{{ theme_dark }}</option></select></label>
+    <label class="block text-sm text-primary">{{ locale_label }}<input class="mt-1 block w-full rounded-lg border border-primary bg-container px-3 py-2 text-primary" name="user[family_attributes][locale]" value="{{ locale }}" required data-action="change->onboarding#setLocale"></label>
+    <label class="block text-sm text-primary">{{ currency_label }}<input class="mt-1 block w-full rounded-lg border border-primary bg-container px-3 py-2 text-primary" name="user[family_attributes][currency]" value="{{ currency }}" required data-action="change->onboarding#setCurrency"></label>
+    <label class="block text-sm text-primary">{{ date_format_label }}<input class="mt-1 block w-full rounded-lg border border-primary bg-container px-3 py-2 text-primary" name="user[family_attributes][date_format]" value="{{ date_format }}" required data-action="change->onboarding#setDateFormat"></label>
+    <label class="block text-sm text-primary">{{ timezone_label }}<input class="mt-1 block w-full rounded-lg border border-primary bg-container px-3 py-2 text-primary" name="user[family_attributes][timezone]" value="{{ timezone }}"></label>
+    {{ button_html|safe }}
+  </form>
+</div>

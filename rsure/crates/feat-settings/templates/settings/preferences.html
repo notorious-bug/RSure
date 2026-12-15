@@ -1,0 +1,73 @@
+<form action="/settings/preferences" method="post" class="space-y-5">
+  <input type="hidden" name="_method" value="patch">
+  <input type="hidden" name="authenticity_token" value="{{ csrf_token }}">
+  <section class="rounded-xl border border-primary bg-surface p-5 space-y-4">
+    <h2 class="font-medium text-primary">{{ general }}</h2>
+    {% for field in fields %}
+      <label class="block text-sm">
+        {{ field.label }}
+        {% if field.options.is_empty() %}
+          <input name="{{ field.name }}" value="{{ field.value }}" class="mt-1 block w-full rounded-lg border border-primary bg-container px-3 py-2">
+        {% else %}
+          <select name="{{ field.name }}" class="mt-1 block w-full rounded-lg border border-primary bg-container px-3 py-2">
+            {% for (key, label) in field.options %}
+              <option value="{{ key }}"{% if *key == field.value %} selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        {% endif %}
+      </label>
+    {% endfor %}
+  </section>
+  <section class="rounded-xl border border-primary bg-surface p-5 space-y-4">
+    <h2 class="font-medium text-primary">{{ budget }}</h2>
+    <label class="block text-sm">{{ month_start_label }}
+      <input type="number" min="1" max="28" name="user[family_attributes][month_start_day]" value="{{ month_start }}" class="mt-1 block w-full rounded-lg border border-primary bg-container px-3 py-2">
+    </label>
+    <label class="flex gap-2 text-sm">
+      <input type="checkbox" name="user[family_attributes][investment_contributions_as_spending]" value="1"{% if investment_contributions %} checked{% endif %}>
+      {{ investment_label }}
+    </label>
+    <input type="hidden" name="save_budget" value="1">
+  </section>
+  <details class="rounded-xl border border-primary bg-surface p-5 space-y-4"
+    data-controller="currency-preferences" data-currency-preferences-base-currency-value="{{ base_currency }}">
+    <summary class="font-medium text-primary">{{ manage_currencies }}</summary>
+    <input type="hidden" name="user[family_attributes][enabled_currencies][]" value="">
+    <div class="flex flex-wrap gap-2">
+      {{ all_currencies|safe }}
+      {{ base_only|safe }}
+    </div>
+    <div data-controller="list-filter" class="space-y-3">
+      <label class="sr-only" for="settings-currency-search">{{ currency_search }}</label>
+      <input id="settings-currency-search" type="search" placeholder="{{ currency_search }}"
+        class="w-full rounded-lg border border-primary bg-container px-3 py-2"
+        data-list-filter-target="input" data-action="input->list-filter#filter">
+      <div data-list-filter-target="list" class="max-h-80 overflow-auto rounded-xl border border-secondary">
+        <p data-list-filter-target="emptyMessage" class="hidden px-3 py-2 text-sm text-secondary">{{ no_currencies }}</p>
+        {% for choice in currency_choices %}
+          <label class="filterable-item flex items-center gap-3 px-3 py-2 text-sm"
+            data-filter-name="{{ choice.code }} {{ choice.name }}">
+            <input type="checkbox" class="checkbox checkbox--light"
+              name="user[family_attributes][enabled_currencies][]" value="{{ choice.code }}"
+              data-currency-preferences-target="checkbox"
+              {% if choice.checked %}checked{% endif %}
+              {% if choice.is_base %}disabled{% endif %}>
+            {{ choice.code }} · {{ choice.name }}
+          </label>
+        {% endfor %}
+      </div>
+    </div>
+  </details>
+  {{ submit|safe }}
+</form>
+<section class="mt-5 rounded-xl border border-primary bg-surface p-5 space-y-4">
+  <h2 class="font-medium text-primary">{{ transactions }}</h2>
+  {% for setting in features %}
+    <form action="{{ setting.path }}" method="post">
+      <input type="hidden" name="_method" value="patch">
+      <input type="hidden" name="authenticity_token" value="{{ csrf_token }}">
+      <input type="hidden" name="{{ setting.field }}" value="{{ setting.disable }}">
+      {{ setting.button|safe }}
+    </form>
+  {% endfor %}
+</section>
