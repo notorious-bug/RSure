@@ -34,3 +34,8 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 ```
+
+## Copying a Sure database
+
+[Copy and compare a Docker-hosted Sure database](tools/sure-copy/README.md) with
+`sure-copy` and `parity`.

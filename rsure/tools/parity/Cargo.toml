@@ -11,15 +11,15 @@ analytics.workspace = true
 engine-balances.workspace = true
 feat-recurring.workspace = true
 anyhow.workspace = true
+clap.workspace = true
+sure-copy = { path = "../sure-copy" }
+tokio.workspace = true
 chrono.workspace = true
 rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 uuid.workspace = true
-
-[dev-dependencies]
-tokio.workspace = true
 
 [lints]
 workspace = true
