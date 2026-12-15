@@ -6,13 +6,12 @@ pub mod server;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::extract::{Form, FromRequest, FromRequestParts, Request};
+use axum::extract::{Form, FromRequest, Request};
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{Method, StatusCode};
 use axum::middleware::{self, Next};
-use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::response::{Html, IntoResponse, Response};
 use kernel::AppState;
-use kernel::auth::CurrentUser;
 use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::trace::TraceLayer;
 
@@ -92,25 +91,8 @@ pub fn app(state: AppState) -> Router {
             .merge(kernel::routes())
             .merge(feat_recurring::public_routes())
             .merge(features)
-            .fallback(home_before_dashboard)
             .with_state(state),
     ))
-}
-
-/// A mounted dashboard takes precedence. Until then, start at Accounts so the
-/// usual site URL can still lead through first-run setup and sign-in.
-async fn home_before_dashboard(
-    axum::extract::State(state): axum::extract::State<AppState>,
-    request: Request,
-) -> Response {
-    if request.uri().path() != "/" || !matches!(*request.method(), Method::GET | Method::HEAD) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let (mut parts, _) = request.into_parts();
-    match CurrentUser::from_request_parts(&mut parts, &state).await {
-        Ok(_) => Redirect::to("/accounts").into_response(),
-        Err(rejection) => rejection.into_response(),
-    }
 }
 
 /// Largest form body the method override reads before routing.

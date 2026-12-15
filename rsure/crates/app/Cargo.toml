@@ -40,8 +40,11 @@ feat-loans.workspace = true
 market-data.workspace = true
 
 [dev-dependencies]
+insta.workspace = true
 axum-extra.workspace = true
 http-body-util.workspace = true
+scraper.workspace = true
+serde_json.workspace = true
 sqlx.workspace = true
 tower.workspace = true
 uuid.workspace = true
