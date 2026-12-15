@@ -1049,6 +1049,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "feat-taxonomy",
+ "feat-transfers",
  "hmac 0.13.0",
  "insta",
  "kernel",

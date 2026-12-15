@@ -2871,26 +2871,6 @@ fn identifier_leaves_a_reference_only_manual_bills_variance_to_the_matcher() {}
 
 #[test]
 #[ignore = "needs the Cleaner (cleanup_stale_for), later task"]
-fn cleaner_does_not_delete_manual_recurring_transactions() {}
-
-#[test]
-#[ignore = "needs the Cleaner (cleanup_stale_for), later task"]
-fn cleaner_does_not_let_a_transfer_allocated_to_another_series_keep_a_stale_series_alive() {}
-
-#[test]
-#[ignore = "needs the Cleaner (cleanup_stale_for), later task"]
-fn cleaner_keeps_a_series_alive_on_a_transfer_nothing_else_has_claimed() {}
-
-#[test]
-#[ignore = "needs the Cleaner (cleanup_stale_for), later task"]
-fn cleaner_keeps_a_recurring_transfer_active_when_its_pair_still_occurs() {}
-
-#[test]
-#[ignore = "needs the Cleaner (cleanup_stale_for), later task"]
-fn cleaner_retires_a_recurring_transfer_whose_pair_has_stopped() {}
-
-#[test]
-#[ignore = "needs the Cleaner (cleanup_stale_for), later task"]
 fn cleaners_retirement_leaves_the_bill_detectable_again_once_the_transfers_are_unlinked() {}
 
 #[test]

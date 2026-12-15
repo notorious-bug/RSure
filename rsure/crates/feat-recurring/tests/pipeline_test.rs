@@ -3,6 +3,8 @@
 #![allow(clippy::expect_used)]
 
 mod common;
+#[path = "common/t3b.rs"]
+mod t3b;
 #[path = "common/t4.rs"]
 mod t4;
 #[path = "common/t5.rs"]
@@ -15,7 +17,8 @@ use common::dylan_family;
 use feat_recurring::engine::pipeline::{Pipeline, lock_family};
 use kernel::models::RecurringStatus;
 use rust_decimal::Decimal;
-use t7::{Series, account, clock_on, family_series, series, start};
+use t3b::Leg;
+use t7::{Series, account, clock_on, family_series, series, series_on, start};
 
 fn dec(text: &str) -> Decimal {
     text.parse().expect("decimal literal")
@@ -199,21 +202,200 @@ async fn run_with_lock_refuses_to_stack_on_a_held_family_lock() {
 }
 
 #[tokio::test]
-#[ignore = "needs Transfer#confirm! for pending transfer legs (WS-14); not yet ported"]
-async fn run_removes_suggestions_detected_from_charges_later_confirmed_as_transfer_legs() {}
-
-#[tokio::test]
-#[ignore = "needs bank-reference-driven matching and the ordinary-charge re-detection path; not yet ported"]
-async fn run_keeps_a_suggestion_detection_refreshed_from_ordinary_charges_at_a_new_amount() {}
-
-#[tokio::test]
-#[ignore = "needs bank-reference fixtures and the config-file test; Rails-only, no Rust counterpart"]
+#[ignore = "asserts the Rails config/database.yml file; Rails-only, no Rust counterpart"]
 async fn database_yml_uses_the_username_key_rails_documents() {}
 
 #[tokio::test]
 #[ignore = "Rails-only: asserts the resolved ActiveRecord connection config; no Rust counterpart"]
 async fn the_resolved_connection_config_exposes_a_username() {}
 
+/// `pending_transfer_leg_pair`-style legs: an outflow "Move to savings" and an inflow on the
+/// connected account, linked by a pending auto-match.
+async fn pending_savings_transfer(
+    db: &kernel::db::Db,
+    date: NaiveDate,
+    amount: &str,
+) -> uuid::Uuid {
+    t3b::add_transfer(
+        db,
+        &Leg::new(account(), date, dec(amount), "Move to savings"),
+        &Leg::new(
+            common::label("connected"),
+            date,
+            -dec(amount),
+            "Move from checking",
+        ),
+        "pending",
+    )
+    .await
+}
+
+async fn confirm_transfer(db: &kernel::db::Db, transfer: uuid::Uuid) {
+    let mut conn = db.acquire().await.expect("connection");
+    feat_transfers::model::confirm(&mut conn, transfer)
+        .await
+        .expect("transfer confirmed");
+}
+
+/// `Date.new(2026, 8, 5) << months` and its 2026-05-05 sibling.
+fn months_before(from: NaiveDate, months: u32) -> NaiveDate {
+    from.checked_sub_months(chrono::Months::new(months))
+        .expect("date in range")
+}
+
 #[tokio::test]
-#[ignore = "query-count assertion (capture_sql) for the preload; Rust issues one rules query per series, dropped as a Rails-only check"]
-async fn run_preloads_recurrence_rules_instead_of_querying_per_series() {}
+async fn run_removes_suggestions_detected_from_charges_later_confirmed_as_transfer_legs() {
+    let db = start().await;
+    let clock = clock_on(day(2026, 8, 10));
+    let mut transfers = Vec::new();
+    for month in 0..3 {
+        transfers.push(
+            pending_savings_transfer(&db, months_before(day(2026, 8, 5), month), "500").await,
+        );
+    }
+
+    Pipeline::new(&db, dylan_family(), clock)
+        .run(false)
+        .await
+        .expect("run");
+    let detected = |rows: Vec<kernel::models::RecurringTransaction>| {
+        rows.into_iter()
+            .filter(|row| {
+                matches!(
+                    row.name.as_deref(),
+                    Some("Move to savings" | "Move from checking")
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let suggested = detected(family_series(&db).await)
+        .into_iter()
+        .filter(|row| row.status == RecurringStatus::Suggested)
+        .count();
+    assert_eq!(
+        suggested, 2,
+        "both legs are detected while they are ordinary transactions"
+    );
+
+    for transfer in transfers {
+        confirm_transfer(&db, transfer).await;
+    }
+    Pipeline::new(&db, dylan_family(), clock)
+        .run(false)
+        .await
+        .expect("run");
+
+    assert!(detected(family_series(&db).await).is_empty());
+}
+
+#[tokio::test]
+async fn run_keeps_a_suggestion_detection_refreshed_from_ordinary_charges_at_a_new_amount() {
+    let db = start().await;
+    let clock = clock_on(day(2026, 8, 10));
+    let suggestion = series_on(
+        &db,
+        Series::new("Move to savings", dec("500"), 5)
+            .status(RecurringStatus::Suggested)
+            .count(3)
+            .last(day(2026, 5, 5))
+            .next(day(2026, 6, 5)),
+        day(2026, 8, 10),
+    )
+    .await;
+    // Older 500 charges were later confirmed as transfer legs...
+    for month in 0..3 {
+        let transfer =
+            pending_savings_transfer(&db, months_before(day(2026, 5, 5), month), "500").await;
+        confirm_transfer(&db, transfer).await;
+    }
+    // ...while the bill itself kept charging, now at 520.
+    for month in 0..3 {
+        t5::insert_entry(
+            &db,
+            account(),
+            months_before(day(2026, 8, 5), month),
+            dec("520"),
+            "USD",
+            "Move to savings",
+        )
+        .await;
+    }
+
+    Pipeline::new(&db, dylan_family(), clock)
+        .run(false)
+        .await
+        .expect("run");
+
+    assert!(
+        family_series(&db)
+            .await
+            .iter()
+            .any(|row| row.id == suggestion.id && row.status == RecurringStatus::Suggested),
+        "detection claimed it from ordinary charges this run"
+    );
+}
+
+#[tokio::test]
+async fn run_preloads_recurrence_rules_for_occurrence_generation_instead_of_querying_per_series() {
+    use chrono::Datelike;
+    let db = start().await;
+    let today = day(2026, 8, 10);
+    let clock = clock_on(today);
+    let mut ids = Vec::new();
+    for index in 0..3i64 {
+        let due = today + chrono::Duration::days(index + 1);
+        let created = series_on(
+            &db,
+            Series::new(
+                &format!("PRELOAD SERIES {index}"),
+                Decimal::from(10 + index),
+                due.day() as i32,
+            )
+            .status(RecurringStatus::Active)
+            .manual()
+            .anchor(due)
+            .last(due)
+            .next(due),
+            today,
+        )
+        .await;
+        ids.push(created.id);
+    }
+    sqlx::query("DELETE FROM recurring_occurrences WHERE recurring_transaction_id = ANY($1)")
+        .bind(&ids)
+        .execute(&db as &kernel::db::Db)
+        .await
+        .expect("occurrences deleted");
+
+    let (run, statements) =
+        kernel::test_support::capture_sql(Pipeline::new(&db, dylan_family(), clock).run(false))
+            .await;
+    run.expect("run");
+
+    let rule_loads: Vec<String> = statements
+        .iter()
+        .map(|sql| {
+            sql.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase()
+        })
+        .filter(|sql| sql.starts_with("select") && sql.contains("from recurrence_rules"))
+        .collect();
+    // Sure isolates the generation stage with stubs and asserts a single load; the other stages here
+    // batch their own loads, so the check is that no statement loads the rules of one series.
+    let per_series: Vec<_> = rule_loads
+        .iter()
+        .filter(|sql| sql.contains("recurring_transaction_id = $1"))
+        .collect();
+    assert!(
+        per_series.is_empty(),
+        "rules must load in batches, not once per series: {rule_loads:#?}"
+    );
+    for id in ids {
+        assert!(
+            occurrence_count(&db, id).await > 0,
+            "generation still materializes occurrences"
+        );
+    }
+}
