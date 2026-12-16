@@ -2,9 +2,14 @@
 //! the cost-basis, remap and reset actions, through the HTTP routes against fixtures.
 
 mod common;
+mod restate_support;
 mod web_support;
 
+use feat_investments::engine::holding_lots::in_partition;
+use feat_investments::engine::materializer::{Strategy, materialize_holdings};
+use feat_investments::holding::Holding;
 use kernel::money::Money;
+use restate_support::{HeldLock, fail_restatements, rows_free, wait_until_blocked};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use uuid::Uuid;
@@ -735,4 +740,308 @@ async fn remap_security_brings_offline_security_back_online() {
     assert_eq!(security_id, msft);
     assert!(!offline);
     assert_eq!(failed, 0);
+}
+
+/// `(security_id, provider_security_id)` of the holding.
+async fn securities_of(app: &App, holding: Uuid) -> (Uuid, Option<Uuid>) {
+    sqlx::query_as("SELECT security_id, provider_security_id FROM holdings WHERE id = $1")
+        .bind(holding)
+        .fetch_one(app.db())
+        .await
+        .unwrap()
+}
+
+/// How many syncs the account has been asked for.
+async fn syncs_of(app: &App, account: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM syncs WHERE syncable_id = $1")
+        .bind(account)
+        .fetch_one(app.db())
+        .await
+        .unwrap()
+}
+
+/// Whether the account's rows a remap or a reset writes (its holdings, trades' securities and lots)
+/// are all free to lock: nothing has written to them yet.
+async fn change_targets_free(app: &App, account: Uuid) -> bool {
+    let db = app.db();
+    rows_free(db, "holdings", "account_id = $1", account).await
+        && rows_free(db, "holding_lots", "account_id = $1", account).await
+        && rows_free(
+            db,
+            "trades",
+            "id IN (SELECT entryable_id FROM entries WHERE account_id = $1 AND entryable_type = 'Trade')",
+            account,
+        )
+        .await
+}
+
+/// A remap onto a position with its own opening lot merges the two. The reset restates both
+/// securities, as a remap restates its target, so the lots match the holdings straight away rather
+/// than at the next sync.
+///
+/// Sure: test/controllers/holdings_controller_test.rb: "reset_security restates both securities' lots"
+#[tokio::test]
+async fn reset_security_restates_both_securities_lots() {
+    let app = App::new().await;
+    let db = app.db();
+    let family = label("dylan_family");
+    let account = common::create_account(db, family, "Reset lots", "USD", 1000).await;
+    sqlx::query("UPDATE accounts SET cash_balance = 1000 WHERE id = $1")
+        .bind(account)
+        .execute(db)
+        .await
+        .unwrap();
+    let provider = common::provider_link(db, family, account).await;
+    let original = common::create_security(db, "RSTA", "RSTA", "").await;
+    let replacement = common::create_security(db, "RSTB", "RSTB", "").await;
+    for security in [original, replacement] {
+        for days in 0..=5 {
+            common::create_price(db, security, common::days_ago(days), dec!(30), "USD").await;
+        }
+    }
+    common::create_trade(
+        db,
+        account,
+        original,
+        dec!(10),
+        common::days_ago(3),
+        dec!(40),
+    )
+    .await;
+    common::create_holding(
+        db,
+        account,
+        original,
+        today(),
+        dec!(15),
+        dec!(30),
+        dec!(450),
+        "USD",
+        Some(provider),
+    )
+    .await;
+    common::create_holding(
+        db,
+        account,
+        replacement,
+        today(),
+        dec!(6),
+        dec!(30),
+        dec!(180),
+        "USD",
+        Some(provider),
+    )
+    .await;
+    materialize_holdings(db, account, Strategy::Reverse, today(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        [
+            opening_qty(&app, original).await,
+            opening_qty(&app, replacement).await
+        ],
+        [Some(dec!(5)), Some(dec!(6))]
+    );
+
+    let provider_row: Uuid = sqlx::query_scalar(
+        "SELECT id FROM holdings WHERE account_id = $1 AND security_id = $2 AND date = $3",
+    )
+    .bind(account)
+    .bind(original)
+    .bind(today())
+    .fetch_one(db)
+    .await
+    .unwrap();
+    Holding::find(db, provider_row)
+        .await
+        .unwrap()
+        .remap_security(db, replacement)
+        .await
+        .unwrap();
+    materialize_holdings(db, account, Strategy::Reverse, today(), None)
+        .await
+        .unwrap();
+    let merged: Uuid = sqlx::query_scalar(
+        "SELECT id FROM holdings WHERE account_id = $1 AND security_id = $2 AND date = $3",
+    )
+    .bind(account)
+    .bind(replacement)
+    .bind(today())
+    .fetch_one(db)
+    .await
+    .unwrap();
+    let client = app.sign_in("family_admin").await;
+
+    let response = client
+        .post(&format!("/holdings/{merged}/reset_security"))
+        .await;
+
+    assert_eq!(location(&response), account_holdings_path(account));
+    let replacement_lots: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM holding_lots WHERE security_id = $1")
+            .bind(replacement)
+            .fetch_one(db)
+            .await
+            .unwrap();
+    assert_eq!(
+        replacement_lots, 0,
+        "the replacement holds nothing once its row is reset"
+    );
+    assert!(
+        in_partition(db, &[account], &[original])
+            .await
+            .unwrap()
+            .contains(&(account, original)),
+        "the original's lots add up to its position again"
+    );
+}
+
+/// `HoldingLot.opening.find_by!(security:).qty`.
+async fn opening_qty(app: &App, security: Uuid) -> Option<Decimal> {
+    sqlx::query_scalar(
+        "SELECT qty FROM holding_lots WHERE security_id = $1 AND source_entry_id IS NULL",
+    )
+    .bind(security)
+    .fetch_optional(app.db())
+    .await
+    .unwrap()
+}
+
+/// The reset and its restatement are one change: a restatement that fails leaves the holding, its
+/// trades and its lots where they were.
+///
+/// Sure: test/controllers/holdings_controller_test.rb: "a reset whose restatement fails is not applied"
+#[tokio::test]
+async fn a_reset_whose_restatement_fails_is_not_applied() {
+    let app = App::new().await;
+    let account = label("investment");
+    let holding = first_holding(&app, account).await;
+    linked_remapped_holding(&app, holding).await;
+    fail_restatements(app.db()).await;
+    let syncs = syncs_of(&app, account).await;
+    let client = app.sign_in("family_admin").await;
+
+    let response = client
+        .post(&format!("/holdings/{holding}/reset_security"))
+        .await;
+
+    assert_eq!(
+        web_support::status(&response),
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(
+        securities_of(&app, holding).await,
+        (label("msft"), Some(label("aapl")))
+    );
+    assert_eq!(
+        syncs_of(&app, account).await,
+        syncs,
+        "no sync is requested for a change that did not commit"
+    );
+}
+
+/// Sure: test/controllers/holdings_controller_test.rb: "a remap whose restatement fails is not applied"
+#[tokio::test]
+async fn a_remap_whose_restatement_fails_is_not_applied() {
+    let app = App::new().await;
+    let account = label("investment");
+    let holding = first_holding(&app, account).await;
+    let (original, _) = securities_of(&app, holding).await;
+    fail_restatements(app.db()).await;
+    let syncs = syncs_of(&app, account).await;
+    let client = app.sign_in("family_admin").await;
+
+    let response = client
+        .patch(
+            &format!("/holdings/{holding}/remap_security"),
+            "security_id=MSFT%7CXNAS",
+        )
+        .await;
+
+    assert_eq!(
+        web_support::status(&response),
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(securities_of(&app, holding).await.0, original);
+    assert_eq!(syncs_of(&app, account).await, syncs);
+}
+
+/// Both take the account row lock before any write, as a sync and a lot edit do, so they serialise
+/// with them in one lock order.
+///
+/// Sure: test/controllers/holdings_controller_test.rb: "a reset locks the account before changing anything"
+#[tokio::test]
+async fn a_reset_locks_the_account_before_changing_anything() {
+    let app = App::new().await;
+    let account = label("investment");
+    let holding = first_holding(&app, account).await;
+    linked_remapped_holding(&app, holding).await;
+    let client = app.sign_in("family_admin").await;
+    let lock = HeldLock::take(app.db(), account).await;
+
+    let request = async {
+        client
+            .post(&format!("/holdings/{holding}/reset_security"))
+            .await
+    };
+    let observer = async {
+        wait_until_blocked(app.db()).await;
+        let free = change_targets_free(&app, account).await;
+        let waiting = securities_of(&app, holding).await;
+        lock.release().await;
+        (free, waiting)
+    };
+    let (response, (free, waiting)) = tokio::join!(request, observer);
+
+    assert!(free, "the reset wrote before it held the account lock");
+    assert_eq!(
+        waiting,
+        (label("msft"), Some(label("aapl"))),
+        "the reset had committed before it held the account lock"
+    );
+    assert_eq!(location(&response), account_holdings_path(account));
+    assert_eq!(securities_of(&app, holding).await, (label("aapl"), None));
+}
+
+/// Sure: test/controllers/holdings_controller_test.rb: "a remap locks the account before changing anything"
+#[tokio::test]
+async fn a_remap_locks_the_account_before_changing_anything() {
+    let app = App::new().await;
+    let account = label("investment");
+    let holding = first_holding(&app, account).await;
+    linked_remapped_holding(&app, holding).await;
+    let client = app.sign_in("family_admin").await;
+    let lock = HeldLock::take(app.db(), account).await;
+
+    let request = async {
+        client
+            .patch(
+                &format!("/holdings/{holding}/remap_security"),
+                "security_id=NVDA%7CXNAS",
+            )
+            .await
+    };
+    let observer = async {
+        wait_until_blocked(app.db()).await;
+        let free = change_targets_free(&app, account).await;
+        let waiting = securities_of(&app, holding).await;
+        lock.release().await;
+        (free, waiting)
+    };
+    let (response, (free, waiting)) = tokio::join!(request, observer);
+
+    assert!(free, "the remap wrote before it held the account lock");
+    assert_eq!(
+        waiting,
+        (label("msft"), Some(label("aapl"))),
+        "the remap had committed before it held the account lock"
+    );
+    assert_eq!(location(&response), account_holdings_path(account));
+    let (security, provider_security) = securities_of(&app, holding).await;
+    assert_ne!(
+        security,
+        label("msft"),
+        "the holding moved to the new security"
+    );
+    assert_eq!(provider_security, Some(label("aapl")));
 }

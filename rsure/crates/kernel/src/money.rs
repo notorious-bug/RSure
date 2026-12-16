@@ -203,16 +203,45 @@ impl Money {
         date: chrono::NaiveDate,
         custom_rate: Option<Decimal>,
     ) -> Result<Money, ExchangeError> {
-        let other = Currency::find(other_currency)
-            .ok_or_else(|| UnknownCurrencyError(other_currency.to_string()))?;
-        if self.currency.iso_code == other.iso_code {
+        let Some(other) = self.target_currency(other_currency)? else {
             return Ok(*self);
-        }
+        };
         let rate = match custom_rate {
             Some(rate) => Some(rate),
             None => crate::fx::rate(db, &self.currency.iso_code, &other.iso_code, date).await?,
         };
         self.exchange_with(other_currency, rate, date)
+    }
+
+    /// [`Money::exchange_to`] on the caller's connection, so a caller inside a transaction reads
+    /// the stored rate through it and takes no second connection from the pool.
+    pub async fn exchange_to_in(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        other_currency: &str,
+        date: chrono::NaiveDate,
+        custom_rate: Option<Decimal>,
+    ) -> Result<Money, ExchangeError> {
+        let Some(other) = self.target_currency(other_currency)? else {
+            return Ok(*self);
+        };
+        let rate = match custom_rate {
+            Some(rate) => Some(rate),
+            None => {
+                crate::fx::rate_in(conn, &self.currency.iso_code, &other.iso_code, date).await?
+            }
+        };
+        self.exchange_with(other_currency, rate, date)
+    }
+
+    /// The currency to convert into, or `None` when it is this one and no rate is needed.
+    fn target_currency(
+        &self,
+        other_currency: &str,
+    ) -> Result<Option<&'static Currency>, UnknownCurrencyError> {
+        let other = Currency::find(other_currency)
+            .ok_or_else(|| UnknownCurrencyError(other_currency.to_string()))?;
+        Ok((self.currency.iso_code != other.iso_code).then_some(other))
     }
 
     pub fn abs(&self) -> Money {

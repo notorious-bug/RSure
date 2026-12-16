@@ -3,12 +3,14 @@
 
 mod common;
 mod holding_support;
+mod restate_support;
 mod web_support;
 
 use chrono::NaiveDate;
 use feat_investments::engine::materializer::{Strategy, materialize_holdings};
 use holding_support::{LotSpec, insert_lot};
 use kernel::db::Db;
+use restate_support::{HeldLock, fail_restatements, rows_free, wait_until_blocked};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use uuid::Uuid;
@@ -28,7 +30,11 @@ struct Ctx {
 }
 
 async fn setup() -> Ctx {
-    let app = App::new().await;
+    setup_with(App::new().await).await
+}
+
+/// [`setup`] over an application that is already built.
+async fn setup_with(app: App) -> Ctx {
     let db = app.db();
     let account = label("investment");
     let security = common::create_security(db, "LOTC", "LOTC", "").await;
@@ -719,4 +725,259 @@ async fn a_lot_row_discloses_a_form_only_where_it_can_be_edited() {
         &format!("li[data-lot-id='{opening}']"),
         &kernel::i18n::t("holdings.lots.opening")
     ));
+}
+
+/// How many syncs the account has been asked for.
+async fn syncs_of(db: &Db, account: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM syncs WHERE syncable_id = $1")
+        .bind(account)
+        .fetch_one(db)
+        .await
+        .unwrap()
+}
+
+/// Whether the request has written nothing yet: the lot and the account's holdings are free to lock,
+/// so it has changed none uncommitted either.
+async fn lot_and_holdings_free(db: &Db, ctx: &Ctx) -> bool {
+    rows_free(db, "holding_lots", "id = $1", ctx.lot).await
+        && rows_free(db, "holdings", "account_id = $1", ctx.account).await
+}
+
+/// A restatement and a sync of the same account both lock the account row before writing any
+/// holdings, so they serialise in one lock order. The lot change is made under that lock too.
+/// A remap can commit while the request waits for the account lock; the request then acts on where
+/// the holding and its lot are now.
+///
+/// Sure: test/controllers/holding_lots_controller_test.rb: "an edit made while a remap moves the lot restates the security it moved to"
+#[tokio::test]
+async fn an_edit_made_while_a_remap_moves_the_lot_restates_the_security_it_moved_to() {
+    let ctx = setup().await;
+    let db = ctx.app.db();
+    let moved_to = label("msft");
+    let client = ctx.app.sign_in("family_admin").await;
+    let mut lock = HeldLock::take(db, ctx.account).await;
+
+    let request = async {
+        client
+            .patch(
+                &lot_path(ctx.holding, ctx.lot),
+                &form(&[("holding_lot[total_cost_basis]", "600")]),
+            )
+            .await
+    };
+    let remap = async {
+        wait_until_blocked(db).await;
+        // A remap moves the security's holdings, lots and trades together.
+        for table in ["holdings", "holding_lots", "trades"] {
+            lock.execute(
+                &format!("UPDATE {table} SET security_id = '{moved_to}' WHERE security_id = $1"),
+                ctx.security,
+            )
+            .await;
+        }
+        lock.release().await;
+    };
+    let (response, ()) = tokio::join!(request, remap);
+
+    assert_eq!(location(&response), account_holdings_path(ctx.account));
+    assert_eq!(manual_total(db, ctx.lot).await, Some(dec!(600)));
+    let restated_old: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM holdings WHERE security_id = $1")
+            .bind(ctx.security)
+            .fetch_one(db)
+            .await
+            .unwrap();
+    assert_eq!(
+        restated_old, 0,
+        "the security the lot moved to is restated, not the one it left"
+    );
+    assert_eq!(
+        cost_basis(db, ctx.holding).await,
+        Some(dec!(13.2)),
+        "(720 + 600) / 100 on the security the holding moved to"
+    );
+}
+
+/// The provider-cost refusal is checked again under the lock, since a sync or remap may have handed
+/// the position a provider's cost while it waited.
+///
+/// Sure: test/controllers/holding_lots_controller_test.rb: "an edit is refused if the provider's cost arrives while it waits for the lock"
+#[tokio::test]
+async fn an_edit_is_refused_if_the_provider_s_cost_arrives_while_it_waits_for_the_lock() {
+    let ctx = setup().await;
+    let db = ctx.app.db();
+    let client = ctx.app.sign_in("family_admin").await;
+    let mut lock = HeldLock::take(db, ctx.account).await;
+
+    let request = async {
+        client
+            .patch(
+                &lot_path(ctx.holding, ctx.lot),
+                &form(&[("holding_lot[total_cost_basis]", "600")]),
+            )
+            .await
+    };
+    let provider = async {
+        wait_until_blocked(db).await;
+        lock.execute(
+            "UPDATE holdings SET cost_basis = 18, cost_basis_source = 'provider' WHERE id = $1",
+            ctx.holding,
+        )
+        .await;
+        lock.release().await;
+    };
+    let (response, ()) = tokio::join!(request, provider);
+
+    assert_eq!(location(&response), account_holdings_path(ctx.account));
+    assert_eq!(manual_total(db, ctx.lot).await, None);
+}
+
+/// Sure: test/controllers/holding_lots_controller_test.rb: "an edit changes the lot and restates under the account's row lock, taken first"
+#[tokio::test]
+async fn an_edit_changes_the_lot_and_restates_under_the_account_s_row_lock_taken_first() {
+    let ctx = setup().await;
+    let db = ctx.app.db();
+    let client = ctx.app.sign_in("family_admin").await;
+    let lock = HeldLock::take(db, ctx.account).await;
+
+    let request = async {
+        client
+            .patch(
+                &lot_path(ctx.holding, ctx.lot),
+                &form(&[("holding_lot[total_cost_basis]", "600")]),
+            )
+            .await
+    };
+    let observer = async {
+        wait_until_blocked(db).await;
+        let free = lot_and_holdings_free(db, &ctx).await;
+        let waiting = manual_total(db, ctx.lot).await;
+        lock.release().await;
+        (free, waiting)
+    };
+    let (response, (free, waiting)) = tokio::join!(request, observer);
+
+    assert!(free, "the edit wrote before it held the account lock");
+    assert_eq!(
+        waiting, None,
+        "the edit had committed before it held the account lock"
+    );
+    assert_eq!(location(&response), account_holdings_path(ctx.account));
+    assert_eq!(manual_total(db, ctx.lot).await, Some(dec!(600)));
+    assert_eq!(cost_basis(db, ctx.holding).await, Some(dec!(13.2)));
+}
+
+/// Sure: test/controllers/holding_lots_controller_test.rb: "an unlock changes the lot and restates under the account's row lock, taken first"
+#[tokio::test]
+async fn an_unlock_changes_the_lot_and_restates_under_the_account_s_row_lock_taken_first() {
+    let ctx = setup().await;
+    let db = ctx.app.db();
+    set_manual_total(db, ctx.lot, dec!(600)).await;
+    materialize(db, ctx.account, ctx.security).await;
+    assert_eq!(cost_basis(db, ctx.holding).await, Some(dec!(13.2)));
+    let client = ctx.app.sign_in("family_admin").await;
+    let lock = HeldLock::take(db, ctx.account).await;
+
+    let request = async { client.post(&unlock_path(ctx.holding, ctx.lot)).await };
+    let observer = async {
+        wait_until_blocked(db).await;
+        let free = lot_and_holdings_free(db, &ctx).await;
+        let waiting = manual_total(db, ctx.lot).await;
+        lock.release().await;
+        (free, waiting)
+    };
+    let (response, (free, waiting)) = tokio::join!(request, observer);
+
+    assert!(free, "the unlock wrote before it held the account lock");
+    assert_eq!(
+        waiting,
+        Some(dec!(600)),
+        "the unlock had committed before it held the account lock"
+    );
+    assert_eq!(location(&response), account_holdings_path(ctx.account));
+    assert_eq!(manual_total(db, ctx.lot).await, None);
+    assert_eq!(
+        cost_basis(db, ctx.holding).await,
+        Some(dec!(15.2)),
+        "the cost returns to the trade's without waiting for a sync"
+    );
+}
+
+/// The new cost and the holdings restated from it are one change: a restatement that fails leaves
+/// the lot as it was.
+///
+/// Sure: test/controllers/holding_lots_controller_test.rb: "an edit whose restatement fails leaves the lot's cost unchanged"
+#[tokio::test]
+async fn an_edit_whose_restatement_fails_leaves_the_lot_s_cost_unchanged() {
+    let ctx = setup().await;
+    let db = ctx.app.db();
+    fail_restatements(db).await;
+    let syncs = syncs_of(db, ctx.account).await;
+    let client = ctx.app.sign_in("family_admin").await;
+
+    let response = client
+        .patch(
+            &lot_path(ctx.holding, ctx.lot),
+            &form(&[("holding_lot[total_cost_basis]", "600")]),
+        )
+        .await;
+
+    assert_eq!(
+        response.status(),
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(manual_total(db, ctx.lot).await, None);
+    assert_eq!(syncs_of(db, ctx.account).await, syncs);
+}
+
+/// Sure: test/controllers/holding_lots_controller_test.rb: "an unlock whose restatement fails leaves the lot's cost unchanged"
+#[tokio::test]
+async fn an_unlock_whose_restatement_fails_leaves_the_lot_s_cost_unchanged() {
+    let ctx = setup().await;
+    let db = ctx.app.db();
+    set_manual_total(db, ctx.lot, dec!(600)).await;
+    fail_restatements(db).await;
+    let syncs = syncs_of(db, ctx.account).await;
+    let client = ctx.app.sign_in("family_admin").await;
+
+    let response = client.post(&unlock_path(ctx.holding, ctx.lot)).await;
+
+    assert_eq!(
+        response.status(),
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(manual_total(db, ctx.lot).await, Some(dec!(600)));
+    assert_eq!(syncs_of(db, ctx.account).await, syncs);
+}
+
+/// Not from Sure: the restate reads and writes through the connection that holds the account lock.
+/// Anything that took a second pool connection to write under that lock would wait on the account
+/// for ever, which a pool this small shows as a timeout.
+#[tokio::test]
+async fn a_lot_edit_and_an_unlock_restate_on_a_pool_of_two_connections_without_deadlocking() {
+    for max_connections in [2, 1] {
+        let ctx = setup_with(App::with_max_connections(max_connections).await).await;
+        let db = ctx.app.db();
+        let client = ctx.app.sign_in("family_admin").await;
+        let deadline = std::time::Duration::from_secs(30);
+
+        let edit = tokio::time::timeout(
+            deadline,
+            client.patch(
+                &lot_path(ctx.holding, ctx.lot),
+                &form(&[("holding_lot[total_cost_basis]", "600")]),
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("the edit deadlocked on a pool of {max_connections}"));
+        assert_eq!(location(&edit), account_holdings_path(ctx.account));
+        assert_eq!(cost_basis(db, ctx.holding).await, Some(dec!(13.2)));
+
+        let unlock =
+            tokio::time::timeout(deadline, client.post(&unlock_path(ctx.holding, ctx.lot)))
+                .await
+                .unwrap_or_else(|_| panic!("the unlock deadlocked on a pool of {max_connections}"));
+        assert_eq!(location(&unlock), account_holdings_path(ctx.account));
+        assert_eq!(cost_basis(db, ctx.holding).await, Some(dec!(15.2)));
+    }
 }

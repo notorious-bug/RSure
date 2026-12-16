@@ -47,9 +47,25 @@ pub struct App {
 impl App {
     /// A fresh database with Sure's fixtures.
     pub async fn new() -> Self {
-        kernel::i18n::ensure_loaded();
         let db = crate::common::fixture_db().await;
-        let state = test_support::app_state(&db);
+        Self::over(db, None)
+    }
+
+    /// Like [`App::new`], with the application's pool limited to `max_connections`: the test
+    /// database's pool is kept for the test's own reads.
+    pub async fn with_max_connections(max_connections: u32) -> Self {
+        let db = crate::common::fixture_db().await;
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(max_connections)
+            .connect_with((*db.connect_options()).clone())
+            .await
+            .expect("a limited pool over the test database");
+        Self::over(db, Some(pool))
+    }
+
+    fn over(db: TestDb, pool: Option<Db>) -> Self {
+        kernel::i18n::ensure_loaded();
+        let state = test_support::app_state(pool.as_ref().unwrap_or(&db));
         let router = ui::context::layer(feat_investments::routes(), &state).layer(
             axum::middleware::from_fn_with_state(state.clone(), kernel::localize::localize),
         );

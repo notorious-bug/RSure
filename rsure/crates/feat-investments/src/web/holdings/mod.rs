@@ -2,8 +2,10 @@
 //! holding drawer, and the cost-basis, remap and reset actions.
 //!
 //! Sure's role and sharing checks are dropped (RSure is single-user). `sync_prices` is out of scope
-//! (no price provider until WS-30) and is not routed. Every write restates the account through
-//! `kernel::sync::request`, which is where Sure's `Balance::Materializer` call is owned here.
+//! (no price provider until WS-30) and is not routed. A remap and a reset change the holdings and
+//! restate them in one transaction under the account lock (`restate::Restating`), and ask for the
+//! sync that brings the balances up to date, which is where Sure's `Balance::Materializer` call is
+//! owned here. The other writes only ask for the sync.
 
 pub mod views;
 
@@ -27,6 +29,7 @@ use uuid::Uuid;
 
 use crate::engine::current_for_investment_accounts::current_holdings;
 use crate::holding::{Holding, preload_avg_costs};
+use crate::restate::Restating;
 use crate::security::{self, NewSecurity};
 use crate::web::lots::{account_path_with_tab, redirect_with_flash};
 
@@ -327,7 +330,7 @@ async fn remap_security(
     Form(fields): Form<HashMap<String, String>>,
 ) -> Result<Response, Failure> {
     let db = &state.db;
-    let mut holding = holding_in_family(db, current.family.id, id).await?;
+    let holding = holding_in_family(db, current.family.id, id).await?;
     let account_id = holding.row.account_id;
     let target = account_holdings_path(account_id);
     let parsed =
@@ -372,13 +375,20 @@ async fn remap_security(
     .await
     .map_err(internal)?;
 
+    // The remap and the restatement with the new security's prices commit together under the
+    // account row lock, taken first as a sync and a lot edit take it.
+    let mut restating = Restating::begin(db, account_id, family_today(&current.family))
+        .await
+        .map_err(internal)?;
     holding
-        .remap_security(db, new_security_id)
+        .remap_security_in(restating.conn(), new_security_id)
         .await
         .map_err(internal)?;
-    kernel::sync::request(db, account_id, None)
+    restating
+        .restate(&[new_security_id])
         .await
         .map_err(internal)?;
+    restating.commit().await.map_err(internal)?;
 
     let flash = Flash::notice(kernel::i18n::t("holdings.remap_security.success"));
     Ok(redirect_with_flash_for(jar, &headers, &target, &flash))
@@ -394,18 +404,31 @@ async fn reset_security(
     Path(id): Path<Uuid>,
 ) -> Result<Response, Failure> {
     let db = &state.db;
-    let mut holding = holding_in_family(db, current.family.id, id).await?;
+    let holding = holding_in_family(db, current.family.id, id).await?;
     let account_id = holding.row.account_id;
     let reset = holding.row.provider_security_id.is_some();
+    let security_ids: Vec<Uuid> = [
+        Some(holding.row.security_id),
+        holding.row.provider_security_id,
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+
+    // The reset and the restatement of both securities, as a remap restates its target, commit
+    // together under the account row lock, so the lots and holdings each takes back match before
+    // the next sync.
+    let mut restating = Restating::begin(db, account_id, family_today(&current.family))
+        .await
+        .map_err(internal)?;
     holding
-        .reset_security_to_provider(db)
+        .reset_security_to_provider_in(restating.conn())
         .await
         .map_err(internal)?;
     if reset {
-        kernel::sync::request(db, account_id, None)
-            .await
-            .map_err(internal)?;
+        restating.restate(&security_ids).await.map_err(internal)?;
     }
+    restating.commit().await.map_err(internal)?;
     let flash = Flash::notice(kernel::i18n::t("holdings.reset_security.success"));
     let target = account_holdings_path(account_id);
     Ok(redirect_with_flash_for(jar, &headers, &target, &flash))

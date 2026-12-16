@@ -1,8 +1,10 @@
 //! `Holding::Materializer`: turns the calculators' output into the persisted holdings, lots and
 //! disposals of an account, and hands the balance sync the non-cash value of each date.
 //!
-//! The calculators only read. Every write of one run happens in one transaction after the
-//! calculation, so a run that fails leaves the account's rows as they were.
+//! The calculators only read. A run takes the account's row lock first, then reads and writes on
+//! one connection in one transaction, so a run that fails leaves the account's rows as they were.
+//! The `_in` entry points run on a caller's transaction, which lets an edit and its restatement
+//! commit together; the pool entry points open their own.
 
 use std::collections::{HashMap, HashSet};
 
@@ -17,7 +19,7 @@ use sqlx::{PgConnection, Postgres, QueryBuilder};
 use uuid::Uuid;
 
 use super::cost_basis_reconciler::{ExistingHolding, reconcile};
-use super::cost_book::{CalcInputs, CalculationResult, CostBook, load_inputs, ratio_of};
+use super::cost_book::{CalcInputs, CalculationResult, CostBook, load_inputs_in, ratio_of};
 use super::forward_calculator::ForwardCalculator;
 use super::holding_data::HoldingData;
 use super::holding_lots::{self, DisposalRow, LotRow};
@@ -52,6 +54,15 @@ pub async fn materialize_account(
         .await?;
     let today = family.local_date(at);
 
+    let strategy = strategy_in(&mut *db.acquire().await?, account_id).await?;
+
+    materialize_holdings(db, account_id, strategy, today, None).await?;
+    holdings_values(db, account_id).await
+}
+
+/// The strategy an account is materialized with: reverse when it has a provider link (an
+/// `AccountProvider`, a Plaid or a SimpleFIN account), forward otherwise (`Account#linked?`).
+pub async fn strategy_in(conn: &mut PgConnection, account_id: Uuid) -> sqlx::Result<Strategy> {
     let linked: bool = sqlx::query_scalar(
         "SELECT (EXISTS (SELECT 1 FROM account_providers ap WHERE ap.account_id = a.id) \
            OR EXISTS (SELECT 1 FROM plaid_accounts pa WHERE pa.id = a.plaid_account_id) \
@@ -59,16 +70,13 @@ pub async fn materialize_account(
          FROM accounts a WHERE a.id = $1",
     )
     .bind(account_id)
-    .fetch_one(db)
+    .fetch_one(conn)
     .await?;
-    let strategy = if linked {
+    Ok(if linked {
         Strategy::Reverse
     } else {
         Strategy::Forward
-    };
-
-    materialize_holdings(db, account_id, strategy, today, None).await?;
-    holdings_values(db, account_id).await
+    })
 }
 
 /// The non-cash value of each date the account has a holding on, converted to the account's
@@ -130,8 +138,60 @@ where
     B: CostBook,
     F: FnMut(CostBasisMethod) -> B,
 {
-    let inputs = load_inputs(
-        db,
+    let mut tx = db.begin().await?;
+    let holdings = materialize_holdings_with_books_in(
+        &mut tx,
+        account_id,
+        strategy,
+        today,
+        security_ids,
+        new_book,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(holdings)
+}
+
+/// [`materialize_holdings`] inside the caller's transaction, on its connection: the account row is
+/// locked first, then everything is read through the connection, so the run sees what the
+/// transaction has already written (a remap, a lot's new cost) and the writes commit or roll back
+/// with it. Nothing here takes a second pool connection, which a transaction holding the account
+/// lock could not wait on.
+pub async fn materialize_holdings_in(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    strategy: Strategy,
+    today: NaiveDate,
+    security_ids: Option<&[Uuid]>,
+) -> sqlx::Result<Vec<HoldingData>> {
+    materialize_holdings_with_books_in(
+        conn,
+        account_id,
+        strategy,
+        today,
+        security_ids,
+        LotBook::new,
+    )
+    .await
+}
+
+/// [`materialize_holdings_in`] with the calculators' cost books built by `new_book`.
+pub async fn materialize_holdings_with_books_in<B, F>(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    strategy: Strategy,
+    today: NaiveDate,
+    security_ids: Option<&[Uuid]>,
+    new_book: F,
+) -> sqlx::Result<Vec<HoldingData>>
+where
+    B: CostBook,
+    F: FnMut(CostBasisMethod) -> B,
+{
+    // The lock comes before any read, so the calculation is of the rows the writes will replace.
+    holding_lots::lock_account(conn, account_id).await?;
+    let inputs = load_inputs_in(
+        conn,
         account_id,
         today,
         strategy == Strategy::Reverse,
@@ -143,16 +203,14 @@ where
             ForwardCalculator::new(&inputs, security_ids, today, new_book).calculate()
         }
         Strategy::Reverse => {
-            let snapshot = PortfolioSnapshot::load(db, account_id).await?;
+            let snapshot = PortfolioSnapshot::load_in(conn, account_id).await?;
             ReverseCalculator::new(&inputs, &snapshot, security_ids, today, new_book).calculate()
         }
     };
 
-    let mut tx = db.begin().await?;
     let costed = costed_security_ids(&result);
-    let lookups = Lookups::load(&mut tx, account_id, &costed).await?;
+    let lookups = Lookups::load(conn, account_id, &costed).await?;
     let persist = Persist {
-        db,
         inputs: &inputs,
         result: &result,
         lookups: &lookups,
@@ -161,25 +219,24 @@ where
         today,
     };
 
-    persist.persist_holdings(&mut tx, &result.holdings).await?;
-    persist.persist_lots(&mut tx).await?;
+    persist.persist_holdings(conn, &result.holdings).await?;
+    persist.persist_lots(conn).await?;
 
     if strategy == Strategy::Forward && security_ids.is_none() {
-        purge_stale_holdings(&mut tx, &inputs).await?;
+        purge_stale_holdings(conn, &inputs).await?;
     }
 
     // Clean up only calculated holdings that are directly shadowed by a provider snapshot
     // on the same date and security (in any currency). Historical calculated rows for provider-linked
     // securities are still needed to derive sane balance charts between sync snapshots.
-    cleanup_shadowed_calculated_holdings(&mut tx, account_id).await?;
+    cleanup_shadowed_calculated_holdings(conn, account_id).await?;
 
     // Also remove non-provider rows on the provider's latest snapshot date for securities
     // that appear in the provider snapshot. The provider snapshot is authoritative for
     // those securities on that day, even when it is denominated in a different currency
     // than the account or the reverse-calculated holdings.
-    cleanup_stale_calculated_rows_on_latest_provider_snapshot(&mut tx, account_id).await?;
+    cleanup_stale_calculated_rows_on_latest_provider_snapshot(conn, account_id).await?;
 
-    tx.commit().await?;
     Ok(result.holdings)
 }
 
@@ -315,7 +372,6 @@ impl Existing {
 
 /// Everything one materialization's writes need.
 struct Persist<'a> {
-    db: &'a Db,
     inputs: &'a CalcInputs,
     result: &'a CalculationResult,
     lookups: &'a Lookups,
@@ -394,7 +450,9 @@ impl Persist<'_> {
                 if preserve_existing {
                     without_cost.push(upsert(None));
                 } else {
-                    let carried = self.carry_forward_provider_cost_basis(holding).await?;
+                    let carried = self
+                        .carry_forward_provider_cost_basis(&mut *conn, holding)
+                        .await?;
                     let existing_basis = existing.and_then(|row| row.cost_basis);
                     match carried {
                         Some(carried)
@@ -525,6 +583,7 @@ impl Persist<'_> {
     /// none, or when no rate converts it.
     async fn carry_forward_provider_cost_basis(
         &self,
+        conn: &mut PgConnection,
         holding: &HoldingData,
     ) -> sqlx::Result<Option<Decimal>> {
         let Some(snapshots) = self.lookups.provider_costs.get(&holding.security_id) else {
@@ -546,7 +605,7 @@ impl Persist<'_> {
         }
 
         match Money::new(cost_basis, snap_currency)
-            .exchange_to(self.db, &holding.currency, *snap_date, None)
+            .exchange_to_in(conn, &holding.currency, *snap_date, None)
             .await
         {
             Ok(money) => Ok(Some(money.amount())),

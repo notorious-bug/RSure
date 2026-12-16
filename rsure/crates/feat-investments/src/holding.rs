@@ -15,6 +15,7 @@ use kernel::models::{Holding as Row, HoldingLot, SecuritySplit};
 use kernel::money::{ExchangeError, Money, round};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
+use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::engine::cost_basis_reconciler::{self, ExistingHolding};
@@ -183,6 +184,15 @@ impl Holding {
         let row: Row = sqlx::query_as("SELECT * FROM holdings WHERE id = $1")
             .bind(id)
             .fetch_one(db)
+            .await?;
+        Ok(Holding::from_row(row))
+    }
+
+    /// [`Holding::find`] on the caller's connection, inside its transaction.
+    pub async fn find_in(conn: &mut PgConnection, id: Uuid) -> sqlx::Result<Holding> {
+        let row: Row = sqlx::query_as("SELECT * FROM holdings WHERE id = $1")
+            .bind(id)
+            .fetch_one(conn)
             .await?;
         Ok(Holding::from_row(row))
     }
@@ -434,13 +444,20 @@ impl Holding {
 
     /// `provider_cost_position?`: whether the latest row of the position holds a provider's cost.
     pub async fn provider_cost_position(&self, db: &Db) -> sqlx::Result<bool> {
+        self.provider_cost_position_in(&mut *db.acquire().await?)
+            .await
+    }
+
+    /// [`Holding::provider_cost_position`] on the caller's connection, inside its transaction, so a
+    /// check made under the account lock reads the rows as that transaction sees them.
+    pub async fn provider_cost_position_in(&self, conn: &mut PgConnection) -> sqlx::Result<bool> {
         let latest: Option<Row> = sqlx::query_as(
             "SELECT * FROM holdings WHERE account_id = $1 AND security_id = $2 \
              ORDER BY date DESC, id ASC LIMIT 1",
         )
         .bind(self.row.account_id)
         .bind(self.row.security_id)
-        .fetch_optional(db)
+        .fetch_optional(conn)
         .await?;
         Ok(latest.is_some_and(|latest| {
             let latest = Holding::from_row(latest);
@@ -505,9 +522,25 @@ impl Holding {
         if new_security == self.row.security_id {
             return Ok(());
         }
+        let mut tx = db.begin().await?;
+        self.remap_security_in(&mut tx, new_security).await?;
+        tx.commit().await?;
+        self.reload_after_remap(db).await
+    }
+
+    /// [`Holding::remap_security`]'s change on the caller's connection, inside its transaction, which
+    /// owns the commit (and the account lock and the restatement that go with it). This instance is
+    /// left as it was loaded; reload it once the transaction has committed.
+    pub async fn remap_security_in(
+        &self,
+        conn: &mut PgConnection,
+        new_security: Uuid,
+    ) -> sqlx::Result<()> {
+        if new_security == self.row.security_id {
+            return Ok(());
+        }
         let old_security = self.row.security_id;
         let account = self.row.account_id;
-        let mut tx = db.begin().await?;
 
         // (date, currency) pairs where the new security already has holdings. Currency must match to merge.
         let collisions: HashSet<(NaiveDate, String)> = sqlx::query_as::<_, (NaiveDate, String)>(
@@ -517,7 +550,7 @@ impl Holding {
         .bind(account)
         .bind(new_security)
         .bind(old_security)
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut *conn)
         .await?
         .into_iter()
         .collect();
@@ -527,7 +560,7 @@ impl Holding {
         )
         .bind(account)
         .bind(old_security)
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut *conn)
         .await?;
 
         for holding in old_rows {
@@ -540,7 +573,7 @@ impl Holding {
                 .bind(new_security)
                 .bind(holding.date)
                 .bind(&holding.currency)
-                .fetch_one(&mut *tx)
+                .fetch_one(&mut *conn)
                 .await?;
 
                 let merged_qty = existing.qty + holding.qty;
@@ -596,11 +629,11 @@ impl Holding {
                 .bind(external_id)
                 .bind(provider_security_id)
                 .bind(account_provider_id)
-                .execute(&mut *tx)
+                .execute(&mut *conn)
                 .await?;
                 sqlx::query("DELETE FROM holdings WHERE id = $1")
                     .bind(holding.id)
-                    .execute(&mut *tx)
+                    .execute(&mut *conn)
                     .await?;
             } else {
                 sqlx::query(
@@ -610,43 +643,56 @@ impl Holding {
                 .bind(holding.id)
                 .bind(old_security)
                 .bind(new_security)
-                .execute(&mut *tx)
+                .execute(&mut *conn)
                 .await?;
             }
         }
 
-        move_trades(&mut tx, account, old_security, new_security).await?;
-        let (derived, opening) = lot_ids(&mut tx, account, old_security, None).await?;
-        holding_lots::move_lots(&mut tx, &derived, &opening, new_security).await?;
+        move_trades(&mut *conn, account, old_security, new_security).await?;
+        let (derived, opening) = lot_ids(&mut *conn, account, old_security, None).await?;
+        holding_lots::move_lots(&mut *conn, &derived, &opening, new_security).await?;
 
-        tx.commit().await?;
-        self.reload_after_remap(db).await
+        Ok(())
     }
 
     /// `reset_security_to_provider!`: moves the holdings, trades and opening lots remapped from the
     /// provider's security back to it. Does nothing when the holding was not remapped.
     pub async fn reset_security_to_provider(&mut self, db: &Db) -> sqlx::Result<()> {
-        let Some(original) = self.row.provider_security_id else {
+        let mut tx = db.begin().await?;
+        if !self.reset_security_to_provider_in(&mut tx).await? {
             return Ok(());
+        }
+        tx.commit().await?;
+        self.reload(db).await
+    }
+
+    /// [`Holding::reset_security_to_provider`]'s change on the caller's connection, inside its
+    /// transaction, which owns the commit (and the account lock and the restatement that go with
+    /// it). Whether anything was reset; this instance is left as it was loaded.
+    pub async fn reset_security_to_provider_in(
+        &self,
+        conn: &mut PgConnection,
+    ) -> sqlx::Result<bool> {
+        let Some(original) = self.row.provider_security_id else {
+            return Ok(false);
         };
         let exists: bool =
             sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM securities WHERE id = $1)")
                 .bind(original)
-                .fetch_one(db)
+                .fetch_one(&mut *conn)
                 .await?;
         if !exists {
-            return Ok(());
+            return Ok(false);
         }
 
         let account = self.row.account_id;
         let current = self.row.security_id;
-        let mut tx = db.begin().await?;
 
         // Moves the trades back. Trades that were already in the original security move too; Sure
         // accepts that limit for this rare edge.
-        move_trades(&mut tx, account, current, original).await?;
-        let (derived, opening) = lot_ids(&mut tx, account, current, Some(original)).await?;
-        holding_lots::move_lots(&mut tx, &derived, &opening, original).await?;
+        move_trades(&mut *conn, account, current, original).await?;
+        let (derived, opening) = lot_ids(&mut *conn, account, current, Some(original)).await?;
+        holding_lots::move_lots(&mut *conn, &derived, &opening, original).await?;
 
         let remapped: Vec<Uuid> = sqlx::query_scalar(
             "SELECT id FROM holdings WHERE account_id = $1 AND security_id = $2 \
@@ -655,7 +701,7 @@ impl Holding {
         .bind(account)
         .bind(current)
         .bind(original)
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut *conn)
         .await?;
         for id in remapped {
             sqlx::query(
@@ -664,12 +710,10 @@ impl Holding {
             )
             .bind(id)
             .bind(original)
-            .execute(&mut *tx)
+            .execute(&mut *conn)
             .await?;
         }
-
-        tx.commit().await?;
-        self.reload(db).await
+        Ok(true)
     }
 
     /// The reload after a remap: a holding the merge removed has no row to reload, which Sure
@@ -1325,7 +1369,7 @@ async fn load_cutoff(db: &Db, entry_id: Uuid) -> sqlx::Result<Cutoff> {
 
 /// Moves the account's trades in `from` to `to`.
 async fn move_trades(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    conn: &mut PgConnection,
     account: Uuid,
     from: Uuid,
     to: Uuid,
@@ -1337,7 +1381,7 @@ async fn move_trades(
     .bind(account)
     .bind(from)
     .bind(to)
-    .execute(&mut **tx)
+    .execute(&mut *conn)
     .await?;
     Ok(())
 }
@@ -1345,7 +1389,7 @@ async fn move_trades(
 /// The lot ids of the account's position in `security`: the derived lots (bought by a trade) and the
 /// opening lots. With `origin`, only the opening lots that came from that origin security.
 async fn lot_ids(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    conn: &mut PgConnection,
     account: Uuid,
     security: Uuid,
     origin: Option<Uuid>,
@@ -1356,7 +1400,7 @@ async fn lot_ids(
     )
     .bind(account)
     .bind(security)
-    .fetch_all(&mut **tx)
+    .fetch_all(&mut *conn)
     .await?;
     let opening: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id FROM holding_lots WHERE account_id = $1 AND security_id = $2 \
@@ -1365,7 +1409,7 @@ async fn lot_ids(
     .bind(account)
     .bind(security)
     .bind(origin)
-    .fetch_all(&mut **tx)
+    .fetch_all(&mut *conn)
     .await?;
     Ok((derived, opening))
 }

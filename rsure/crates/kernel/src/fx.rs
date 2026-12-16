@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 use chrono::{Duration, NaiveDate};
 use rust_decimal::Decimal;
+use sqlx::{Executor, PgConnection, Postgres};
 
 use crate::db::Db;
 use crate::models::ExchangeRate;
@@ -35,6 +36,29 @@ pub async fn find_rate(
     to: &str,
     date: NaiveDate,
 ) -> sqlx::Result<Option<ExchangeRate>> {
+    find_rate_on(db, from, to, date).await
+}
+
+/// [`find_rate`] on the caller's connection, so a caller inside a transaction reads through it and
+/// takes no second connection from the pool.
+pub async fn find_rate_in(
+    conn: &mut PgConnection,
+    from: &str,
+    to: &str,
+    date: NaiveDate,
+) -> sqlx::Result<Option<ExchangeRate>> {
+    find_rate_on(conn, from, to, date).await
+}
+
+async fn find_rate_on<'e, E>(
+    executor: E,
+    from: &str,
+    to: &str,
+    date: NaiveDate,
+) -> sqlx::Result<Option<ExchangeRate>>
+where
+    E: Executor<'e, Database = Postgres>,
+{
     sqlx::query_as(
         "SELECT * FROM exchange_rates
          WHERE from_currency = $1 AND to_currency = $2 AND rate > 0
@@ -45,13 +69,25 @@ pub async fn find_rate(
     .bind(to)
     .bind(date - Duration::days(NEAREST_RATE_LOOKBACK_DAYS))
     .bind(date)
-    .fetch_optional(db)
+    .fetch_optional(executor)
     .await
 }
 
 /// [`find_rate`]'s rate; this is the seam conversions use.
 pub async fn rate(db: &Db, from: &str, to: &str, date: NaiveDate) -> sqlx::Result<Option<Decimal>> {
     Ok(find_rate(db, from, to, date).await?.map(|row| row.rate))
+}
+
+/// [`rate`] on the caller's connection; see [`find_rate_in`].
+pub async fn rate_in(
+    conn: &mut PgConnection,
+    from: &str,
+    to: &str,
+    date: NaiveDate,
+) -> sqlx::Result<Option<Decimal>> {
+    Ok(find_rate_in(conn, from, to, date)
+        .await?
+        .map(|row| row.rate))
 }
 
 /// Converts `money` into `to` on `date` at the stored rate; see [`Money::exchange_to`].
