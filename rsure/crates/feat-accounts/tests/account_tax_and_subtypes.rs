@@ -1,9 +1,10 @@
 //! Sure's `test/models/account_test.rb` cases on an account's tax treatment, its subtype labels and
-//! its accountable display names. Depository carries the shared constants this crate owns; the
-//! investment cases (Sure's `Investment` subtypes) belong to the investments workstream.
+//! its accountable display names. The investment cases read the subtype table this crate keeps for
+//! `Investment`; `feat-investments` tests that table against its own.
 
 use feat_accounts::accountable::{self, TaxTreatment};
 use kernel::models::AccountableType;
+use ui::i18n::t;
 
 fn locale() {
     kernel::i18n::ensure_loaded();
@@ -114,5 +115,54 @@ fn accountable_display_names_expose_singular_and_group_contexts() {
     assert_eq!(
         accountable::display_name(AccountableType::Depository),
         "Cash"
+    );
+}
+
+/// Sure: test/models/account_test.rb: "tax_treatment delegates to accountable for Investment"
+#[test]
+fn tax_treatment_delegates_to_accountable_for_investment() {
+    locale();
+    let treatment = accountable::tax_treatment(AccountableType::Investment, Some("401k"));
+
+    assert_eq!(treatment, Some(TaxTreatment::TaxDeferred));
+    assert_eq!(
+        treatment.map(TaxTreatment::label),
+        Some(t("accounts.tax_treatments.tax_deferred"))
+    );
+}
+
+/// Sure: test/models/account_test.rb: "tax_advantaged? returns true for tax-advantaged accounts"
+#[test]
+fn tax_advantaged_returns_true_for_tax_advantaged_accounts() {
+    locale();
+    let treatment = accountable::tax_treatment(AccountableType::Investment, Some("401k"));
+
+    assert!(accountable::tax_advantaged(treatment));
+    assert!(!accountable::taxable(treatment));
+}
+
+/// Sure: test/models/account_test.rb: "tax_advantaged? returns false for taxable accounts"
+#[test]
+fn tax_advantaged_returns_false_for_taxable_accounts() {
+    locale();
+    let treatment = accountable::tax_treatment(AccountableType::Investment, Some("brokerage"));
+
+    assert!(!accountable::tax_advantaged(treatment));
+    assert!(accountable::taxable(treatment));
+}
+
+/// An investment with no subtype, or one the table does not know, reads as taxable, as Sure's
+/// `SUBTYPES.dig(subtype, :tax_treatment) || :taxable` does.
+#[test]
+fn investment_without_a_known_subtype_is_taxable() {
+    locale();
+
+    assert_eq!(
+        accountable::tax_treatment(AccountableType::Investment, None),
+        Some(TaxTreatment::Taxable)
+    );
+    assert_eq!(
+        accountable::tax_treatment(AccountableType::Investment, Some("not_a_subtype")),
+        Some(TaxTreatment::Taxable)
     );
 }
