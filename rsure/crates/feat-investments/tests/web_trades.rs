@@ -7,7 +7,7 @@ mod trade_web_support;
 use axum::http::StatusCode;
 use kernel::test_support::identify;
 use trade_web_support::{
-    SignedIn, body, flash_notice, form, has_text, location, status, sync_requests, texts,
+    SignedIn, body, count, flash_notice, form, has_text, location, status, sync_requests, texts,
 };
 
 /// Row counts the trade tests compare before and after a request (`assert_difference`).
@@ -629,4 +629,73 @@ async fn update_locks_saved_attributes() {
             .expect("trade row");
     assert!(trade_locks.get("qty").is_some());
     assert!(trade_locks.get("price").is_some());
+}
+
+/// Sure: test/controllers/trades_controller_test.rb: "a buy form submits one currency, the price's, which the fee follows"
+#[tokio::test]
+async fn a_buy_form_submits_one_currency_the_prices_which_the_fee_follows() {
+    let app = SignedIn::admin().await;
+
+    let response = app
+        .get(&format!(
+            "/trades/new?account_id={}&type=buy",
+            identify("investment")
+        ))
+        .await;
+
+    assert_eq!(status(&response), StatusCode::OK);
+    let html = body(response).await;
+    assert_eq!(count(&html, "select[name='model[currency]']"), 1);
+    assert!(
+        count(
+            &html,
+            "[data-money-field-currency-source-value] input[name='model[fee]']"
+        ) >= 1
+    );
+}
+
+/// Sure: test/controllers/trades_controller_test.rb: "the transfer account picker only offers accounts the member may write to"
+///
+/// The member half of Sure's test (the accounts a member may write to) is dropped: RSure is
+/// single-user, so the picker offers every family account. The account exclusions are kept.
+#[tokio::test]
+#[ignore = "the new trade form has no transfer account picker yet; it is a hidden input in Sure's withdrawal form"]
+async fn the_transfer_account_picker_only_offers_accounts_the_member_may_write_to() {
+    let app = SignedIn::admin().await;
+
+    let response = app
+        .get(&format!(
+            "/trades/new?account_id={}&type=withdrawal",
+            identify("investment")
+        ))
+        .await;
+
+    assert_eq!(status(&response), StatusCode::OK);
+    let html = body(response).await;
+    assert!(
+        count(
+            &html,
+            "input[type=hidden][name='model[transfer_account_id]']"
+        ) >= 1
+    );
+    assert!(
+        count(
+            &html,
+            &format!("[role=option][data-value='{}']", identify("depository"))
+        ) >= 1
+    );
+    assert_eq!(
+        count(
+            &html,
+            &format!("[role=option][data-value='{}']", identify("credit_card"))
+        ),
+        0
+    );
+    assert_eq!(
+        count(
+            &html,
+            &format!("[role=option][data-value='{}']", identify("connected"))
+        ),
+        0
+    );
 }
