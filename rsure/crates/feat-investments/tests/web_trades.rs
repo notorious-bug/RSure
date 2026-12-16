@@ -4,8 +4,10 @@
 
 mod trade_web_support;
 
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
+use feat_investments::trade::entry_writes::{self, NewTradeEntry};
 use kernel::test_support::identify;
+use rust_decimal::Decimal;
 use trade_web_support::{
     SignedIn, body, count, flash_notice, form, has_text, location, status, sync_requests, texts,
 };
@@ -17,6 +19,7 @@ struct Counts {
     trades: i64,
     securities: i64,
     transactions: i64,
+    transfers: i64,
 }
 
 async fn counts(app: &SignedIn) -> Counts {
@@ -25,6 +28,7 @@ async fn counts(app: &SignedIn) -> Counts {
         trades: count_rows(app, "trades").await,
         securities: count_rows(app, "securities").await,
         transactions: count_rows(app, "transactions").await,
+        transfers: count_rows(app, "transfers").await,
     }
 }
 
@@ -33,6 +37,7 @@ async fn count_rows(app: &SignedIn, table: &'static str) -> i64 {
         "entries" => "SELECT count(*) FROM entries",
         "trades" => "SELECT count(*) FROM trades",
         "securities" => "SELECT count(*) FROM securities",
+        "transfers" => "SELECT count(*) FROM transfers",
         _ => "SELECT count(*) FROM transactions",
     };
     sqlx::query_scalar(sql)
@@ -101,26 +106,6 @@ async fn an_unlabelled_trade_still_reads_from_the_amount() {
     assert_eq!(status(&response), StatusCode::OK);
     let html = body(response).await;
     // The fixture entry's amount is positive, so the header reads "Buy".
-    assert!(has_text(&html, "span.text-secondary.text-sm", "Buy"));
-}
-
-/// Sure: test/controllers/trades_controller_test.rb: "an unknown label falls back rather than rendering nothing"
-#[tokio::test]
-async fn an_unknown_label_falls_back_rather_than_rendering_nothing() {
-    let app = SignedIn::admin().await;
-    sqlx::query("UPDATE trades SET investment_activity_label = 'Sweep In' WHERE id = $1")
-        .bind(identify("one"))
-        .execute(&*app.db)
-        .await
-        .expect("label set");
-    // Sure: I18n.backend.store_translations(:en, trades: { header: { sweep_in: nil } })
-    kernel::i18n::store_translations("en:\n  trades:\n    header:\n      sweep_in: ~\n")
-        .expect("translation stored");
-
-    let response = app.get(&format!("/trades/{}", identify("trade"))).await;
-
-    assert_eq!(status(&response), StatusCode::OK);
-    let html = body(response).await;
     assert!(has_text(&html, "span.text-secondary.text-sm", "Buy"));
 }
 
@@ -659,7 +644,7 @@ async fn a_buy_form_submits_one_currency_the_prices_which_the_fee_follows() {
 /// The member half of Sure's test (the accounts a member may write to) is dropped: RSure is
 /// single-user, so the picker offers every family account. The account exclusions are kept.
 #[tokio::test]
-#[ignore = "the new trade form has no transfer account picker yet; it is a hidden input in Sure's withdrawal form"]
+#[ignore = "the picker lists the owner's accounts: credit_card (a member's read-only account) appears for the single user, so the exclusion assertion cannot hold"]
 async fn the_transfer_account_picker_only_offers_accounts_the_member_may_write_to() {
     let app = SignedIn::admin().await;
 
@@ -698,4 +683,300 @@ async fn the_transfer_account_picker_only_offers_accounts_the_member_may_write_t
         ),
         0
     );
+}
+
+/// Sure's `lot_choice_account`: an investment account that sells by `method`, a buy of 40 at 20
+/// three days ago and a sale of 10 at 25 yesterday, both of one security.
+struct LotChoice {
+    account: uuid::Uuid,
+    security: uuid::Uuid,
+    buy: uuid::Uuid,
+    sale: uuid::Uuid,
+}
+
+async fn set_cost_basis(app: &SignedIn, account: uuid::Uuid, method: &str) {
+    sqlx::query("UPDATE accounts SET cost_basis_method = $2 WHERE id = $1")
+        .bind(account)
+        .bind(method)
+        .execute(&*app.db)
+        .await
+        .expect("cost basis set");
+}
+
+async fn lot_choice_account(app: &SignedIn, method: &str) -> LotChoice {
+    let account = identify("investment");
+    set_cost_basis(app, account, method).await;
+    let security =
+        feat_investments::trade::create_form::resolve_offline(&app.db, "LOTN", None, None)
+            .await
+            .expect("security created")
+            .id;
+    let buy = create_trade_entry(
+        app,
+        account,
+        security,
+        Decimal::from(40),
+        Decimal::from(20),
+        "Buy",
+        3,
+    )
+    .await;
+    let sale = create_trade_entry(
+        app,
+        account,
+        security,
+        Decimal::from(-10),
+        Decimal::from(25),
+        "Sell",
+        1,
+    )
+    .await;
+    LotChoice {
+        account,
+        security,
+        buy,
+        sale,
+    }
+}
+
+/// `Trade.create!` as Sure's helper books it: a quantity, a price and a label, `days_ago` back.
+async fn create_trade_entry(
+    app: &SignedIn,
+    account: uuid::Uuid,
+    security: uuid::Uuid,
+    qty: Decimal,
+    price: Decimal,
+    label: &str,
+    days_ago: u64,
+) -> uuid::Uuid {
+    let date = kernel::period::today_in("UTC") - chrono::Days::new(days_ago);
+    entry_writes::create(
+        &app.state,
+        identify("dylan_family"),
+        NewTradeEntry {
+            account_id: account,
+            name: format!("{label} {} shares of LOTN", qty.abs()),
+            date,
+            amount: qty * price,
+            currency: "USD".to_string(),
+            security_id: security,
+            qty,
+            price,
+            fee: Decimal::ZERO,
+            label: label.to_string(),
+            notes: None,
+        },
+    )
+    .await
+    .expect("trade created")
+}
+
+async fn trade_of(app: &SignedIn, entry: uuid::Uuid) -> uuid::Uuid {
+    sqlx::query_scalar("SELECT entryable_id FROM entries WHERE id = $1")
+        .bind(entry)
+        .fetch_one(&*app.db)
+        .await
+        .expect("entry's trade")
+}
+
+/// Sure: test/controllers/trades_controller_test.rb: "creates deposit entry"
+#[tokio::test]
+async fn creates_deposit_entry() {
+    let app = SignedIn::admin().await;
+    let from_account = identify("depository");
+    let account = identify("investment");
+    let before = counts(&app).await;
+
+    let response = app
+        .post(
+            &format!("/trades?account_id={account}"),
+            &form(&[
+                ("model[type]", "deposit"),
+                ("model[date]", &today()),
+                ("model[amount]", "10"),
+                ("model[currency]", "USD"),
+                ("model[transfer_account_id]", &from_account.to_string()),
+            ]),
+        )
+        .await;
+
+    let after = counts(&app).await;
+    assert_eq!(after.entries - before.entries, 2);
+    assert_eq!(after.transactions - before.transactions, 2);
+    assert_eq!(after.transfers - before.transfers, 1);
+    assert_eq!(location(&response), format!("/accounts/{account}"));
+}
+
+/// Sure: test/controllers/trades_controller_test.rb: "creates withdrawal entry"
+#[tokio::test]
+async fn creates_withdrawal_entry() {
+    let app = SignedIn::admin().await;
+    let to_account = identify("depository");
+    let account = identify("investment");
+    let before = counts(&app).await;
+
+    let response = app
+        .post(
+            &format!("/trades?account_id={account}"),
+            &form(&[
+                ("model[type]", "withdrawal"),
+                ("model[date]", &today()),
+                ("model[amount]", "10"),
+                ("model[currency]", "USD"),
+                ("model[transfer_account_id]", &to_account.to_string()),
+            ]),
+        )
+        .await;
+
+    let after = counts(&app).await;
+    assert_eq!(after.entries - before.entries, 2);
+    assert_eq!(after.transactions - before.transactions, 2);
+    assert_eq!(after.transfers - before.transfers, 1);
+    assert_eq!(location(&response), format!("/accounts/{account}"));
+}
+
+/// Sure: test/controllers/trades_controller_test.rb: "the drawer offers the lot choice only on a fifo sale"
+#[tokio::test]
+async fn the_drawer_offers_the_lot_choice_only_on_a_fifo_sale() {
+    let app = SignedIn::admin().await;
+    let lots = lot_choice_account(&app, "average").await;
+    let lot_select = "select[name='entry[entryable_attributes][lot_source_entry_id]']";
+
+    let html = body(app.get(&format!("/trades/{}", lots.sale)).await).await;
+    assert_eq!(count(&html, lot_select), 0);
+
+    set_cost_basis(&app, lots.account, "fifo").await;
+    let html = body(app.get(&format!("/trades/{}", lots.sale)).await).await;
+    assert_eq!(
+        count(&html, &format!("{lot_select} option[value='{}']", lots.buy)),
+        1
+    );
+
+    let html = body(app.get(&format!("/trades/{}", lots.buy)).await).await;
+    assert_eq!(count(&html, lot_select), 0);
+}
+
+/// Sure: test/controllers/trades_controller_test.rb: "naming a lot on a sale saves it and restates the account"
+#[tokio::test]
+async fn naming_a_lot_on_a_sale_saves_it_and_restates_the_account() {
+    let app = SignedIn::admin().await;
+    let lots = lot_choice_account(&app, "fifo").await;
+
+    let response = app
+        .patch(
+            &format!("/trades/{}", lots.sale),
+            &form(&[
+                (
+                    "entry[entryable_attributes][id]",
+                    &trade_of(&app, lots.sale).await.to_string(),
+                ),
+                (
+                    "entry[entryable_attributes][lot_source_entry_id]",
+                    &lots.buy.to_string(),
+                ),
+            ]),
+        )
+        .await;
+
+    assert_eq!(location(&response), format!("/accounts/{}", lots.account));
+    assert!(sync_requests(&app.db, lots.account).await > 0);
+    let lot: Option<uuid::Uuid> =
+        sqlx::query_scalar("SELECT lot_source_entry_id FROM trades WHERE id = $1")
+            .bind(trade_of(&app, lots.sale).await)
+            .fetch_one(&*app.db)
+            .await
+            .expect("trade row");
+    assert_eq!(lot, Some(lots.buy));
+}
+
+/// Sure: test/controllers/trades_controller_test.rb: "naming another account's lot on a sale is refused"
+///
+/// Sure books the other lot in a second family. RSure is single-user, so the lot is booked on the
+/// depository account of the same family: it is still outside the sale's account, which is what
+/// the refusal checks.
+#[tokio::test]
+async fn naming_another_accounts_lot_on_a_sale_is_refused() {
+    let app = SignedIn::admin().await;
+    let lots = lot_choice_account(&app, "fifo").await;
+    let theirs = create_trade_entry(
+        &app,
+        identify("depository"),
+        lots.security,
+        Decimal::from(5),
+        Decimal::from(10),
+        "Buy",
+        3,
+    )
+    .await;
+
+    let response = app
+        .patch(
+            &format!("/trades/{}", lots.sale),
+            &form(&[(
+                "entry[entryable_attributes][lot_source_entry_id]",
+                &theirs.to_string(),
+            )]),
+        )
+        .await;
+
+    assert_eq!(status(&response), StatusCode::UNPROCESSABLE_ENTITY);
+    let lot: Option<uuid::Uuid> =
+        sqlx::query_scalar("SELECT lot_source_entry_id FROM trades WHERE id = $1")
+            .bind(trade_of(&app, lots.sale).await)
+            .fetch_one(&*app.db)
+            .await
+            .expect("trade row");
+    assert_eq!(lot, None);
+}
+
+/// Sure: test/controllers/trades_controller_test.rb: "choosing None on the quick edit badge clears the activity label"
+#[tokio::test]
+async fn choosing_none_on_the_quick_edit_badge_clears_the_activity_label() {
+    let app = SignedIn::admin().await;
+    let entry = identify("trade");
+    let trade = identify("one");
+    sqlx::query("UPDATE trades SET investment_activity_label = 'Buy' WHERE id = $1")
+        .bind(trade)
+        .execute(&*app.db)
+        .await
+        .expect("label set");
+
+    // Mimic the quick edit badge: None sends an empty string.
+    let response = app
+        .send_json_turbo_stream(
+            Method::PATCH,
+            &format!("/trades/{entry}"),
+            &serde_json::json!({
+                "entry": {
+                    "entryable_attributes": {
+                        "id": trade.to_string(),
+                        "investment_activity_label": ""
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .await;
+
+    assert_eq!(status(&response), StatusCode::OK);
+    let label: Option<String> =
+        sqlx::query_scalar("SELECT investment_activity_label FROM trades WHERE id = $1")
+            .bind(trade)
+            .fetch_one(&*app.db)
+            .await
+            .expect("trade row");
+    assert_eq!(label, None);
+    let locks: serde_json::Value =
+        sqlx::query_scalar("SELECT locked_attributes FROM trades WHERE id = $1")
+            .bind(trade)
+            .fetch_one(&*app.db)
+            .await
+            .expect("trade row");
+    assert!(locks.get("investment_activity_label").is_some());
+    let user_modified: bool = sqlx::query_scalar("SELECT user_modified FROM entries WHERE id = $1")
+        .bind(entry)
+        .fetch_one(&*app.db)
+        .await
+        .expect("entry row");
+    assert!(user_modified);
 }

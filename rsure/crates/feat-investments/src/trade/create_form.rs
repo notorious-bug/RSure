@@ -1,11 +1,13 @@
 //! Port of `app/models/trade/create_form.rb`: the entry the trades form creates. A buy or sell (and the
-//! sweeps and reinvestments), a dividend, an interest or fee payment, or an unlinked deposit or
-//! withdrawal.
+//! sweeps and reinvestments), a dividend, an interest or fee payment, or a deposit or withdrawal.
+//! A deposit or withdrawal that names a transfer account books a transfer, an unlinked one a
+//! transaction.
 //!
 //! A security is looked up on the exchange the combobox names, or created offline when no listed
 //! one matches. Provider lookups are not ported (WS-30), so the offline path is the only one.
 
 use chrono::NaiveDate;
+use feat_transfers::creator::{Creator, CreatorError};
 use kernel::db::Db;
 use kernel::i18n::t;
 use kernel::models::Security as SecurityRow;
@@ -52,9 +54,6 @@ pub fn security_trade_label(kind: &str) -> Option<&'static str> {
 pub enum Outcome {
     Created(Uuid),
     Invalid(Vec<String>),
-    /// A deposit or withdrawal with a transfer account books a transfer too. Transfers are WS-14's,
-    /// and feat-investments may not depend on feat-transfers.
-    LinkedTransferUnsupported,
 }
 
 /// Creates the entry the form describes, as `Trade::CreateForm#create` does.
@@ -91,10 +90,10 @@ pub async fn create(
             create_income(state, family_id, &input, sec, label, name, 1).await
         }
         "deposit" | "withdrawal" => {
-            if input.transfer_account_id.is_some() {
-                return Ok(Outcome::LinkedTransferUnsupported);
-            }
             let amount = input.amount.unwrap_or_default();
+            if let Some(other) = input.transfer_account_id {
+                return create_transfer(state, family_id, &input, other, amount).await;
+            }
             let signed = if input.kind == "deposit" {
                 -amount
             } else {
@@ -120,6 +119,29 @@ pub async fn create(
             Ok(Outcome::Created(entry_id))
         }
         _ => Ok(Outcome::Invalid(Vec::new())),
+    }
+}
+
+/// `Trade::CreateForm#create_transfer` with a transfer account: a withdrawal moves the money out of
+/// the trade's account, a deposit into it. The transfer is booked by feat-transfers' creator.
+async fn create_transfer(
+    state: &kernel::AppState,
+    family_id: Uuid,
+    input: &CreateInput,
+    other: Uuid,
+    amount: Decimal,
+) -> Result<Outcome, WriteError> {
+    let (source, destination) = if input.kind == "withdrawal" {
+        (input.account_id, other)
+    } else {
+        (other, input.account_id)
+    };
+    let creator = Creator::new(family_id, source, destination, input.date, amount);
+    match creator.create(&state.db).await {
+        Ok(view) => Ok(Outcome::Created(view.transfer.id)),
+        Err(CreatorError::AccountNotFound) => Err(WriteError::NotFound),
+        Err(CreatorError::Db(error)) => Err(WriteError::Db(error)),
+        Err(error) => Err(WriteError::Other(error.to_string())),
     }
 }
 

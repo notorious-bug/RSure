@@ -1032,6 +1032,7 @@ dependencies = [
  "chrono",
  "feat-accounts",
  "feat-entries",
+ "feat-transfers",
  "insta",
  "kernel",
  "rust_decimal",

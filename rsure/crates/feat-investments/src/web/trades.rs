@@ -22,9 +22,14 @@ use kernel::models::Entry;
 use kernel::models::Security as SecurityRow;
 use kernel::money::Money;
 use rust_decimal::Decimal;
+use ui::ds::controls::Toggle;
+use ui::ds::disclosure::Disclosure;
 use ui::ds::overlays::Dialog;
+use ui::ds::select::{Select, SelectItem};
 use ui::forms::{Field, FormBuilder};
+use ui::helpers::format_quantity;
 use ui::html::{Attrs, Html, escape};
+use ui::icons::icon_sized;
 use ui::money_field::MoneyField;
 use uuid::Uuid;
 
@@ -289,6 +294,7 @@ fn form_html(
     kind: &str,
     values: &FormValues,
     errors: &[String],
+    transfer_accounts: &[(Uuid, String)],
 ) -> Html {
     let account_id = account.as_ref().map(|(id, _)| *id);
     let currency = account
@@ -370,6 +376,17 @@ fn form_html(
         }
         inner.push_str(&amount.render().0);
     }
+    if matches!(kind, "deposit" | "withdrawal") {
+        // The other account of the transfer, offered when the member may write to it.
+        let items: Vec<SelectItem> = transfer_accounts
+            .iter()
+            .map(|(id, name)| SelectItem::new(id, name))
+            .collect();
+        let picker = Select::new(Some("model"), "transfer_account_id", items)
+            .label(&t("trades.form.account"))
+            .placeholder(&t("trades.form.account_prompt"));
+        inner.push_str(&picker.render().0);
+    }
     if matches!(kind, "buy" | "sell") {
         inner.push_str(
             &form
@@ -433,8 +450,18 @@ async fn new(
         },
         None => None,
     };
+    let transfer_accounts = match transfer_accounts(&state.db, current.family.id).await {
+        Ok(accounts) => accounts,
+        Err(error) => return internal(error),
+    };
     let body = dialog(
-        form_html(account, &kind, &FormValues::default(), &[]),
+        form_html(
+            account,
+            &kind,
+            &FormValues::default(),
+            &[],
+            &transfer_accounts,
+        ),
         false,
     );
     html_response(jar, StatusCode::OK, body)
@@ -506,16 +533,21 @@ async fn create(
                 amount,
                 date: Some(date),
             };
+            let transfer_accounts = match transfer_accounts(&state.db, current.family.id).await {
+                Ok(accounts) => accounts,
+                Err(error) => return internal(error),
+            };
             let body = dialog(
-                form_html(Some((account_id, currency)), &kind, &values, &errors),
+                form_html(
+                    Some((account_id, currency)),
+                    &kind,
+                    &values,
+                    &errors,
+                    &transfer_accounts,
+                ),
                 false,
             );
             html_response(jar, StatusCode::UNPROCESSABLE_ENTITY, body)
-        }
-        // A transfer booked on the other account is WS-14's Transfer::Creator; this crate may not
-        // depend on feat-transfers.
-        Ok(create_form::Outcome::LinkedTransferUnsupported) => {
-            StatusCode::NOT_IMPLEMENTED.into_response()
         }
         Err(error) => write_error(error),
     }
@@ -537,7 +569,320 @@ async fn show(
         Ok(record) => record,
         Err(error) => return internal(error),
     };
-    html_response(jar, StatusCode::OK, dialog(drawer_html(&record), true))
+    let content = match drawer_content(&state.db, &record).await {
+        Ok(content) => content,
+        Err(error) => return internal(error),
+    };
+    html_response(jar, StatusCode::OK, dialog(content, true))
+}
+
+/// The drawer's content, in Sure's order: the header, the protection indicator and the sections.
+async fn drawer_content(db: &Db, record: &TradeRecord) -> sqlx::Result<Html> {
+    let lots = record.lot_choices(db).await?;
+    let lot_options = lot_options(db, &lots).await?;
+    let unlock_path = unlock_trade_path(record.trade.id);
+    Ok(Html(format!(
+        "{}{}{}",
+        drawer_html(record).0,
+        protection_html(record, &unlock_path).0,
+        drawer_sections(record, &lot_options).0,
+    )))
+}
+
+/// `unlock_trade_path(trade)`.
+fn unlock_trade_path(trade_id: Uuid) -> String {
+    format!("/trades/{trade_id}/unlock")
+}
+
+/// The lot choices a sale may name, with the text its lot select shows: the date, quantity and
+/// price of each acquisition (`trades/show`'s `lot_option`).
+async fn lot_options(db: &Db, lots: &[Uuid]) -> sqlx::Result<Vec<(Uuid, String)>> {
+    let mut options = Vec::with_capacity(lots.len());
+    for lot in lots {
+        let (date, qty, price, currency): (
+            Option<NaiveDate>,
+            Decimal,
+            Option<Decimal>,
+            Option<String>,
+        ) = sqlx::query_as(
+            "SELECT e.date, t.qty, t.price, e.currency FROM entries e \
+             JOIN trades t ON t.id = e.entryable_id WHERE e.id = $1",
+        )
+        .bind(lot)
+        .fetch_one(db)
+        .await?;
+        let date = date
+            .map(|date| kernel::i18n::l_date(date, "%B %d, %Y"))
+            .unwrap_or_default();
+        let qty = format_quantity(qty, true);
+        let price = Money::new(
+            price.unwrap_or_default(),
+            currency.as_deref().unwrap_or("USD"),
+        )
+        .format();
+        let text = t_with(
+            "trades.show.lot_option",
+            &[("date", &date), ("qty", &qty), ("price", &price)],
+        );
+        options.push((*lot, text));
+    }
+    Ok(options)
+}
+
+/// The protection indicator (`entries/_protection_indicator`), in the turbo frame the stream
+/// replaces. It shows while a user edit or an import lock keeps the entry from sync, and not for
+/// an excluded entry.
+fn protection_html(record: &TradeRecord, unlock_path: &str) -> Html {
+    let entry = &record.entry;
+    let frame_id = escape(&format!("protection_entry_{}", entry.id));
+    let protected = (entry.user_modified || entry.import_locked) && !entry.excluded;
+    if !protected {
+        return Html(format!("<turbo-frame id=\"{frame_id}\"></turbo-frame>"));
+    }
+    let mut locked: Vec<String> = Vec::new();
+    for attributes in [&entry.locked_attributes, &record.trade.locked_attributes] {
+        if let Some(object) = attributes.as_ref().and_then(|value| value.as_object()) {
+            locked.extend(object.keys().cloned());
+        }
+    }
+    locked.sort();
+    locked.dedup();
+    let fields = if locked.is_empty() {
+        String::new()
+    } else {
+        let rows: String = locked
+            .iter()
+            .map(|field| format!("<li class=\"text-xs\">{}</li>", escape(field)))
+            .collect();
+        format!(
+            "<div class=\"px-3 py-2 space-y-2 bg-surface-inset rounded-lg\">\
+             <p class=\"text-sm font-medium\">{}</p><ul>{rows}</ul></div>",
+            escape(&t("entries.protection.locked_fields_label"))
+        )
+    };
+    Html(format!(
+        "<turbo-frame id=\"{frame_id}\">\
+         <details class=\"group shadow-border-xs bg-container rounded-xl mb-3 text-xs text-secondary\">\
+         <summary class=\"flex items-center justify-between gap-2 cursor-pointer px-3 py-2\">\
+         <div class=\"flex items-center gap-2\">{lock}<span class=\"font-medium uppercase\">{title}</span></div>\
+         {chevron}</summary>\
+         <div class=\"px-3 py-2 space-y-2\">\
+         <p class=\"text-sm\">{description}</p>{fields}\
+         <a href=\"{unlock}\" class=\"w-full flex items-center justify-center gap-2 px-3 py-2 text-sm font-medium rounded-lg border border-secondary text-primary hover:bg-surface-hover transition-colors\" data-turbo-method=\"post\" data-turbo-confirm=\"{confirm}\" data-turbo-frame=\"_top\">{unlock_icon}<span>{unlock_button}</span></a>\
+         </div></details></turbo-frame>",
+        lock = icon_sized("lock", "sm", "info").0,
+        title = escape(&t("entries.protection.title")),
+        chevron = icon_sized("chevron-down", "xs", "info").0,
+        description = escape(&t("entries.protection.description")),
+        unlock = escape(unlock_path),
+        confirm = escape(&t("entries.protection.unlock_confirm")),
+        unlock_icon = icon_sized("unlock", "sm", "text-primary").0,
+        unlock_button = escape(&t("entries.protection.unlock_button")),
+    ))
+}
+
+/// The drawer's sections (`trades/show`): the details, the lot choice, the notes and the settings.
+/// Each section submits its own form, as Sure's do, so one change saves on its own.
+fn drawer_sections(record: &TradeRecord, lots: &[(Uuid, String)]) -> Html {
+    let trade = &record.trade;
+    let entry = &record.entry;
+    let linked = entry.external_id.is_some();
+    let currency = entry.currency.clone().unwrap_or_else(|| "USD".to_string());
+    let qty = trade.qty.unwrap_or_default();
+    let entry_url = format!("/trades/{}", entry.id);
+    let entryable_id = trade.id.to_string();
+    let details_attrs = Attrs::new()
+        .set("data-controller", "auto-submit-form")
+        .set("class", "space-y-2");
+
+    // Details: the date, the amount or the side and quantity, the price and the fee.
+    let entry_form = FormBuilder::new("entry");
+    let nested = FormBuilder::new("entry[entryable_attributes]");
+    let mut details = String::new();
+    let mut date_field = Field::new()
+        .label(&t("trades.show.date_label"))
+        .value(entry.date.map(|date| date.to_string()).unwrap_or_default())
+        .attr("data-auto-submit-form-target", "auto");
+    if linked {
+        date_field = date_field.flag("disabled");
+    }
+    details.push_str(&entry_form.date_field("date", &date_field).0);
+    if qty.is_zero() {
+        let mut amount = MoneyField::new(&entry_form, "amount")
+            .label(&t("trades.show.amount_label"))
+            .default_currency(&currency)
+            .value_decimal(entry.amount.abs());
+        if linked {
+            amount = amount.disabled();
+        }
+        details.push_str(&amount.render().0);
+    } else {
+        let side = if qty.is_sign_positive() {
+            "outflow"
+        } else {
+            "inflow"
+        };
+        let mut nature = Field::new()
+            .label(&t("trades.show.type_label"))
+            .selected(side);
+        if linked {
+            nature = nature.flag("disabled");
+        }
+        details.push_str(
+            &entry_form
+                .select(
+                    "nature",
+                    &[
+                        (t("trades.show.buy").as_str(), "outflow"),
+                        (t("trades.show.sell").as_str(), "inflow"),
+                    ],
+                    &nature,
+                )
+                .0,
+        );
+        let mut quantity = Field::new()
+            .label(&t("trades.show.quantity_label"))
+            .value(qty.abs())
+            .attr("step", "any")
+            .attr("data-auto-submit-form-target", "auto");
+        if linked {
+            quantity = quantity.flag("disabled");
+        }
+        details.push_str(&nested.number_field("qty", &quantity).0);
+        let mut price = MoneyField::new(&nested, "price")
+            .label(&t("trades.show.cost_per_share_label"))
+            .default_currency(&currency)
+            .min(0)
+            .step("any")
+            .value_decimal(trade.price.unwrap_or_default());
+        if linked {
+            price = price.disabled();
+        }
+        details.push_str(&price.render().0);
+        let mut fee = MoneyField::new(&nested, "fee")
+            .label(&t("trades.show.fee_label"))
+            .default_currency(&currency)
+            .min(0)
+            .step("any")
+            .value_decimal(trade.fee);
+        if linked {
+            fee = fee.disabled();
+        }
+        details.push_str(&fee.render().0);
+    }
+    let detail_inner = format!(
+        "<input type=\"hidden\" name=\"entry[entryable_attributes][id]\" value=\"{entryable_id}\">{details}"
+    );
+    let details_form =
+        entry_form.form_with(&entry_url, "patch", &details_attrs, |_| Html(detail_inner));
+    let mut body = String::new();
+    body.push_str(
+        &Disclosure::new()
+            .title(&t("trades.show.details"))
+            .open(true)
+            .content(Html(format!(
+                "<div class=\"pb-4\">{}</div>",
+                details_form.0
+            )))
+            .render()
+            .0,
+    );
+
+    // The lot a sale draws from, offered on a fifo account only.
+    if !lots.is_empty() {
+        // `select` takes (label, value) pairs.
+        let choices: Vec<(String, String)> = lots
+            .iter()
+            .map(|(id, text)| (text.clone(), id.to_string()))
+            .collect();
+        let pairs: Vec<(&str, &str)> = choices
+            .iter()
+            .map(|(text, id)| (text.as_str(), id.as_str()))
+            .collect();
+        let stored = trade
+            .lot_source_entry_id
+            .map(|id| id.to_string())
+            .unwrap_or_default();
+        let lot_field = Field::new()
+            .label(&t("trades.show.lot_label"))
+            .include_blank_text(&t("trades.show.lot_oldest_first"))
+            .selected(stored)
+            .attr("data-auto-submit-form-target", "auto");
+        let lot_inner = format!(
+            "<input type=\"hidden\" name=\"entry[entryable_attributes][id]\" value=\"{entryable_id}\">{}",
+            nested.select("lot_source_entry_id", &pairs, &lot_field).0
+        );
+        let lot_form =
+            entry_form.form_with(&entry_url, "patch", &details_attrs, |_| Html(lot_inner));
+        body.push_str(&format!(
+            "<div class=\"mt-2 pb-4 px-3\">{}</div>",
+            lot_form.0
+        ));
+    }
+
+    // Additional: the note.
+    let note = entry.notes.clone().unwrap_or_default();
+    let note_field = Field::new()
+        .label(&t("trades.show.note_label"))
+        .placeholder(&t("trades.show.note_placeholder"))
+        .value(note)
+        .attr("rows", "5")
+        .attr("data-auto-submit-form-target", "auto");
+    let note_form = entry_form.form_with(&entry_url, "patch", &details_attrs, |_| {
+        Html(entry_form.textarea("notes", &note_field).0)
+    });
+    body.push_str(
+        &Disclosure::new()
+            .title(&t("trades.show.additional"))
+            .content(Html(format!("<div class=\"pb-4\">{}</div>", note_form.0)))
+            .render()
+            .0,
+    );
+
+    // Settings: exclusion from analytics, and the delete.
+    let exclude = Toggle::new("entry_excluded")
+        .name("entry[excluded]")
+        .checked_value("1")
+        .unchecked_value("0")
+        .checked(entry.excluded)
+        .attr("data-auto-submit-form-target", "auto")
+        .render()
+        .0;
+    let exclude_form = entry_form.form_with(&entry_url, "patch", &details_attrs, |_| {
+        Html(format!(
+            "<div class=\"flex cursor-pointer items-center gap-2 justify-between\">\
+             <div class=\"text-sm space-y-1\"><h4 class=\"text-primary\">{}</h4>\
+             <p class=\"text-secondary\">{}</p></div>{exclude}</div>",
+            escape(&t("trades.show.exclude_title")),
+            escape(&t("trades.show.exclude_subtitle")),
+        ))
+    });
+    let delete_form = FormBuilder::bare().form_with(
+        &entry_url,
+        "delete",
+        &Attrs::new().set("class", "flex items-center justify-between gap-2 p-3"),
+        |_| {
+            Html(format!(
+                "<div class=\"text-sm space-y-1\"><h4 class=\"text-primary\">{}</h4>\
+                 <p class=\"text-secondary\">{}</p></div>\
+                 <button type=\"submit\" class=\"rounded-lg px-3 py-2 text-red-500 text-sm font-medium border border-secondary\" data-turbo-confirm=\"true\">{}</button>",
+                escape(&t("trades.show.delete_title")),
+                escape(&t("trades.show.delete_subtitle")),
+                escape(&t("trades.show.delete")),
+            ))
+        },
+    );
+    body.push_str(
+        &Disclosure::new()
+            .title(&t("trades.show.settings"))
+            .content(Html(format!(
+                "<div class=\"pb-4\">{}{}</div>",
+                exclude_form.0, delete_form.0
+            )))
+            .render()
+            .0,
+    );
+    Html(body)
 }
 
 /// The drawer's header: the activity, the amount, the currency and the date (`trades/_header`).
@@ -573,7 +918,7 @@ fn drawer_html(record: &TradeRecord) -> Html {
          <h3 class=\"font-medium\"><span class=\"text-2xl text-primary privacy-sensitive\">{}</span> \
          <span class=\"text-lg text-secondary\">{}</span></h3>\
          <span class=\"text-sm text-secondary\">{}</span></header></div>",
-        escape(&format!("entry_{}_header", record.entry.id)),
+        escape(&format!("header_entry_{}", record.entry.id)),
         escape(&activity),
         escape(&record.entry.amount.abs().to_string()),
         escape(record.entry.currency.as_deref().unwrap_or("")),
@@ -609,12 +954,45 @@ async fn update(
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     };
     match entry_writes::update(&state, current.family.id, id, next).await {
+        Ok(()) if wants_turbo_stream(&headers) => match turbo_refresh(&state.db, id).await {
+            Ok(response) => response,
+            Err(error) => internal(error),
+        },
         Ok(()) => {
             let flash = Flash::notice(t("entries.update.success"));
             redirect_with_flash(jar, &flash, &account_path(entry.account_id))
         }
         Err(error) => write_error(error),
     }
+}
+
+/// Whether the request takes a Turbo Stream reply (the quick-edit badge and the drawer's sections).
+fn wants_turbo_stream(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.contains("text/vnd.turbo-stream.html"))
+}
+
+/// The Turbo Stream reply to an update: the header and the protection indicator are replaced with
+/// their state after the save (`trades#update`'s `turbo_stream.replace` calls).
+async fn turbo_refresh(db: &Db, entry_id: Uuid) -> Result<Response, sqlx::Error> {
+    let record = TradeRecord::find(db, entry_id).await?;
+    let unlock = unlock_trade_path(record.trade.id);
+    let header_id = format!("header_entry_{}", record.entry.id);
+    let protection_id = format!("protection_entry_{}", record.entry.id);
+    let body = format!(
+        "<turbo-stream action=\"replace\" target=\"{header_id}\"><template>{}</template></turbo-stream>\
+         <turbo-stream action=\"replace\" target=\"{protection_id}\"><template>{}</template></turbo-stream>",
+        drawer_html(&record).0,
+        protection_html(&record, &unlock).0,
+    );
+    Ok((
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/vnd.turbo-stream.html")],
+        body,
+    )
+        .into_response())
 }
 
 /// The state an update saves, from the stored trade and the submitted fields.
@@ -768,6 +1146,17 @@ async fn destroy(
         }
         Err(error) => write_error(error),
     }
+}
+
+/// The family's accounts a deposit or withdrawal may name as its other side, by name
+/// (`accessible_accounts.writable_by(...).visible.alphabetically`).
+async fn transfer_accounts(db: &Db, family_id: Uuid) -> sqlx::Result<Vec<(Uuid, String)>> {
+    sqlx::query_as(
+        "SELECT id, name FROM accounts WHERE family_id = $1 AND status = 'active' ORDER BY name",
+    )
+    .bind(family_id)
+    .fetch_all(db)
+    .await
 }
 
 /// The securities an account holds, one per ticker and sorted by ticker, as the convert form lists

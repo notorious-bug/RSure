@@ -13,6 +13,7 @@ axum.workspace = true
 axum-extra.workspace = true
 chrono.workspace = true
 feat-accounts.workspace = true
+feat-transfers.workspace = true
 kernel.workspace = true
 rust_decimal.workspace = true
 serde.workspace = true

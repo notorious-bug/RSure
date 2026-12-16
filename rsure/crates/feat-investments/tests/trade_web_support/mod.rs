@@ -219,6 +219,20 @@ impl SignedIn {
         self.run(request).await
     }
 
+    /// A JSON body sent with the Turbo Stream accept header, as the quick-edit badge sends it.
+    pub async fn send_json_turbo_stream(&self, method: Method, path: &str, json: &str) -> Response {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::COOKIE, &self.cookie)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "text/vnd.turbo-stream.html")
+            .header("X-CSRF-Token", &self.token)
+            .body(Body::from(json.to_string()))
+            .expect("request built");
+        self.run(request).await
+    }
+
     pub async fn post(&self, path: &str, form: &str) -> Response {
         self.send(Method::POST, path, form).await
     }
