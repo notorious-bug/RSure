@@ -4,8 +4,9 @@
 
 mod common;
 
-use chrono::{Duration, NaiveDate};
+use chrono::{Duration, NaiveDate, Utc};
 use common::{SignedIn, family_id};
+use feat_entries::activity::feed_at;
 use feat_entries::service::{
     Nature, NewTransaction, NewValuation, create_transaction, create_valuation,
 };
@@ -368,4 +369,155 @@ async fn handles_valuations_correctly_with_new_balance_schema() {
     // The day's balance is the end balance of its row, the cash and non-cash split of which the
     // schema derives.
     assert_balance(&html, day2, "$8,500.00");
+}
+
+/// The flows of one Balance row: the day's starting cash and non-cash balances, then the flows that
+/// move them. The row's ends are the generated columns the feed reads.
+struct Flows {
+    start_cash: i64,
+    start_non_cash: i64,
+    cash_in: i64,
+    cash_out: i64,
+    non_cash_in: i64,
+}
+
+/// Writes a Balance row for an investment day with the given flows.
+async fn balance_on(
+    app: &SignedIn,
+    account: Uuid,
+    date: NaiveDate,
+    balance: i64,
+    cash_balance: i64,
+    flows: Flows,
+) {
+    sqlx::query(
+        "INSERT INTO balances (account_id, date, currency, balance, cash_balance, \
+           start_cash_balance, start_non_cash_balance, cash_inflows, cash_outflows, \
+           non_cash_inflows, non_cash_outflows, cash_adjustments, non_cash_adjustments, \
+           net_market_flows, flows_factor, created_at, updated_at) \
+         VALUES ($1, $2, 'USD', $3, $4, $5, $6, $7, $8, $9, 0, 0, 0, 0, 1, now(), now())",
+    )
+    .bind(account)
+    .bind(date)
+    .bind(Decimal::from(balance))
+    .bind(Decimal::from(cash_balance))
+    .bind(Decimal::from(flows.start_cash))
+    .bind(Decimal::from(flows.start_non_cash))
+    .bind(Decimal::from(flows.cash_in))
+    .bind(Decimal::from(flows.cash_out))
+    .bind(Decimal::from(flows.non_cash_in))
+    .execute(&*app.db)
+    .await
+    .unwrap();
+}
+
+/// The feed of `account`, as the activity tab reads it with the clock at now.
+async fn feed_of(app: &SignedIn, account: Uuid) -> feat_entries::activity::Feed {
+    feed_at(
+        app.state.clone(),
+        AccountContext {
+            family_id: family_id(),
+            account_id: account,
+            query: Vec::new(),
+            user_id: None,
+            session_id: None,
+        },
+        Utc::now(),
+    )
+    .await
+    .unwrap()
+    .expect("the account belongs to the family")
+}
+
+/// Sure's `setup_test_data` for the investment account: 500 of cash on the first two days, then on
+/// the third a 100 cash outflow and a 1500 non-cash inflow, so the day ends with 400 of cash and
+/// 1500 of holdings. The trade and the exchange rate of Sure's setup are not written here: feat-entries
+/// cannot create trades, and the balances this test reads are written directly.
+async fn investment_history(app: &SignedIn, investment: Uuid) {
+    clear_balances(app, investment).await;
+    balance_on(
+        app,
+        investment,
+        period_start(),
+        500,
+        500,
+        Flows {
+            start_cash: 0,
+            start_non_cash: 0,
+            cash_in: 500,
+            cash_out: 0,
+            non_cash_in: 0,
+        },
+    )
+    .await;
+    balance_on(
+        app,
+        investment,
+        period_start() + Duration::days(1),
+        500,
+        500,
+        Flows {
+            start_cash: 500,
+            start_non_cash: 0,
+            cash_in: 0,
+            cash_out: 0,
+            non_cash_in: 0,
+        },
+    )
+    .await;
+    balance_on(
+        app,
+        investment,
+        period_start() + Duration::days(2),
+        1900,
+        400,
+        Flows {
+            start_cash: 500,
+            start_non_cash: 0,
+            cash_in: 0,
+            cash_out: 100,
+            non_cash_in: 1500,
+        },
+    )
+    .await;
+    // Sure's "International Wire": -100 in EUR on the third day.
+    create_transaction(
+        &app.state,
+        family_id(),
+        NewTransaction {
+            account_id: investment,
+            name: "International Wire".to_string(),
+            date: period_start() + Duration::days(2),
+            amount: Decimal::from(100),
+            nature: Nature::Inflow,
+            currency: "EUR".to_string(),
+            kind: TransactionKind::Standard,
+            category_id: None,
+            merchant_id: None,
+            notes: None,
+            excluded: false,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// Sure: test/models/account/activity_feed_data_test.rb: "returns cash and holdings data for investment accounts"
+#[tokio::test]
+async fn returns_cash_and_holdings_data_for_investment_accounts() {
+    let app = SignedIn::with_hooks(feat_entries::register_hooks).await;
+    let investment = identify("investment");
+    investment_history(&app, investment).await;
+
+    let feed = feed_of(&app, investment).await;
+
+    let day3 = feed
+        .days
+        .iter()
+        .find(|day| day.day == period_start() + Duration::days(2))
+        .expect("day 3 is in the feed");
+    let balance = day3.balance_detail.expect("day 3 has a balance row");
+    assert_eq!(balance.end_cash_balance, Decimal::from(400));
+    assert_eq!(balance.end_non_cash_balance, Decimal::from(1500));
+    assert_eq!(balance.end_balance, Decimal::from(1900));
 }
