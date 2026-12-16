@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use askama::Template;
 use chrono::{DateTime, NaiveDate, Utc};
 use kernel::AppState;
-use kernel::hooks::{AccountContext, AccountTab, Hooks};
+use kernel::hooks::{AccountContext, AccountTab, ActivityRowContext, Hooks};
 use kernel::models::AccountableType;
 use rust_decimal::Decimal;
 use sqlx::{Postgres, QueryBuilder};
@@ -55,6 +55,8 @@ struct Row {
     category: Html,
     /// The "Transfer?" hint of a transaction with a counterpart, empty otherwise.
     hint: Html,
+    /// The row's markup when a crate renders the entry's type (a trade), empty for the plain row.
+    rendered: Html,
 }
 
 /// The links a feed row can carry: the transfers its legs belong to and the transactions with a
@@ -64,15 +66,30 @@ struct Links<'a> {
     hinted: &'a HashSet<Uuid>,
     /// Sure's `transactions/_transfer_match` for each leg of a transfer, pending or confirmed.
     matches: &'a HashMap<Uuid, Html>,
+    /// The markup of the trade rows, by entry id, as the activity-row renderer gave it.
+    trade_rows: &'a HashMap<Uuid, Html>,
+}
+
+/// A day's Balance row, as Sure's `ActivityFeedData` reads it: the end-of-day total and its cash
+/// and non-cash parts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DayBalance {
+    pub end_balance: Decimal,
+    pub end_cash_balance: Decimal,
+    pub end_non_cash_balance: Decimal,
 }
 
 /// One day of the feed, as Sure's `entry_group`: the long date, the number of entries, the day's
 /// total per currency with the sign the user reads, and the end-of-day balance.
-struct Day {
+pub struct Day {
+    /// The day the group is for.
+    pub day: NaiveDate,
     date: String,
     count: usize,
     totals: Vec<String>,
     balance: String,
+    /// The day's Balance row, None when the day has none (a projection, or no balance data).
+    pub balance_detail: Option<DayBalance>,
     projected: bool,
     /// The day has no Balance row, so its note says there is no balance data for the date.
     balance_missing: bool,
@@ -98,6 +115,17 @@ struct ActivityView {
     date_label: String,
     amount_label: String,
     balance_label: String,
+}
+
+/// One page of an account's feed: its days, newest first, and the paging the view renders with them.
+pub struct Feed {
+    pub days: Vec<Day>,
+    /// Whether the account is linked to a provider, which changes its balance and its names.
+    pub linked: bool,
+    total: i64,
+    page: u32,
+    per_page_size: u32,
+    query: Vec<(String, String)>,
 }
 
 /// `id, date, name, amount, currency, entryable_type, transaction kind, entryable id, category name`.
@@ -153,6 +181,53 @@ pub async fn render_at(
     context: AccountContext,
     now: DateTime<Utc>,
 ) -> anyhow::Result<String> {
+    let Some(feed) = feed_at(state, context.clone(), now).await? else {
+        return Ok(String::new());
+    };
+    let linked = feed.linked;
+
+    let mut pagination =
+        Pagination::new(Pagy::new(feed.total as u64, feed.page, feed.per_page_size))
+            .path(&format!("/accounts/{}", context.account_id))
+            .param("tab", "activity");
+    for (key, value) in feed
+        .query
+        .iter()
+        .filter(|(key, _)| key != "page" && key != "tab")
+    {
+        pagination = pagination.param(key, value);
+    }
+
+    let view = ActivityView {
+        frame_id: format!("entries_account_{}", context.account_id),
+        account_id: context.account_id.to_string(),
+        title: t("accounts.show.activity.title"),
+        search: account_search::value(&context.query, "q[search]")
+            .unwrap_or_default()
+            .to_string(),
+        search_placeholder: t("accounts.show.activity.search.placeholder"),
+        chart_fields: chart_fields(&context.query),
+        popover: filter_popover(&context, linked),
+        badges: badges_html(&context, linked),
+        days: feed.days,
+        projected_label: t("UI.account.activity_date.projected"),
+        no_balance_label: t("UI.account.activity_date.no_balance_data"),
+        pagination: pagination.render(),
+        no_entries_label: t("accounts.show.activity.no_entries"),
+        date_label: t("accounts.show.activity.date"),
+        amount_label: t("accounts.show.activity.amount"),
+        balance_label: t("accounts.show.activity.balance"),
+    };
+    Ok(view.render()?)
+}
+
+/// The account's feed for the page the request asks for, with the clock given. None when the
+/// account is not one of the family's.
+pub async fn feed_at(
+    state: AppState,
+    context: AccountContext,
+    now: DateTime<Utc>,
+) -> anyhow::Result<Option<Feed>> {
     let timezone: Option<String> =
         sqlx::query_scalar("SELECT timezone FROM families WHERE id = $1")
             .bind(context.family_id)
@@ -164,7 +239,7 @@ pub async fn render_at(
     let Some(account) =
         account_search::account_row(&state, context.family_id, context.account_id).await?
     else {
-        return Ok(String::new());
+        return Ok(None);
     };
     let AccountRow {
         accountable_type,
@@ -210,19 +285,52 @@ pub async fn render_at(
         .push_bind((i64::from(page) - 1) * i64::from(per_page_size));
     let entries: Vec<Entry> = list.build_query_as().fetch_all(&state.db).await?;
 
+    // A trade's row belongs to the crate that reads trades, so it comes from the activity-row hook.
+    // A trade no crate renders keeps the plain row.
+    let mut trade_rows: HashMap<Uuid, Html> = HashMap::new();
+    for entry in entries.iter().filter(|entry| entry.5 == "Trade") {
+        let row = ActivityRowContext {
+            family_id: context.family_id,
+            account_id: context.account_id,
+            entry_id: entry.0,
+            entryable_id: entry.7,
+            today,
+        };
+        if let Some(markup) = state
+            .hooks
+            .render_activity_row(state.clone(), "Trade", row)
+            .await
+        {
+            trade_rows.insert(entry.0, Html::raw(markup?));
+        }
+    }
+
     // The materialized end-of-day balances of the days on this page, in the account's currency.
     let dates: Vec<NaiveDate> = entries.iter().map(|entry| entry.1).collect();
-    let balances: HashMap<NaiveDate, Decimal> = sqlx::query_as::<_, (NaiveDate, Decimal)>(
-        "SELECT date, end_balance FROM balances \
+    let balances: HashMap<NaiveDate, DayBalance> =
+        sqlx::query_as::<_, (NaiveDate, Decimal, Decimal, Decimal)>(
+            "SELECT date, end_balance, end_cash_balance, end_non_cash_balance FROM balances \
          WHERE account_id = $1 AND currency = $2 AND date = ANY($3)",
-    )
-    .bind(context.account_id)
-    .bind(&currency)
-    .bind(&dates)
-    .fetch_all(&state.db)
-    .await?
-    .into_iter()
-    .collect();
+        )
+        .bind(context.account_id)
+        .bind(&currency)
+        .bind(&dates)
+        .fetch_all(&state.db)
+        .await?
+        .into_iter()
+        .map(
+            |(date, end_balance, end_cash_balance, end_non_cash_balance)| {
+                (
+                    date,
+                    DayBalance {
+                        end_balance,
+                        end_cash_balance,
+                        end_non_cash_balance,
+                    },
+                )
+            },
+        )
+        .collect();
 
     // A future date with no balance row is projected: today's balance plus the scheduled entries
     // through that date. Sure's ActivityFeedData#projected_balance_money_for.
@@ -286,12 +394,13 @@ pub async fn render_at(
         transfers: &transfers,
         hinted: &hinted,
         matches: &matches,
+        trade_rows: &trade_rows,
     };
     let days = grouped
         .into_iter()
         .map(|(date, group)| {
-            let row_balance = balances.get(&date).copied();
-            let projected = if row_balance.is_none() && date > today {
+            let balance_detail = balances.get(&date).copied();
+            let projected = if balance_detail.is_none() && date > today {
                 let through: Decimal = flows
                     .iter()
                     .filter(|(flow_date, _)| *flow_date <= date)
@@ -301,50 +410,30 @@ pub async fn render_at(
             } else {
                 None
             };
-            let shown = row_balance.or(projected).unwrap_or(Decimal::ZERO);
+            let shown = balance_detail
+                .map(|detail| detail.end_balance)
+                .or(projected)
+                .unwrap_or(Decimal::ZERO);
             day(
                 date,
                 group,
                 amount_text(shown, Some(currency.as_str())),
                 projected.is_some(),
-                row_balance.is_none(),
+                balance_detail,
                 linked,
                 &links,
             )
         })
         .collect();
 
-    let mut pagination = Pagination::new(Pagy::new(total as u64, page, per_page_size))
-        .path(&format!("/accounts/{}", context.account_id))
-        .param("tab", "activity");
-    for (key, value) in query
-        .iter()
-        .filter(|(key, _)| key != "page" && key != "tab")
-    {
-        pagination = pagination.param(key, value);
-    }
-
-    let view = ActivityView {
-        frame_id: format!("entries_account_{}", context.account_id),
-        account_id: context.account_id.to_string(),
-        title: t("accounts.show.activity.title"),
-        search: account_search::value(&context.query, "q[search]")
-            .unwrap_or_default()
-            .to_string(),
-        search_placeholder: t("accounts.show.activity.search.placeholder"),
-        chart_fields: chart_fields(&context.query),
-        popover: filter_popover(&context, linked),
-        badges: badges_html(&context, linked),
+    Ok(Some(Feed {
         days,
-        projected_label: t("UI.account.activity_date.projected"),
-        no_balance_label: t("UI.account.activity_date.no_balance_data"),
-        pagination: pagination.render(),
-        no_entries_label: t("accounts.show.activity.no_entries"),
-        date_label: t("accounts.show.activity.date"),
-        amount_label: t("accounts.show.activity.amount"),
-        balance_label: t("accounts.show.activity.balance"),
-    };
-    Ok(view.render()?)
+        linked,
+        total,
+        page,
+        per_page_size,
+        query,
+    }))
 }
 
 /// The scope of the feed: the account's transactions and balance updates that the filters keep.
@@ -369,7 +458,7 @@ fn push_scope(
     .push_bind(context.family_id)
     .push(" AND e.account_id = ")
     .push_bind(context.account_id)
-    .push(" AND e.entryable_type IN ('Transaction', 'Valuation')");
+    .push(" AND e.entryable_type IN ('Transaction', 'Valuation', 'Trade')");
     if !filters.types.is_empty() || !filters.categories.is_empty() || !filters.merchants.is_empty()
     {
         qb.push(" AND e.entryable_type = 'Transaction'");
@@ -413,7 +502,7 @@ fn day(
     group: Vec<Entry>,
     balance: String,
     projected: bool,
-    balance_missing: bool,
+    balance_detail: Option<DayBalance>,
     linked: bool,
     links: &Links,
 ) -> Day {
@@ -446,6 +535,9 @@ fn day(
                 None => format!("/transactions/{id}"),
             };
             (-amount, href, name.clone())
+        } else if kind == "Trade" {
+            // A trade's amount reads the way a transaction's does, and its row comes from the hook.
+            (-amount, String::new(), name.clone())
         } else {
             let name = if linked {
                 t("valuations.names.synced_balance")
@@ -479,6 +571,7 @@ fn day(
         } else {
             Html::default()
         };
+        let rendered = links.trade_rows.get(id).cloned().unwrap_or_default();
         rows.push(Row {
             id: id.to_string(),
             name,
@@ -486,9 +579,11 @@ fn day(
             href,
             category,
             hint,
+            rendered,
         });
     }
     Day {
+        day: date,
         date: kernel::i18n::l_date(date, &t("date.formats.long")),
         count: group.len(),
         totals: totals
@@ -496,8 +591,9 @@ fn day(
             .map(|(currency, total)| amount_text(total, Some(currency.as_str())))
             .collect(),
         balance,
+        balance_detail,
         projected,
-        balance_missing,
+        balance_missing: balance_detail.is_none(),
         rows,
     }
 }

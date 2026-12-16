@@ -1,8 +1,9 @@
 //! Sure's `Accountable` and `TaxTreatable` concerns for the account types this crate serves: each
 //! type's display names, its subtype labels, and the tax treatment an account reports.
 //!
-//! Investment and crypto subtypes, with their tax treatments, belong to the investments workstream
-//! (WS-24). Until it lands, those types report no treatment, so they read as taxable.
+//! Investment subtypes and their tax treatments are duplicated from `feat-investments`' `investment`
+//! module, because this crate cannot depend on it. The investments crate's tests check the two
+//! tables agree. Crypto has no accountable type in this workspace.
 
 use kernel::models::AccountableType;
 use ui::i18n::t;
@@ -56,12 +57,93 @@ impl TaxTreatment {
     }
 }
 
+/// `Investment::SUBTYPES`' `tax_treatment` for each subtype. Keep in step with
+/// `feat-investments/src/investment.rs`.
+pub const INVESTMENT_TAX_TREATMENTS: &[(&str, TaxTreatment)] = &[
+    ("brokerage", TaxTreatment::Taxable),
+    ("cash_management", TaxTreatment::Taxable),
+    ("401k", TaxTreatment::TaxDeferred),
+    ("roth_401k", TaxTreatment::TaxExempt),
+    ("403b", TaxTreatment::TaxDeferred),
+    ("457b", TaxTreatment::TaxDeferred),
+    ("tsp", TaxTreatment::TaxDeferred),
+    ("ira", TaxTreatment::TaxDeferred),
+    ("roth_ira", TaxTreatment::TaxExempt),
+    ("sep_ira", TaxTreatment::TaxDeferred),
+    ("simple_ira", TaxTreatment::TaxDeferred),
+    ("529_plan", TaxTreatment::TaxAdvantaged),
+    ("hsa", TaxTreatment::TaxAdvantaged),
+    ("ugma", TaxTreatment::Taxable),
+    ("utma", TaxTreatment::Taxable),
+    ("isa", TaxTreatment::TaxExempt),
+    ("lisa", TaxTreatment::TaxExempt),
+    ("sipp", TaxTreatment::TaxDeferred),
+    ("workplace_pension_uk", TaxTreatment::TaxDeferred),
+    ("tfsa", TaxTreatment::TaxExempt),
+    ("rrsp", TaxTreatment::TaxDeferred),
+    ("non-registered", TaxTreatment::Taxable),
+    ("fhsa", TaxTreatment::TaxExempt),
+    ("rdsp", TaxTreatment::TaxAdvantaged),
+    ("resp", TaxTreatment::TaxAdvantaged),
+    ("dpsp", TaxTreatment::TaxDeferred),
+    ("prpp", TaxTreatment::TaxDeferred),
+    ("lira", TaxTreatment::TaxDeferred),
+    ("rrif", TaxTreatment::TaxDeferred),
+    ("lif", TaxTreatment::TaxDeferred),
+    ("lrif", TaxTreatment::TaxDeferred),
+    ("prif", TaxTreatment::TaxDeferred),
+    ("rlif", TaxTreatment::TaxDeferred),
+    ("super", TaxTreatment::TaxDeferred),
+    ("smsf", TaxTreatment::TaxDeferred),
+    ("assurance_vie", TaxTreatment::TaxAdvantaged),
+    ("pea", TaxTreatment::TaxAdvantaged),
+    ("pillar_3a", TaxTreatment::TaxDeferred),
+    ("riester", TaxTreatment::TaxDeferred),
+    ("nps", TaxTreatment::TaxAdvantaged),
+    ("apy", TaxTreatment::TaxAdvantaged),
+    ("life_insurance", TaxTreatment::TaxAdvantaged),
+    ("indian_stocks", TaxTreatment::Taxable),
+    ("indian_equity", TaxTreatment::Taxable),
+    ("indian_etf", TaxTreatment::Taxable),
+    ("epf", TaxTreatment::TaxAdvantaged),
+    ("ppf", TaxTreatment::TaxExempt),
+    ("ssy", TaxTreatment::TaxExempt),
+    ("nsc", TaxTreatment::TaxAdvantaged),
+    ("scss", TaxTreatment::Taxable),
+    ("fd", TaxTreatment::Taxable),
+    ("rd", TaxTreatment::Taxable),
+    ("pomis", TaxTreatment::Taxable),
+    ("kvp", TaxTreatment::Taxable),
+    ("g_sec", TaxTreatment::Taxable),
+    ("sdl", TaxTreatment::Taxable),
+    ("corporate_bond", TaxTreatment::Taxable),
+    ("infrastructure_bond", TaxTreatment::TaxAdvantaged),
+    ("tax_free_bond", TaxTreatment::TaxExempt),
+    ("gold_etf", TaxTreatment::Taxable),
+    ("gold_mf", TaxTreatment::Taxable),
+    ("sgb", TaxTreatment::TaxAdvantaged),
+    ("pension", TaxTreatment::TaxDeferred),
+    ("retirement", TaxTreatment::TaxDeferred),
+    ("mutual_fund", TaxTreatment::Taxable),
+    ("gold", TaxTreatment::Taxable),
+    ("angel", TaxTreatment::Taxable),
+    ("trust", TaxTreatment::Taxable),
+    ("other", TaxTreatment::Taxable),
+];
+
 /// Sure's `Accountable#tax_treatment`: the treatment an account of `kind` with `subtype` reports,
 /// or `None` for an account that reports none. Cash reports one only for an HSA, which is
-/// tax-advantaged; other depository subtypes stay `None`, so their header shows no badge.
+/// tax-advantaged; other depository subtypes stay `None`, so their header shows no badge. An
+/// investment reports its subtype's treatment, and `taxable` when the subtype is unknown or unset.
 pub fn tax_treatment(kind: AccountableType, subtype: Option<&str>) -> Option<TaxTreatment> {
     match kind {
         AccountableType::Depository if subtype == Some("hsa") => Some(TaxTreatment::TaxAdvantaged),
+        AccountableType::Investment => Some(
+            INVESTMENT_TAX_TREATMENTS
+                .iter()
+                .find(|(name, _)| Some(*name) == subtype)
+                .map_or(TaxTreatment::Taxable, |(_, treatment)| *treatment),
+        ),
         _ => None,
     }
 }
