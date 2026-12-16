@@ -47,3 +47,34 @@ pub async fn securities(
     query.push(" ORDER BY id");
     query.build_query_as::<Row>().fetch_all(db).await
 }
+
+/// The combobox's search over the local table, in place of Sure's provider search: the securities
+/// whose ticker or name contains `query` (any case), of `country_code` when one is given. A blank
+/// query finds none. At most 25 rows, by ticker.
+pub async fn search_local(
+    db: &Db,
+    query: &str,
+    country_code: Option<&str>,
+) -> sqlx::Result<Vec<Row>> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Ok(Vec::new());
+    }
+    // LIKE's wildcards in the query match themselves, with the default backslash escape.
+    let escaped = query
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    let pattern = format!("%{escaped}%");
+    let mut sql = QueryBuilder::<Postgres>::new("SELECT * FROM securities WHERE (ticker ILIKE ");
+    sql.push_bind(pattern.clone())
+        .push(" OR name ILIKE ")
+        .push_bind(pattern)
+        .push(")");
+    if let Some(country) = country_code {
+        sql.push(" AND country_code = ")
+            .push_bind(country.to_uppercase());
+    }
+    sql.push(" ORDER BY ticker, id LIMIT 25");
+    sql.build_query_as::<Row>().fetch_all(db).await
+}

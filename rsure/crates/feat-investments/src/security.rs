@@ -4,6 +4,7 @@
 //! Everything that calls a provider or the network stays out of this crate's port. Settings that
 //! Sure reads from `Setting` (the Brandfetch client id and logo size) are passed in as arguments.
 
+pub mod exchanges;
 pub mod manual_price_import;
 pub mod price;
 pub mod search;
