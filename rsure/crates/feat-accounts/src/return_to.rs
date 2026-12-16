@@ -31,7 +31,7 @@ pub fn safe(value: &str) -> Option<&str> {
 }
 
 /// The `return_to` a page's query carries. The last of a repeated key wins, as Rails' params keep it.
-pub(crate) fn query_value(query: &Fields) -> Option<&str> {
+pub fn query_value(query: &Fields) -> Option<&str> {
     query
         .iter()
         .rev()

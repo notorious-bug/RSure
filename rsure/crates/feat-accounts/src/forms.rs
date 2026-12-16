@@ -6,7 +6,7 @@ use kernel::auth::CurrentUser;
 use kernel::models::AccountableType;
 use ui::ds::alert::Alert;
 use ui::forms::{Field, FormBuilder};
-use ui::html::{Attrs, Html};
+use ui::html::{Attrs, Html, escape};
 use ui::i18n::{t, t_with};
 use ui::layouts::{Layout, Page};
 use uuid::Uuid;
@@ -40,6 +40,20 @@ pub struct FormValues {
     pub purchase_price: String,
     pub purchase_price_shown: String,
     pub purchase_date: String,
+    /// An investment's own fields: its grouped subtype options and cost basis method. Set by the
+    /// investments crate, which owns the subtype table; `None` for every other type.
+    pub investment: Option<InvestmentFormFields>,
+}
+
+/// What an investment's form shows beyond the shared fields.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct InvestmentFormFields {
+    /// `Investment.subtypes_grouped_for_select`: each region's label and its `(label, key)`
+    /// options, in the order the form shows them.
+    pub subtype_groups: Vec<(String, Vec<(String, &'static str)>)>,
+    /// The cost basis method shown on the edit of an account that supports trades (Sure's
+    /// `account.persisted? && account.supports_trades?`). `None` hides the select.
+    pub cost_basis_method: Option<String>,
 }
 
 /// A property's address, as Sure's `address` form shows it.
@@ -109,6 +123,66 @@ fn select(builder: &FormBuilder, name: &str, prefix: &str, keys: &[&str], field:
         .zip(keys.iter().copied())
         .collect();
     builder.select(name, &choices, field)
+}
+
+/// Sure's investment subtype select (`investments/_form`): the subtypes in option groups by region.
+/// The prompt shows while no subtype is chosen; the blank "None" option always does.
+fn investment_subtype_select(
+    builder: &FormBuilder,
+    investment: &InvestmentFormFields,
+    selected: &str,
+) -> Html {
+    let mut options = String::new();
+    if selected.is_empty() {
+        options.push_str(&format!(
+            "<option value=\"\">{}</option>",
+            escape(&t("investments.form.subtype_prompt"))
+        ));
+    }
+    options.push_str(&format!(
+        "<option value=\"\">{}</option>",
+        escape(&t("investments.form.none"))
+    ));
+    for (label, choices) in &investment.subtype_groups {
+        options.push_str(&format!("<optgroup label=\"{}\">", escape(label)));
+        for (text, key) in choices {
+            let mark = if *key == selected { " selected" } else { "" };
+            options.push_str(&format!(
+                "<option value=\"{}\"{mark}>{}</option>",
+                escape(key),
+                escape(text)
+            ));
+        }
+        options.push_str("</optgroup>");
+    }
+    let field = Field::new().label(&t("activerecord.attributes.investment.subtype"));
+    // The shared builder writes the select's tag and label; the options are added inside it. Rails
+    // derives the id from the nested name with its brackets turned into underscores.
+    let html = builder.select("subtype", &[], &field).0;
+    let html = html.replace(
+        "account[accountable_attributes]_subtype",
+        "account_accountable_attributes_subtype",
+    );
+    Html::raw(html.replacen("</select>", &format!("{options}</select>"), 1))
+}
+
+/// Sure's cost basis method select, with its hint (`accounts/_form`).
+fn cost_basis_select(builder: &FormBuilder, method: &str) -> Html {
+    let field = Field::new()
+        .label(&t("accounts.form.cost_basis_method_label"))
+        .selected(method);
+    let select_html = select(
+        builder,
+        "cost_basis_method",
+        "accounts.form.cost_basis_methods",
+        &["average", "fifo"],
+        &field,
+    );
+    Html::raw(format!(
+        "<div class=\"space-y-1\">{}<p class=\"text-secondary text-sm\">{}</p></div>",
+        select_html.0,
+        escape(&t("accounts.form.cost_basis_method_hint"))
+    ))
 }
 
 /// A property's screens (Sure's `properties/_form_tabs`): the overview, address and value
@@ -249,6 +323,14 @@ pub fn account_form(
             }
             body.push_str(&select(&subtype_field, "subtype", prefix, keys, &field).0);
         }
+        if let (AccountableType::Investment, Some(investment)) = (kind, &values.investment) {
+            body.push_str(
+                &investment_subtype_select(&subtype_field, investment, &values.subtype).0,
+            );
+            if let Some(method) = &investment.cost_basis_method {
+                body.push_str(&cost_basis_select(&fields, method).0);
+            }
+        }
         if kind == AccountableType::Vehicle {
             for (name, label, value) in [
                 ("make", "accounts.form.make_label", &values.make),
@@ -384,11 +466,22 @@ pub async fn form_page(
     body: Html,
 ) -> Html {
     let title = type_message(title_key, kind);
+    titled_page(state, current, &title, path, body).await
+}
+
+/// The application layout around `body`, under `title` and the accounts breadcrumbs.
+pub async fn titled_page(
+    state: &AppState,
+    current: &CurrentUser,
+    title: &str,
+    path: &str,
+    body: Html,
+) -> Html {
     let layout = Layout::for_request(state, current).await.path(path);
-    let page = Page::new(body).title(&title).breadcrumbs(&[
+    let page = Page::new(body).title(title).breadcrumbs(&[
         ("Home", Some("/")),
         ("Accounts", Some("/accounts")),
-        (title.as_str(), None),
+        (title, None),
     ]);
     layout.application(&page)
 }

@@ -129,6 +129,18 @@ type Materializer = Arc<
     dyn Fn(AppState, HoldingsRequest) -> BoxFuture<anyhow::Result<HoldingsValues>> + Send + Sync,
 >;
 
+/// One entry of an account's activity feed, for a renderer that owns its entryable type (the trade
+/// rows of WS-24's investments crate, for `Trade` entries).
+#[derive(Debug, Clone)]
+pub struct ActivityRowContext {
+    pub family_id: Uuid,
+    pub account_id: Uuid,
+    pub entry_id: Uuid,
+    pub entryable_id: Uuid,
+    /// The family's today, which decides whether the row is scheduled.
+    pub today: NaiveDate,
+}
+
 /// Everything feature crates register through `register_hooks`.
 #[derive(Default)]
 pub struct Hooks {
@@ -140,6 +152,7 @@ pub struct Hooks {
     sync_toast: Option<Renderer<LayoutContext>>,
     sync_complete_streams: Vec<Renderer<FamilyContext>>,
     holdings_materializer: Option<Materializer>,
+    activity_rows: HashMap<String, Renderer<ActivityRowContext>>,
 }
 
 fn handler<E, F, Fut>(f: F) -> Handler<E>
@@ -305,6 +318,39 @@ impl Hooks {
         context: LayoutContext,
     ) -> Option<anyhow::Result<String>> {
         match &self.sync_toast {
+            Some(render) => Some(render(state, context).await),
+            None => None,
+        }
+    }
+
+    /// Fills the activity-feed renderer of one entryable type: the feed renders the entry's row from
+    /// the returned markup, and falls back to its plain row while no renderer is registered.
+    ///
+    /// # Panics
+    /// If a renderer is already registered for the type.
+    pub fn set_activity_row<F, Fut>(&mut self, entryable_type: &str, render: F)
+    where
+        F: Fn(AppState, ActivityRowContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = anyhow::Result<String>> + Send + 'static,
+    {
+        assert!(
+            !self.activity_rows.contains_key(entryable_type),
+            "the activity row renderer for {entryable_type} is already filled"
+        );
+        self.activity_rows.insert(
+            entryable_type.to_string(),
+            Arc::new(move |s, c| Box::pin(render(s, c))),
+        );
+    }
+
+    /// The activity row of an entry whose type a renderer owns, or `None` when none does.
+    pub async fn render_activity_row(
+        &self,
+        state: AppState,
+        entryable_type: &str,
+        context: ActivityRowContext,
+    ) -> Option<anyhow::Result<String>> {
+        match self.activity_rows.get(entryable_type) {
             Some(render) => Some(render(state, context).await),
             None => None,
         }

@@ -1039,9 +1039,29 @@ dependencies = [
 name = "feat-investments"
 version = "0.1.0"
 dependencies = [
+ "analytics",
+ "anyhow",
+ "askama",
  "axum",
+ "axum-extra",
+ "chrono",
+ "feat-accounts",
+ "feat-entries",
+ "feat-transfers",
+ "insta",
  "kernel",
+ "rust_decimal",
+ "rust_decimal_macros",
+ "scraper",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "tower",
+ "tracing",
  "ui",
+ "uuid",
 ]
 
 [[package]]
@@ -1993,6 +2013,7 @@ dependencies = [
  "chrono",
  "clap",
  "engine-balances",
+ "feat-investments",
  "feat-recurring",
  "kernel",
  "rust_decimal",
