@@ -1,0 +1,15 @@
+es:
+  reports:
+    budget_performance:
+      title: Rendimiento del presupuesto
+      spent: Gastado
+      budgeted: Presupuestado
+      remaining: Restante
+      over_by: Exceso de
+      shared: compartido
+      suggested_daily: '%{amount} sugerido por día durante los %{days} días restantes'
+      no_budgets: No hay categorías de presupuesto configuradas para este mes
+      status:
+        good: Correcto
+        warning: Cerca del límite
+        over: Presupuesto excedido

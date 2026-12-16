@@ -1,0 +1,15 @@
+pt-PT:
+  reports:
+    budget_performance:
+      title: Desempenho do Orçamento
+      spent: Gasto
+      budgeted: Orçado
+      remaining: Restante
+      over_by: Excedido em
+      shared: partilhado
+      suggested_daily: '%{amount} sugerido por dia para os %{days} dias restantes'
+      no_budgets: Sem categorias de orçamento configuradas para este mês
+      status:
+        good: No Caminho Certo
+        warning: Perto do Limite
+        over: Acima do Orçamento

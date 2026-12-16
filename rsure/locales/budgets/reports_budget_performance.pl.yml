@@ -1,0 +1,15 @@
+pl:
+  reports:
+    budget_performance:
+      budgeted: Zaplanowano
+      no_budgets: Nie skonfigurowano kategorii budżetowych na ten miesiąc
+      over_by: Przekroczono o
+      remaining: Pozostało
+      shared: współdzielony
+      spent: Wydano
+      status:
+        good: Zgodnie z planem
+        over: Przekroczono budżet
+        warning: Blisko limitu
+      suggested_daily: Sugerowane %{amount} dziennie przez pozostałe %{days} dni
+      title: Realizacja budżetu

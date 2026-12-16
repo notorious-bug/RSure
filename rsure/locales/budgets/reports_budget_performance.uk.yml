@@ -1,0 +1,15 @@
+uk:
+  reports:
+    budget_performance:
+      title: Виконання бюджету
+      spent: Витрачено
+      budgeted: Заплановано
+      remaining: Залишилося
+      over_by: Перевищено на
+      shared: спільний
+      suggested_daily: '%{amount} рекомендовано на день на %{days} днів, що залишилися'
+      no_budgets: Немає встановлених категорій бюджету на цей місяць
+      status:
+        good: За планом
+        warning: Близько до ліміту
+        over: Перевищено бюджет

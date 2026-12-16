@@ -4,14 +4,16 @@ pub mod budget;
 pub mod budget_category;
 pub mod cash;
 pub mod family;
+pub mod helper;
 pub mod records;
 pub mod rollover;
 pub mod search;
+pub mod web;
 
 use kernel::AppState;
 
 pub fn routes() -> axum::Router<AppState> {
-    axum::Router::new()
+    web::routes()
 }
 
 pub fn register_jobs(_registry: &mut kernel::jobs::Registry) {}

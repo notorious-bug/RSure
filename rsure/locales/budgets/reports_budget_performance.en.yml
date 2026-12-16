@@ -1,0 +1,15 @@
+en:
+  reports:
+    budget_performance:
+      title: Budget Performance
+      spent: Spent
+      budgeted: Budgeted
+      remaining: Remaining
+      over_by: Over by
+      shared: shared
+      suggested_daily: '%{amount} suggested per day for %{days} remaining days'
+      no_budgets: No budget categories set up for this month
+      status:
+        good: On Track
+        warning: Near Limit
+        over: Over Budget

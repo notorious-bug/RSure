@@ -1,0 +1,15 @@
+zh-CN:
+  reports:
+    budget_performance:
+      title: 预算表现
+      spent: 已花费
+      budgeted: 预算
+      remaining: 剩余
+      over_by: 超出
+      shared: 共享
+      suggested_daily: 剩余 %{days} 天，建议每天花费 %{amount}
+      no_budgets: 本月尚未设置预算分类
+      status:
+        good: 进展良好
+        warning: 接近上限
+        over: 超出预算

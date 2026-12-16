@@ -1,0 +1,15 @@
+tr:
+  reports:
+    budget_performance:
+      budgeted: Bütçelenen
+      no_budgets: Bu ay için ayarlanmış bütçe kategorisi yok
+      over_by: Aşım
+      remaining: Kalan
+      shared: paylaşılan
+      spent: Harcanan
+      status:
+        good: Yolunda
+        over: Bütçe Aşıldı
+        warning: Limite Yakın
+      suggested_daily: Kalan %{days} gün için günlük %{amount} önerilir
+      title: Bütçe Performansı

@@ -1,0 +1,15 @@
+nl:
+  reports:
+    budget_performance:
+      title: Budgetprestatie
+      spent: Uitgegeven
+      budgeted: Gebudgetteerd
+      remaining: Resterend
+      over_by: Over met
+      shared: gedeeld
+      suggested_daily: '%{amount} voorgesteld per dag voor %{days} resterende dagen'
+      no_budgets: Geen budgetcategorieën ingesteld voor deze maand
+      status:
+        good: Op schema
+        warning: Bijna limiet
+        over: Budget overschreden
