@@ -2,11 +2,11 @@
 //! follows. Sure tests that need features RSure does not serve yet are left out; the report lists
 //! them with the reason.
 
-mod web_support;
+mod trade_web_support;
 
 use axum::http::StatusCode;
 use kernel::test_support::identify;
-use web_support::{
+use trade_web_support::{
     SignedIn, body, flash_notice, form, has_text, location, status, sync_requests, texts,
 };
 

@@ -1,0 +1,30 @@
+<turbo-frame id="{{ frame_id }}">
+  <div class="bg-container space-y-4 px-3 py-4 lg:p-4 rounded-xl shadow-border-xs">
+    <div class="flex items-center justify-between">
+      <h2 class="font-medium text-lg">{{ title }}</h2>
+      <a href="{{ new_trade_href }}"
+         id="{{ new_trade_id }}"
+         data-turbo-frame="modal"
+         class="flex gap-1 font-medium items-center button-bg-secondary hover:button-bg-secondary-hover text-primary p-2 rounded-lg">
+        <span class="text-primary">{{ plus_icon|safe }}</span>
+        <span class="text-sm">{{ new_holding }}</span>
+      </a>
+    </div>
+
+    <div class="bg-container-inset rounded-xl p-1 overflow-x-auto">
+      <div class="w-max lg:w-full">
+        <div class="grid grid-cols-12 items-center uppercase text-xs font-medium text-secondary px-4 py-2">
+          <p class="col-span-4">{{ name_header }}</p>
+          <p class="col-span-2 justify-self-end">{{ weight_header }}</p>
+          <p class="col-span-2 justify-self-end">{{ average_cost_header }}</p>
+          <p class="col-span-2 justify-self-end">{{ holdings_header }}</p>
+          <p class="col-span-2 justify-self-end">{{ return_header }}</p>
+        </div>
+
+        <div class="bg-container rounded-lg shadow-border-xs">
+          {{ body|safe }}
+        </div>
+      </div>
+    </div>
+  </div>
+</turbo-frame>
