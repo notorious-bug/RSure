@@ -1985,6 +1985,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "engine-balances",
+ "feat-investments",
  "feat-recurring",
  "kernel",
  "rust_decimal",
