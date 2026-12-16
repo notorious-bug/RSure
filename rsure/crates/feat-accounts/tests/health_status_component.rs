@@ -140,7 +140,7 @@ async fn renders_each_issue_with_its_details_and_link() {
 
 /// Sure: test/components/UI/account/health_status_test.rb: "formats each position's date and quantity the way the family sees them"
 #[tokio::test]
-async fn formats_each_positions_date_and_quantity_the_way_the_family_sees_them() {
+async fn formats_each_position_s_date_and_quantity_the_way_the_family_sees_them() {
     let app = SignedIn::new().await;
     let investment = identify("investment");
     sqlx::query("UPDATE families SET date_format = '%d.%m.%Y' WHERE id = $1")

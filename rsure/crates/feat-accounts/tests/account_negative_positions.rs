@@ -75,11 +75,8 @@ async fn negative_positions_lists_calculated_positions_below_zero() {
             .fetch_one(&*app.db)
             .await
             .unwrap();
-    let expected = ui::helpers::format_date(
-        three_days_ago,
-        "default",
-        family_date_format.as_deref(),
-    );
+    let expected =
+        ui::helpers::format_date(three_days_ago, "default", family_date_format.as_deref());
     assert!(
         html.contains(&format!(
             "Microsoft (MSFT): below zero from {expected}, lowest -3"
@@ -108,4 +105,40 @@ async fn negative_positions_ignores_linked_accounts() {
     let html = account_page(&app, investment).await;
 
     assert!(!html.contains(MESSAGE), "{html}");
+}
+
+/// Sure: test/models/account/health_status_test.rb: "positions below zero list each security and link to the holdings tab"
+#[tokio::test]
+async fn positions_below_zero_list_each_security_and_link_to_the_holdings_tab() {
+    let app = SignedIn::new().await;
+    let investment = identify("investment");
+    let three_days_ago = Utc::now().date_naive() - Duration::days(3);
+    holding(
+        &app,
+        investment,
+        identify("msft"),
+        three_days_ago,
+        Decimal::from(-3),
+    )
+    .await;
+
+    let html = account_page(&app, investment).await;
+
+    // Sure's `issues.sole`: the negative positions are the only issue, a warning and not an error.
+    assert!(!html.contains("The last sync"), "{html}");
+    let status = html
+        .split_once("data-testid=\"account-health-status\"")
+        .map(|(_, rest)| rest)
+        .expect("the status is rendered");
+    assert!(status.contains("bg-warning/10"), "{html}");
+    assert!(!status.contains("bg-destructive/10"), "{html}");
+    assert!(status.contains(MESSAGE), "{html}");
+    assert!(
+        status.contains("A purchase or transfer is probably missing."),
+        "{html}"
+    );
+    assert!(
+        status.contains(&format!("href=\"/accounts/{investment}?tab=holdings\"")),
+        "{html}"
+    );
 }
