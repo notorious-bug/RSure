@@ -47,6 +47,8 @@ struct Args {
 enum Command {
     /// Compare dashboard sections and chart data from two HTML files.
     Dashboard { sure: PathBuf, rsure: PathBuf },
+    /// Compare two directories of report, print and CSV captures for the same ledger.
+    Reports { sure: PathBuf, rsure: PathBuf },
 }
 
 #[tokio::main]
@@ -79,9 +81,17 @@ async fn connect(var: &str, read_only: bool) -> Result<Db> {
 }
 
 async fn run(args: Args) -> Result<u8> {
-    if let Some(Command::Dashboard { sure, rsure }) = args.command {
-        checks::ws20::compare(&sure, &rsure)?;
-        println!("Dashboard sections and chart data match");
+    if let Some(command) = args.command {
+        match command {
+            Command::Dashboard { sure, rsure } => {
+                checks::ws20::compare(&sure, &rsure)?;
+                println!("Dashboard sections and chart data match");
+            }
+            Command::Reports { sure, rsure } => {
+                checks::ws21::compare(&sure, &rsure)?;
+                println!("Reports and CSVs match for all five periods");
+            }
+        }
         return Ok(0);
     }
 
