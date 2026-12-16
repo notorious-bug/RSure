@@ -59,7 +59,7 @@ fn subtype(fields: &Fields) -> Option<String> {
 }
 
 /// The form's values as submitted, to show again after a refused submit.
-pub(crate) fn values_from(fields: &Fields) -> FormValues {
+pub fn values_from(fields: &Fields) -> FormValues {
     let text = |name: &str| account_field(fields, name).unwrap_or_default().to_string();
     FormValues {
         // A refused submit shows the form as typed; the page's own return_to is not in its query.
@@ -105,6 +105,8 @@ pub(crate) fn values_from(fields: &Fields) -> FormValues {
         purchase_date: accountable_field(fields, "purchase_date")
             .unwrap_or_default()
             .to_string(),
+        // The investments crate sets its own fields on the values it re-renders.
+        investment: None,
     }
 }
 
@@ -200,7 +202,7 @@ fn numericality_error(value: &str) -> Option<String> {
 }
 
 /// The account from the submitted fields; `Err` names what is missing.
-pub(crate) fn new_account(
+pub fn new_account(
     fields: &Fields,
     family_currency: Option<&str>,
     kind: AccountableType,
@@ -240,7 +242,7 @@ pub(crate) fn new_account(
     })
 }
 
-fn invalid_message(error: &Invalid) -> String {
+pub fn invalid_message(error: &Invalid) -> String {
     match error {
         Invalid::NameBlank => service::blank_message("Name"),
         Invalid::BalanceMissing => service::blank_message("Balance"),
@@ -249,7 +251,7 @@ fn invalid_message(error: &Invalid) -> String {
 }
 
 /// The signed cookie jar of the request, for the flash.
-pub(crate) fn cookies(headers: &HeaderMap, state: &AppState) -> SignedCookieJar {
+pub fn cookies(headers: &HeaderMap, state: &AppState) -> SignedCookieJar {
     SignedCookieJar::from_headers(headers, cookie_key(&state.config.secret_key_base))
 }
 
@@ -293,7 +295,7 @@ async fn render_form(
 }
 
 /// The form page with `message` above its fields. An error answers 422, a notice 200.
-pub(crate) async fn render_message(
+pub async fn render_message(
     state: &AppState,
     current: &CurrentUser,
     kind: AccountableType,
@@ -329,7 +331,7 @@ pub(crate) async fn render_message(
     (status, HtmlResponse(page.0)).into_response()
 }
 
-pub(crate) async fn new_of(
+pub async fn new_of(
     state: AppState,
     current: CurrentUser,
     kind: AccountableType,
@@ -371,7 +373,7 @@ pub(crate) async fn new_of(
     Ok(return_to::store(&state, &headers, &query, response))
 }
 
-pub(crate) async fn create_of(
+pub async fn create_of(
     state: AppState,
     current: CurrentUser,
     headers: HeaderMap,
@@ -383,7 +385,7 @@ pub(crate) async fn create_of(
 
 /// Creates the account. A draft (a property in its setup wizard) goes on to its balances step;
 /// every other account goes to its page.
-pub(crate) async fn create_with(
+pub async fn create_with(
     state: AppState,
     current: CurrentUser,
     headers: HeaderMap,
@@ -425,7 +427,7 @@ pub(crate) async fn create_with(
 
 /// The stored values of account `id` as its edit form shows them, with the `return_to` of the
 /// request. `None` when the family has no account of this kind with that id.
-pub(crate) async fn stored_values(
+pub async fn stored_values(
     db: &kernel::db::Db,
     family_id: Uuid,
     kind: AccountableType,
@@ -476,7 +478,7 @@ pub(crate) async fn stored_values(
     Ok(Some(values))
 }
 
-pub(crate) async fn edit_of(
+pub async fn edit_of(
     state: AppState,
     current: CurrentUser,
     kind: AccountableType,
@@ -493,14 +495,14 @@ pub(crate) async fn edit_of(
 
 /// What a submitted update of an account did: saved, refused with the reason the form shows, or
 /// found no account of the family.
-pub(crate) enum Written {
+pub enum Written {
     Saved,
     Refused(Invalid),
     NotFound,
 }
 
 /// Validates the submitted fields and writes them to account `id`, as Sure's `update` does.
-pub(crate) async fn write_update(
+pub async fn write_update(
     state: &AppState,
     current: &CurrentUser,
     kind: AccountableType,
@@ -552,7 +554,7 @@ pub(crate) async fn write_update(
     }
 }
 
-pub(crate) async fn update_of(
+pub async fn update_of(
     state: AppState,
     current: CurrentUser,
     headers: HeaderMap,

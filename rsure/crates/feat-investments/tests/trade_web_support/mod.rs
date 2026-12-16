@@ -135,7 +135,10 @@ impl SignedIn {
         let token = csrf::token(&state.config.secret_key_base, session.id);
         SignedIn {
             router: kernel::auth::protect(
-                ui::context::layer(feat_investments::routes(), &state),
+                ui::context::layer(
+                    feat_investments::routes().merge(feat_accounts::routes()),
+                    &state,
+                ),
                 &state,
             )
             .layer(axum::middleware::from_fn_with_state(
