@@ -1,5 +1,13 @@
 //! WS-22: budgets. See `rsure/plan/workstreams/` for the scope and the Sure files it ports.
 
+pub mod budget;
+pub mod budget_category;
+pub mod cash;
+pub mod family;
+pub mod records;
+pub mod rollover;
+pub mod search;
+
 use kernel::AppState;
 
 pub fn routes() -> axum::Router<AppState> {
