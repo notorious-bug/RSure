@@ -1031,6 +1031,7 @@ dependencies = [
  "axum-extra",
  "chrono",
  "feat-accounts",
+ "feat-entries",
  "insta",
  "kernel",
  "rust_decimal",
