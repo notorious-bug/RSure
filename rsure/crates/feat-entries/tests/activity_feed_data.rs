@@ -514,9 +514,11 @@ async fn returns_cash_and_holdings_data_for_investment_accounts() {
     let day3 = feed
         .days
         .iter()
-        .find(|day| day.day == period_start() + Duration::days(2))
-        .expect("day 3 is in the feed");
-    let balance = day3.balance_detail.expect("day 3 has a balance row");
+        .find(|day| day.day == period_start() + Duration::days(2));
+    assert!(day3.is_some());
+    let day3 = day3.unwrap();
+    assert!(day3.balance_detail.is_some());
+    let balance = day3.balance_detail.unwrap();
     assert_eq!(balance.end_cash_balance, Decimal::from(400));
     assert_eq!(balance.end_non_cash_balance, Decimal::from(1500));
     assert_eq!(balance.end_balance, Decimal::from(1900));
