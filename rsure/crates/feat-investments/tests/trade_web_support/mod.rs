@@ -157,6 +157,22 @@ impl SignedIn {
         &self.db
     }
 
+    /// Signs the same client in as another user of the fixtures (Sure's `sign_in users(:empty)`),
+    /// keeping the database.
+    pub async fn sign_in_as(&mut self, user: &str) {
+        let session = Session::create(&self.db, identify(user), None, None, Utc::now().naive_utc())
+            .await
+            .expect("session created");
+        let jar = SignedCookieJar::new(cookie_key(&self.state.config.secret_key_base))
+            .add(session_cookie(session.id));
+        let set_cookie = jar.into_response();
+        let set_cookie = set_cookie.headers()[header::SET_COOKIE]
+            .to_str()
+            .expect("cookie header");
+        self.cookie = set_cookie.split(';').next().unwrap_or_default().to_string();
+        self.token = csrf::token(&self.state.config.secret_key_base, session.id);
+    }
+
     async fn run(&self, request: Request<Body>) -> Response {
         self.router
             .clone()
@@ -230,6 +246,15 @@ pub async fn sync_requests(db: &Db, account_id: Uuid) -> i64 {
 /// The flash is a signed cookie: its value is the 44-character base64 HMAC, then the JSON. The
 /// signature is the server's concern; a test only reads the payload.
 pub fn flash_notice(response: &Response) -> Option<String> {
+    flash_message(response, "notice")
+}
+
+/// The alert of the flash a response sets (`flash[:alert]`).
+pub fn flash_alert(response: &Response) -> Option<String> {
+    flash_message(response, "alert")
+}
+
+fn flash_message(response: &Response, key: &str) -> Option<String> {
     const SIGNATURE_LENGTH: usize = 44;
     let pair = response
         .headers()
@@ -243,7 +268,7 @@ pub fn flash_notice(response: &Response) -> Option<String> {
     let payload = percent_decode(raw);
     let json = payload.get(SIGNATURE_LENGTH..)?;
     let flash: serde_json::Value = serde_json::from_str(json).ok()?;
-    flash.get("notice")?.as_str().map(str::to_string)
+    flash.get(key)?.as_str().map(str::to_string)
 }
 
 fn percent_decode(text: &str) -> String {

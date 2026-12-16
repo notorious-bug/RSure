@@ -4,6 +4,7 @@
 //! A trade is addressed by its entry id. Sure's `Trade` is the entryable behind an `Entry`, and
 //! the answers below need both rows, so `TradeRecord` carries them together.
 
+pub mod conversion;
 pub mod create_form;
 pub mod entry_writes;
 pub mod search;

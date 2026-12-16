@@ -474,7 +474,7 @@ async fn stored_lot(
 
 /// Fires `EntryChanged` after a commit. A hook failure is logged, not returned: the write has
 /// already happened.
-async fn publish(
+pub(crate) async fn publish(
     state: &AppState,
     family_id: Uuid,
     account_id: Uuid,

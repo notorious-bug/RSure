@@ -7,7 +7,7 @@
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html as HtmlResponse, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
@@ -17,8 +17,10 @@ use kernel::AppState;
 use kernel::auth::CurrentUser;
 use kernel::auth::flash::{self, Flash};
 use kernel::db::Db;
-use kernel::i18n::t;
+use kernel::i18n::{t, t_with};
 use kernel::models::Entry;
+use kernel::models::Security as SecurityRow;
+use kernel::money::Money;
 use rust_decimal::Decimal;
 use ui::ds::overlays::Dialog;
 use ui::forms::{Field, FormBuilder};
@@ -26,6 +28,9 @@ use ui::html::{Attrs, Html, escape};
 use ui::money_field::MoneyField;
 use uuid::Uuid;
 
+use crate::security;
+use crate::trade::conversion::{self, ConvertInput, ConvertOutcome};
+use crate::trade::create_form::resolve_offline;
 use crate::trade::entry_writes::{self, TradeEntryState, WriteError};
 use crate::trade::{self, TradeRecord, create_form};
 
@@ -765,12 +770,39 @@ async fn destroy(
     }
 }
 
+/// The securities an account holds, one per ticker and sorted by ticker, as the convert form lists
+/// them.
+async fn account_securities(db: &Db, account_id: Uuid) -> sqlx::Result<Vec<SecurityRow>> {
+    let rows: Vec<SecurityRow> = sqlx::query_as(
+        "SELECT DISTINCT s.* FROM holdings h JOIN securities s ON s.id = h.security_id \
+         WHERE h.account_id = $1 ORDER BY s.ticker",
+    )
+    .bind(account_id)
+    .fetch_all(db)
+    .await?;
+    let mut seen = std::collections::HashSet::new();
+    Ok(rows
+        .into_iter()
+        .filter(|security| seen.insert(security.ticker.clone()))
+        .collect())
+}
+
+/// The account's name, for the convert dialog's summary.
+async fn account_name(db: &Db, account_id: Uuid) -> sqlx::Result<String> {
+    let name: Option<String> = sqlx::query_scalar("SELECT name FROM accounts WHERE id = $1")
+        .bind(account_id)
+        .fetch_one(db)
+        .await?;
+    Ok(name.unwrap_or_default())
+}
+
 /// `GET /transactions/:id/convert_to_trade`: the dialog that turns a transaction into a trade.
 async fn convert_to_trade(
     State(state): State<AppState>,
     current: CurrentUser,
     jar: SignedCookieJar,
     Path(id): Path<Uuid>,
+    RawQuery(query): RawQuery,
 ) -> Response {
     let entry = match transaction_entry_in_family(&state.db, current.family.id, id).await {
         Ok(Some(entry)) => entry,
@@ -787,19 +819,136 @@ async fn convert_to_trade(
         }
         Err(error) => return internal(error),
     }
+    let params = form_pairs(query.unwrap_or_default().as_bytes());
+    // Sure's view prefers the `activity_label` the badge passed, else the entry's sign decides.
+    let default_label = present(&params, "activity_label")
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if entry.amount > Decimal::ZERO {
+                "Sell".to_string()
+            } else {
+                "Buy".to_string()
+            }
+        });
+    let holdings = match account_securities(&state.db, entry.account_id).await {
+        Ok(holdings) => holdings,
+        Err(error) => return internal(error),
+    };
+    let account = match account_name(&state.db, entry.account_id).await {
+        Ok(name) => name,
+        Err(error) => return internal(error),
+    };
     html_response(
         jar,
         StatusCode::OK,
-        dialog(convert_form_html(&entry, id), false),
+        dialog(
+            convert_form_html(&entry, id, &account, &holdings, &default_label),
+            false,
+        ),
     )
 }
 
-/// The convert dialog's form. Its fields are the subset of Sure's `convert_to_trade` form that the
-/// posted action reads: the ticker, quantity, price and activity.
-fn convert_form_html(entry: &Entry, transaction_id: Uuid) -> Html {
+/// `Security`'s combobox-style label in the convert picker: the ticker, then the name cut to 25
+/// characters as Rails' `truncate(25)` cuts it.
+fn holding_label(security: &SecurityRow) -> String {
+    let mut label = security.ticker.clone();
+    if let Some(name) = security.name.as_deref().filter(|name| !name.is_empty()) {
+        let short: String = if name.chars().count() > 25 {
+            format!("{}...", name.chars().take(22).collect::<String>())
+        } else {
+            name.to_string()
+        };
+        label.push_str(&format!(" - {short}"));
+    }
+    label
+}
+
+/// The convert dialog's form, as Sure's `transactions/convert_to_trade` shows it without a price
+/// provider: the transaction's summary, the security (a pick from the account's holdings, or a
+/// ticker), the quantity and price, the activity and the exchange.
+fn convert_form_html(
+    entry: &Entry,
+    transaction_id: Uuid,
+    account: &str,
+    holdings: &[SecurityRow],
+    default_label: &str,
+) -> Html {
     let action = format!("/transactions/{transaction_id}/create_trade_from_transaction");
     let currency = entry.currency.clone().unwrap_or_default();
+    let amount = Money::new(entry.amount.abs(), &currency).format();
     let form = FormBuilder::bare();
+
+    let security_field = if holdings.is_empty() {
+        form.text_field(
+            "ticker",
+            &Field::new()
+                .label(&t("transactions.convert_to_trade.security_label"))
+                .placeholder(&t("transactions.convert_to_trade.ticker_placeholder"))
+                .required()
+                .attr("pattern", "[A-Za-z0-9.:-]{1,20}")
+                .attr("title", t("transactions.convert_to_trade.ticker_hint")),
+        )
+        .0 + &format!(
+            "<p class=\"text-xs text-secondary\">{}</p>",
+            escape(&t("transactions.convert_to_trade.ticker_hint"))
+        )
+    } else {
+        let mut options = format!(
+            "<option value=\"\">{}</option>",
+            escape(&t("transactions.convert_to_trade.security_prompt"))
+        );
+        for security in holdings {
+            options.push_str(&format!(
+                "<option value=\"{}\" data-ticker=\"{}\">{}</option>",
+                escape(&security.id.to_string()),
+                escape(&security.ticker),
+                escape(&holding_label(security))
+            ));
+        }
+        options.push_str(&format!(
+            "<option value=\"__custom__\">{}</option>",
+            escape(&t("transactions.convert_to_trade.security_custom"))
+        ));
+        let custom = form
+            .text_field(
+                "custom_ticker",
+                &Field::new()
+                    .placeholder(&t("transactions.convert_to_trade.ticker_placeholder"))
+                    .attr("pattern", "[A-Za-z0-9.:-]{1,20}")
+                    .attr("title", t("transactions.convert_to_trade.ticker_hint")),
+            )
+            .0;
+        format!(
+            "<label class=\"font-medium text-sm text-primary block\" for=\"security_id\">{}</label>\
+             <select id=\"security_id\" name=\"security_id\" class=\"form-field__input border border-secondary rounded-lg px-3 py-2 w-full text-primary bg-container\">{options}</select>\
+             <p class=\"text-xs text-secondary mt-1\">{}</p>\
+             <div class=\"hidden mt-2\" data-convert-to-trade-target=\"customWrapper\">{custom}<p class=\"text-xs text-secondary mt-1\">{}</p></div>",
+            escape(&t("transactions.convert_to_trade.security_label")),
+            escape(&t("transactions.convert_to_trade.security_not_listed_hint")),
+            escape(&t("transactions.convert_to_trade.ticker_hint")),
+        )
+    };
+
+    let quantity = form
+        .number_field(
+            "qty",
+            &Field::new()
+                .label(&t("transactions.convert_to_trade.quantity_label"))
+                .placeholder(&t("transactions.convert_to_trade.quantity_placeholder"))
+                .attr("step", "any"),
+        )
+        .0;
+    let price = form
+        .number_field(
+            "price",
+            &Field::new()
+                .label(&t("transactions.convert_to_trade.price_label"))
+                .placeholder(&t("transactions.convert_to_trade.price_placeholder"))
+                .attr("step", "any")
+                .attr("min", "0"),
+        )
+        .0;
+
     let activity_choices = [
         (t("transactions.activity_labels.buy"), "Buy"),
         (t("transactions.activity_labels.sell"), "Sell"),
@@ -808,67 +957,214 @@ fn convert_form_html(entry: &Entry, transaction_id: Uuid) -> Html {
         .iter()
         .map(|(text, value)| (text.as_str(), *value))
         .collect();
-    let default_label = if entry.amount > Decimal::ZERO {
-        "Sell"
-    } else {
-        "Buy"
-    };
     let activity = Field::new()
         .label(&t("transactions.convert_to_trade.trade_type_label"))
         .selected(default_label);
+    let exchange = form
+        .text_field(
+            "exchange_operating_mic",
+            &Field::new()
+                .label(&t("transactions.convert_to_trade.exchange_label"))
+                .placeholder(&t("transactions.convert_to_trade.exchange_placeholder"))
+                .attr("pattern", "[A-Z]{4}")
+                .attr("title", t("transactions.convert_to_trade.exchange_hint")),
+        )
+        .0;
+
+    let heading = escape(&t("transactions.convert_to_trade.title"));
+    let description = escape(&t("transactions.convert_to_trade.description"));
+    let summary = format!(
+        "<div class=\"space-y-2 p-3 bg-surface-inset rounded-lg border border-primary\">\
+         <div class=\"text-sm\"><span class=\"text-secondary\">{}</span> <span class=\"font-medium text-primary\">{}</span></div>\
+         <div class=\"text-sm\"><span class=\"text-secondary\">{}</span> <span class=\"font-medium text-primary\">{}</span></div>\
+         <div class=\"text-sm\"><span class=\"text-secondary\">{}</span> <span class=\"font-medium text-primary\">{}</span></div>\
+         </div>",
+        escape(&t("transactions.convert_to_trade.date_label")),
+        escape(
+            &entry
+                .date
+                .map(|date| date.format("%b %d, %Y").to_string())
+                .unwrap_or_default()
+        ),
+        escape(&t("transactions.convert_to_trade.account_label")),
+        escape(account),
+        escape(&t("transactions.convert_to_trade.amount_label")),
+        escape(&amount),
+    );
     let body = format!(
-        "{}{}{}{}",
-        form.text_field(
-            "ticker",
-            &Field::new()
-                .label(&t("transactions.convert_to_trade.security_label"))
-                .placeholder(&t("transactions.convert_to_trade.ticker_placeholder"))
-                .required(),
-        )
-        .0,
-        form.number_field(
-            "qty",
-            &Field::new()
-                .label(&t("transactions.convert_to_trade.quantity_label"))
-                .attr("step", "any"),
-        )
-        .0,
-        form.number_field(
-            "price",
-            &Field::new()
-                .label(&t("transactions.convert_to_trade.price_label"))
-                .attr("step", "any")
-                .attr("min", "0"),
-        )
-        .0,
+        "{summary}<div class=\"space-y-4\">\
+         <div class=\"space-y-1\">{security_field}</div>\
+         <div class=\"grid grid-cols-2 gap-4\">\
+         <div class=\"space-y-1\">{quantity}<p class=\"text-xs text-secondary\">{}</p></div>\
+         <div class=\"space-y-1\">{price}<p class=\"text-xs text-secondary\">{}</p></div>\
+         </div>\
+         <p class=\"text-xs text-secondary bg-surface-inset p-2 rounded\">{}</p>\
+         <div class=\"space-y-1\">{}<p class=\"text-xs text-secondary\">{}</p></div>\
+         <div class=\"space-y-1\">{exchange}<p class=\"text-xs text-secondary\">{}</p></div>\
+         </div>",
+        escape(&t("transactions.convert_to_trade.quantity_hint")),
+        escape(&t_with(
+            "transactions.convert_to_trade.price_hint",
+            &[("currency", &currency)]
+        )),
+        escape(&t_with(
+            "transactions.convert_to_trade.qty_or_price_hint",
+            &[("amount", &amount)]
+        )),
         form.select("investment_activity_label", &choices, &activity)
             .0,
+        escape(&t("transactions.convert_to_trade.trade_type_hint")),
+        escape(&t("transactions.convert_to_trade.exchange_hint")),
     );
-    let heading = escape(&t("transactions.convert_to_trade.title"));
-    let description = escape(&format!("{} {currency}", entry.amount.abs()));
+    let footer = format!(
+        "<div class=\"flex justify-end gap-3 pt-4 border-t border-primary\">\
+         <button type=\"button\" data-action=\"DS--dialog#close\" class=\"text-sm text-secondary\">{}</button>{}</div>",
+        escape(&t("transactions.convert_to_trade.cancel")),
+        form.submit(&t("transactions.convert_to_trade.submit")).0,
+    );
     Html(format!(
         "<h2 class=\"text-lg font-semibold text-primary\">{heading}</h2><p class=\"text-sm text-secondary\">{description}</p>{}",
         form.form_with(
             &action,
             "post",
-            &Attrs::new().set("data-turbo-frame", "_top"),
-            |_| Html(body.clone())
+            &Attrs::new()
+                .set("class", "space-y-4")
+                .set("data-turbo-frame", "_top"),
+            |_| Html(format!("{body}{footer}"))
         )
         .0
     ))
 }
 
-/// `POST /transactions/:id/create_trade_from_transaction`: not ported yet. The conversion needs
-/// `Security::Resolver` for the posted ticker, the quantity and price inference, and the locked
-/// source entry, which are still open.
+/// The flash redirect of a refused conversion: the conversion's error under `key`, back to
+/// `location`.
+fn conversion_alert(jar: SignedCookieJar, key: &str, location: &str) -> Response {
+    let flash = Flash::alert(t(&format!("transactions.convert_to_trade.errors.{key}")));
+    redirect_with_flash(jar, &flash, location)
+}
+
+/// Where a refused conversion returns: the page the form was opened on, else the transactions list.
+fn conversion_back(headers: &HeaderMap) -> String {
+    feat_accounts::turbo::same_host_referer(headers).unwrap_or_else(|| "/transactions".to_string())
+}
+
+/// Sure's `resolve_security_for_conversion`: the security the posted form names. `Err` carries the
+/// flash key of the refusal.
+async fn resolve_conversion_security(
+    db: &Db,
+    fields: &[(String, String)],
+    country: Option<&str>,
+) -> Result<Result<SecurityRow, &'static str>, WriteError> {
+    let exchange = present(fields, "exchange_operating_mic").map(str::to_string);
+    let Some(security_id) = scalar(fields, "security_id") else {
+        return resolve_typed_security(db, fields, exchange.as_deref(), country).await;
+    };
+    if security_id == "__custom__" {
+        return resolve_typed_security(db, fields, exchange.as_deref(), country).await;
+    }
+    let Ok(id) = Uuid::parse_str(security_id) else {
+        return Ok(Err("security_not_found"));
+    };
+    let found: Option<SecurityRow> = sqlx::query_as("SELECT * FROM securities WHERE id = $1")
+        .bind(id)
+        .fetch_optional(db)
+        .await?;
+    Ok(found.ok_or("security_not_found"))
+}
+
+/// The ticker branch of the resolution: a combobox pick (`SYMBOL|MIC|provider`) or a typed ticker,
+/// resolved offline on the exchange the form gives.
+async fn resolve_typed_security(
+    db: &Db,
+    fields: &[(String, String)],
+    exchange: Option<&str>,
+    country: Option<&str>,
+) -> Result<Result<SecurityRow, &'static str>, WriteError> {
+    if let Some(combobox) = present(fields, "ticker") {
+        let parsed = security::parse_combobox_id(combobox);
+        let Some(ticker) = parsed
+            .ticker
+            .as_deref()
+            .map(str::trim)
+            .filter(|ticker| !ticker.is_empty())
+        else {
+            return Ok(Err("enter_ticker"));
+        };
+        let mic = parsed.exchange_operating_mic.as_deref().or(exchange);
+        return resolve_offline(db, ticker, mic, country).await.map(Ok);
+    }
+    if let Some(custom) = present(fields, "custom_ticker") {
+        return resolve_offline(db, custom, exchange, country).await.map(Ok);
+    }
+    Ok(Err("enter_ticker"))
+}
+
+/// `POST /transactions/:id/create_trade_from_transaction`: converts the transaction into a trade of
+/// the posted security, and excludes the transaction it replaces.
 async fn create_trade_from_transaction(
     State(state): State<AppState>,
     current: CurrentUser,
+    headers: HeaderMap,
+    jar: SignedCookieJar,
     Path(id): Path<Uuid>,
+    body: Bytes,
 ) -> Response {
-    match transaction_entry_in_family(&state.db, current.family.id, id).await {
-        Ok(Some(_)) => StatusCode::NOT_IMPLEMENTED.into_response(),
-        Ok(None) => not_found(),
-        Err(error) => internal(error),
+    let entry = match transaction_entry_in_family(&state.db, current.family.id, id).await {
+        Ok(Some(entry)) => entry,
+        Ok(None) => return not_found(),
+        Err(error) => return internal(error),
+    };
+    let back = conversion_back(&headers);
+    match supports_trades(&state.db, entry.account_id).await {
+        Ok(true) => {}
+        Ok(false) => return conversion_alert(jar, "not_investment_account", &back),
+        Err(error) => return internal(error),
+    }
+    if entry.excluded {
+        return conversion_alert(jar, "already_converted", &back);
+    }
+
+    let fields = request_fields(&headers, &body);
+    let security =
+        match resolve_conversion_security(&state.db, &fields, current.family.country.as_deref())
+            .await
+        {
+            Ok(Ok(security)) => security,
+            Ok(Err(key)) => return conversion_alert(jar, key, &back),
+            Err(WriteError::Db(error)) => return internal(error),
+            Err(error) => {
+                let message = t_with(
+                    "transactions.convert_to_trade.errors.unexpected_error",
+                    &[("error", &error.to_string())],
+                );
+                return redirect_with_flash(jar, &Flash::alert(message), &back);
+            }
+        };
+
+    let input = ConvertInput {
+        // `params[:qty].to_d.abs`: a value that does not read as a number is zero.
+        qty: present(&fields, "qty").map(|text| text.parse::<Decimal>().unwrap_or_default().abs()),
+        price: present(&fields, "price").map(|text| text.parse::<Decimal>().unwrap_or_default()),
+        activity_label: present(&fields, "investment_activity_label").map(str::to_string),
+        trade_name: scalar(&fields, "trade_name").map(str::to_string),
+    };
+    match conversion::convert(&state, current.family.id, entry.id, &security, &input).await {
+        Ok(ConvertOutcome::Converted { account_id }) => {
+            let flash = Flash::notice(t("transactions.convert_to_trade.success"));
+            redirect_with_flash(jar, &flash, &account_path(account_id))
+        }
+        Ok(ConvertOutcome::AlreadyConverted) => conversion_alert(jar, "already_converted", &back),
+        Ok(ConvertOutcome::EnterQtyOrPrice) => conversion_alert(jar, "enter_qty_or_price", &back),
+        Ok(ConvertOutcome::InvalidQtyOrPrice) => {
+            conversion_alert(jar, "invalid_qty_or_price", &back)
+        }
+        Err(WriteError::NotFound) => not_found(),
+        Err(error) => {
+            let message = t_with(
+                "transactions.convert_to_trade.errors.unexpected_error",
+                &[("error", &error.to_string())],
+            );
+            redirect_with_flash(jar, &Flash::alert(message), &back)
+        }
     }
 }
