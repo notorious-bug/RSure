@@ -7,6 +7,7 @@
 
 pub mod budget_categories;
 pub mod budgets;
+pub mod nav;
 
 use axum::Router;
 use axum::http::{StatusCode, header};
