@@ -12,6 +12,7 @@ use kernel::fx::NEAREST_RATE_LOOKBACK_DAYS;
 use kernel::models::{Entry, Holding, Security, SecurityPrice, SecuritySplit, Trade};
 use kernel::money::{ExchangeError, Money};
 use rust_decimal::Decimal;
+use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::holding_data::{Ratio, scale, unscale};
@@ -32,6 +33,15 @@ pub struct AccountCtx {
 
 impl AccountCtx {
     pub async fn load(db: &Db, account_id: Uuid, today: NaiveDate) -> sqlx::Result<AccountCtx> {
+        Self::load_in(&mut *db.acquire().await?, account_id, today).await
+    }
+
+    /// [`AccountCtx::load`] on the caller's connection, inside its transaction.
+    pub async fn load_in(
+        conn: &mut PgConnection,
+        account_id: Uuid,
+        today: NaiveDate,
+    ) -> sqlx::Result<AccountCtx> {
         let (id, family_id, currency, cost_basis_method, first_entry_date): (
             Uuid,
             Uuid,
@@ -44,7 +54,7 @@ impl AccountCtx {
              FROM accounts a WHERE a.id = $1",
         )
         .bind(account_id)
-        .fetch_one(db)
+        .fetch_one(conn)
         .await?;
         let currency =
             currency.ok_or_else(|| sqlx::Error::Decode("account without a currency".into()))?;
@@ -69,6 +79,15 @@ impl RateBook {
     /// Every stored positive rate from `currencies` into `to`. Loads all dates, since a conversion
     /// can ask for any day of the account's history.
     pub async fn load(db: &Db, currencies: &[String], to: &str) -> sqlx::Result<RateBook> {
+        Self::load_in(&mut *db.acquire().await?, currencies, to).await
+    }
+
+    /// [`RateBook::load`] on the caller's connection, inside its transaction.
+    pub async fn load_in(
+        conn: &mut PgConnection,
+        currencies: &[String],
+        to: &str,
+    ) -> sqlx::Result<RateBook> {
         if currencies.is_empty() {
             return Ok(RateBook::default());
         }
@@ -78,7 +97,7 @@ impl RateBook {
         )
         .bind(currencies)
         .bind(to)
-        .fetch_all(db)
+        .fetch_all(conn)
         .await?;
         let mut book = RateBook::default();
         for (from, target, date, rate) in rows {
@@ -299,9 +318,22 @@ impl PortfolioCache {
         security_ids: Option<&[Uuid]>,
         today: NaiveDate,
     ) -> sqlx::Result<PortfolioCache> {
-        let trades = load_trades(db, account.id).await?;
+        let mut conn = db.acquire().await?;
+        Self::load_in(&mut conn, account, use_holdings, security_ids, today).await
+    }
+
+    /// [`PortfolioCache::load`] on the caller's connection, inside its transaction, so it reads
+    /// what the transaction has written and takes no second pool connection.
+    pub async fn load_in(
+        conn: &mut PgConnection,
+        account: &AccountCtx,
+        use_holdings: bool,
+        security_ids: Option<&[Uuid]>,
+        today: NaiveDate,
+    ) -> sqlx::Result<PortfolioCache> {
+        let trades = load_trades(conn, account.id).await?;
         let holdings = if use_holdings {
-            load_holdings(db, account.id).await?
+            load_holdings(conn, account.id).await?
         } else {
             Vec::new()
         };
@@ -317,9 +349,9 @@ impl PortfolioCache {
             ids.retain(|id| wanted.contains(id));
         }
 
-        let securities = load_securities(db, &ids).await?;
-        let db_prices = load_prices(db, &ids, account.start_date, today).await?;
-        let splits = load_splits(db, &ids).await?;
+        let securities = load_securities(conn, &ids).await?;
+        let db_prices = load_prices(conn, &ids, account.start_date, today).await?;
+        let splits = load_splits(conn, &ids).await?;
 
         let mut unpriced_ids: Vec<Uuid> = Vec::new();
         for trade in trades
@@ -331,14 +363,14 @@ impl PortfolioCache {
                 push_unique(&mut unpriced_ids, id);
             }
         }
-        let earlier_prices = load_earlier_prices(db, &unpriced_ids, account.start_date).await?;
+        let earlier_prices = load_earlier_prices(conn, &unpriced_ids, account.start_date).await?;
 
         let mut currencies: Vec<String> = trades.iter().map(trade_currency).collect();
         currencies.extend(db_prices.iter().map(|p| p.currency.clone()));
         currencies.extend(holdings.iter().map(|h| h.currency.clone()));
         currencies.sort();
         currencies.dedup();
-        let rates = RateBook::load(db, &currencies, &account.currency).await?;
+        let rates = RateBook::load_in(conn, &currencies, &account.currency).await?;
 
         Ok(PortfolioCache::from_parts(CacheParts {
             account: account.clone(),
@@ -932,18 +964,18 @@ fn push_unique(ids: &mut Vec<Uuid>, id: Uuid) {
     }
 }
 
-async fn load_trades(db: &Db, account_id: Uuid) -> sqlx::Result<Vec<EntryTrade>> {
+async fn load_trades(conn: &mut PgConnection, account_id: Uuid) -> sqlx::Result<Vec<EntryTrade>> {
     let entries: Vec<Entry> = sqlx::query_as(
         "SELECT * FROM entries WHERE account_id = $1 AND entryable_type = 'Trade' \
          ORDER BY date, created_at, id",
     )
     .bind(account_id)
-    .fetch_all(db)
+    .fetch_all(&mut *conn)
     .await?;
     let trade_ids: Vec<Uuid> = entries.iter().filter_map(|e| e.entryable_id).collect();
     let trades: Vec<Trade> = sqlx::query_as("SELECT * FROM trades WHERE id = ANY($1)")
         .bind(&trade_ids)
-        .fetch_all(db)
+        .fetch_all(conn)
         .await?;
     let mut by_id: HashMap<Uuid, Trade> = trades.into_iter().map(|t| (t.id, t)).collect();
 
@@ -960,28 +992,28 @@ async fn load_trades(db: &Db, account_id: Uuid) -> sqlx::Result<Vec<EntryTrade>>
     Ok(result)
 }
 
-async fn load_holdings(db: &Db, account_id: Uuid) -> sqlx::Result<Vec<Holding>> {
+async fn load_holdings(conn: &mut PgConnection, account_id: Uuid) -> sqlx::Result<Vec<Holding>> {
     sqlx::query_as("SELECT * FROM holdings WHERE account_id = $1 ORDER BY date, id")
         .bind(account_id)
-        .fetch_all(db)
+        .fetch_all(conn)
         .await
 }
 
-async fn load_securities(db: &Db, ids: &[Uuid]) -> sqlx::Result<Vec<Security>> {
+async fn load_securities(conn: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<Vec<Security>> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
     let mut securities: Vec<Security> =
         sqlx::query_as("SELECT * FROM securities WHERE id = ANY($1)")
             .bind(ids)
-            .fetch_all(db)
+            .fetch_all(conn)
             .await?;
     securities.sort_by_key(|s| ids.iter().position(|id| *id == s.id));
     Ok(securities)
 }
 
 async fn load_prices(
-    db: &Db,
+    conn: &mut PgConnection,
     ids: &[Uuid],
     start: NaiveDate,
     today: NaiveDate,
@@ -996,22 +1028,22 @@ async fn load_prices(
     .bind(ids)
     .bind(start)
     .bind(today)
-    .fetch_all(db)
+    .fetch_all(conn)
     .await
 }
 
-async fn load_splits(db: &Db, ids: &[Uuid]) -> sqlx::Result<Vec<SecuritySplit>> {
+async fn load_splits(conn: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<Vec<SecuritySplit>> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
     sqlx::query_as("SELECT * FROM security_splits WHERE security_id = ANY($1) ORDER BY ex_date, id")
         .bind(ids)
-        .fetch_all(db)
+        .fetch_all(conn)
         .await
 }
 
 async fn load_earlier_prices(
-    db: &Db,
+    conn: &mut PgConnection,
     ids: &[Uuid],
     before: NaiveDate,
 ) -> sqlx::Result<Vec<SecurityPrice>> {
@@ -1025,6 +1057,6 @@ async fn load_earlier_prices(
     )
     .bind(ids)
     .bind(before)
-    .fetch_all(db)
+    .fetch_all(conn)
     .await
 }

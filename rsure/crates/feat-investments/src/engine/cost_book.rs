@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::NaiveDate;
 use kernel::db::Db;
 use rust_decimal::Decimal;
+use sqlx::PgConnection;
 use uuid::Uuid;
 
 use kernel::models::{SecuritySplit, Trade};
@@ -16,7 +17,7 @@ use super::gapfill::SplitRatios;
 use super::holding_data::{HoldingData, Ratio};
 use super::lot_book::{Disposal, Lot, LotBook};
 use super::portfolio_cache::{AccountCtx, EntryTrade, PortfolioCache};
-use super::trade_helpers::{self, ManualLotCosts, load_manual_lot_costs};
+use super::trade_helpers::{self, ManualLotCosts, load_manual_lot_costs_in};
 
 /// The lot-book operations the calculators use. Arguments and results mirror [`LotBook`].
 pub trait CostBook {
@@ -202,9 +203,22 @@ pub async fn load_inputs(
     use_holdings: bool,
     security_ids: Option<&[Uuid]>,
 ) -> sqlx::Result<CalcInputs> {
-    let account = AccountCtx::load(db, account_id, today).await?;
-    let cache = PortfolioCache::load(db, &account, use_holdings, security_ids, today).await?;
-    let manual_lot_costs = load_manual_lot_costs(db, account_id).await?;
+    let mut conn = db.acquire().await?;
+    load_inputs_in(&mut conn, account_id, today, use_holdings, security_ids).await
+}
+
+/// [`load_inputs`] on the caller's connection, inside its transaction: every read goes through it,
+/// so the calculators see what the transaction has written and no second pool connection is taken.
+pub async fn load_inputs_in(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    today: NaiveDate,
+    use_holdings: bool,
+    security_ids: Option<&[Uuid]>,
+) -> sqlx::Result<CalcInputs> {
+    let account = AccountCtx::load_in(conn, account_id, today).await?;
+    let cache = PortfolioCache::load_in(conn, &account, use_holdings, security_ids, today).await?;
+    let manual_lot_costs = load_manual_lot_costs_in(conn, account_id).await?;
     Ok(CalcInputs {
         account,
         cache,

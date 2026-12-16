@@ -8,6 +8,7 @@ use kernel::db::Db;
 use kernel::models::Trade;
 use kernel::money::Money;
 use rust_decimal::Decimal;
+use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::portfolio_cache::{AccountCtx, RateBook};
@@ -101,12 +102,20 @@ pub type ManualLotCosts = HashMap<Uuid, Decimal>;
 /// `manual_lot_costs`: keyed by the acquiring entry, which is unique in the account. Not scoped to
 /// the run's securities: a trade can move to another security before its lot does.
 pub async fn load_manual_lot_costs(db: &Db, account_id: Uuid) -> sqlx::Result<ManualLotCosts> {
+    load_manual_lot_costs_in(&mut *db.acquire().await?, account_id).await
+}
+
+/// [`load_manual_lot_costs`] on the caller's connection, inside its transaction.
+pub async fn load_manual_lot_costs_in(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+) -> sqlx::Result<ManualLotCosts> {
     let rows: Vec<(Uuid, Decimal)> = sqlx::query_as(
         "SELECT source_entry_id, manual_total_cost FROM holding_lots \
          WHERE account_id = $1 AND source_entry_id IS NOT NULL AND manual_total_cost IS NOT NULL",
     )
     .bind(account_id)
-    .fetch_all(db)
+    .fetch_all(conn)
     .await?;
     Ok(rows.into_iter().collect())
 }

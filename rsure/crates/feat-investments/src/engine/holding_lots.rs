@@ -252,6 +252,17 @@ pub async fn store_lots(
     Ok(())
 }
 
+/// `account.lock!`: the account row `FOR UPDATE`, held until the transaction ends. Everything that
+/// restates an account's holdings and lots takes it first, in one lock order, so a sync and an edit
+/// of the same account never interleave.
+pub async fn lock_account(conn: &mut PgConnection, account_id: Uuid) -> sqlx::Result<()> {
+    sqlx::query("SELECT id FROM accounts WHERE id = $1 FOR UPDATE")
+        .bind(account_id)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 /// Replaces the disposals of an account's sales, within `security_ids` when given. The sales are
 /// what is scoped, so a sale that moved to another security is restated with it. The account row
 /// is locked first, so a restate and a background sync of one account cannot both insert.
@@ -261,10 +272,7 @@ pub async fn store_disposals(
     rows: &[DisposalRow],
     security_ids: Option<&[Uuid]>,
 ) -> sqlx::Result<()> {
-    sqlx::query("SELECT id FROM accounts WHERE id = $1 FOR UPDATE")
-        .bind(account_id)
-        .execute(&mut *conn)
-        .await?;
+    lock_account(&mut *conn, account_id).await?;
     match security_ids {
         None => {
             sqlx::query("DELETE FROM holding_lot_disposals WHERE account_id = $1")

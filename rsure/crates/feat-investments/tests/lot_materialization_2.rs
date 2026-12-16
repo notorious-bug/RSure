@@ -1,13 +1,13 @@
 //! Port of the tests of test/models/holding_lot_test.rb and test/models/holding_lot_disposal_test.rb
-//! that need only the materializer, the calculators, the lots and disposals, and their SQL setup.
-//! Tests that call Holding or Trade model methods (avg_cost, realized_gain_loss, lot_choices,
-//! remap_security!, reset_security_to_provider!, set_manual_cost_basis!, set_manual_total_cost!,
-//! unlock_cost!, Trade lot naming) are not ported here; they are listed by name in the report.
+//! that run the materializer, the calculators, the lots and disposals, and the Holding model's
+//! remap, reset, average cost and manual cost. The disposal tests that call Trade model methods
+//! (realized_gain_loss, lot_choices, Trade lot naming) are in trade_disposals.rs.
 //!
 //! Sure's `Entry#destroy` cascades to lots through the database's own foreign key, and
 //! `AccountProvider#destroy` nullifies its holdings; both are reproduced in SQL.
 
 mod common;
+mod holding_support;
 
 use chrono::{NaiveDate, NaiveDateTime};
 use common::*;
@@ -15,7 +15,10 @@ use feat_investments::engine::holding_lots;
 use feat_investments::engine::materializer::{self, Strategy};
 use feat_investments::engine::portfolio_snapshot::PortfolioSnapshot;
 use feat_investments::engine::reverse_calculator;
+use feat_investments::holding::{Holding, preload_avg_costs};
+use holding_support::{LotSpec, insert_lot, update};
 use kernel::db::Db;
+use kernel::money::Money;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use uuid::Uuid;
@@ -1097,4 +1100,1045 @@ async fn a_materialization_scoped_to_one_security_restates_only_that_securitys_d
             .await
             .unwrap();
     assert_eq!(restated_qty, vec![dec!(6)]);
+}
+
+// --- Remap and reset move the lots ------------------------------------------
+
+/// `@family.coinstats_items.create!` and `AccountProvider.create!`: the provider link of the account.
+async fn link_account(db: &Db, account: Uuid) -> Uuid {
+    provider_link(db, empty_family(), account).await
+}
+
+/// `provider_holding(security, qty, basis)`: the provider's row on June 10th, at 30 a unit.
+async fn provider_holding(
+    db: &Db,
+    account: Uuid,
+    provider: Uuid,
+    security: Uuid,
+    qty: Decimal,
+    basis: Option<Decimal>,
+) -> Uuid {
+    provider_row(db, account, provider, security, d(10), qty, basis).await;
+    holding_id(db, account, security, d(10)).await
+}
+
+/// `@account.holdings.find_by!(security:, date:).id`.
+async fn holding_id(db: &Db, account: Uuid, security: Uuid, date: NaiveDate) -> Uuid {
+    sqlx::query_scalar(
+        "SELECT id FROM holdings WHERE account_id = $1 AND security_id = $2 AND date = $3",
+    )
+    .bind(account)
+    .bind(security)
+    .bind(date)
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+/// `opening_lot(security, qty)`: `HoldingLot.create!(account:, security:, origin_security: security, qty:, currency: "USD")`.
+async fn opening_lot(db: &Db, account: Uuid, security: Uuid, qty: Decimal) -> Uuid {
+    opening_lot_with(db, account, security, qty, None, "USD", false).await
+}
+
+/// `opening_lot(...)` then `update!(unit_cost:, currency:, clamped:)`.
+async fn opening_lot_with(
+    db: &Db,
+    account: Uuid,
+    security: Uuid,
+    qty: Decimal,
+    unit_cost: Option<Decimal>,
+    currency: &str,
+    clamped: bool,
+) -> Uuid {
+    let mut spec = LotSpec::new(account, security, qty, currency);
+    spec.origin_security = Some(security);
+    spec.unit_cost = unit_cost;
+    spec.clamped = clamped;
+    insert_lot(db, &spec).await
+}
+
+/// A stored lot as the tests read it back.
+#[derive(Debug, PartialEq, sqlx::FromRow)]
+struct LotColumns {
+    #[sqlx(rename = "security_id")]
+    security: Uuid,
+    qty: Decimal,
+    unit_cost: Option<Decimal>,
+    clamped: bool,
+    manual_total_cost: Option<Decimal>,
+}
+
+/// `HoldingLot.find(id)`, or None when it no longer exists.
+async fn lot_columns(db: &Db, lot: Uuid) -> Option<LotColumns> {
+    sqlx::query_as(
+        "SELECT security_id, qty, unit_cost, clamped, manual_total_cost \
+         FROM holding_lots WHERE id = $1",
+    )
+    .bind(lot)
+    .fetch_optional(db)
+    .await
+    .unwrap()
+}
+
+/// `HoldingLot.order(:id).pluck(:id)`.
+async fn lot_ids(db: &Db) -> Vec<Uuid> {
+    sqlx::query_scalar("SELECT id FROM holding_lots ORDER BY id")
+        .fetch_all(db)
+        .await
+        .unwrap()
+}
+
+/// `HoldingLot.distinct.pluck(:security_id)`.
+async fn lot_securities(db: &Db) -> Vec<Uuid> {
+    sqlx::query_scalar("SELECT DISTINCT security_id FROM holding_lots ORDER BY 1")
+        .fetch_all(db)
+        .await
+        .unwrap()
+}
+
+/// `HoldingLot.exists?(security:)`.
+async fn lots_exist_for(db: &Db, security: Uuid) -> bool {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM holding_lots WHERE security_id = $1)")
+        .bind(security)
+        .fetch_one(db)
+        .await
+        .unwrap()
+}
+
+/// `HoldingLot.opening.where(security:).pick(:id, :origin_security_id)`, for the one opening lot.
+async fn opening_lot_of(db: &Db, security: Uuid) -> (Uuid, Option<Uuid>) {
+    sqlx::query_as(
+        "SELECT id, origin_security_id FROM holding_lots \
+         WHERE security_id = $1 AND source_entry_id IS NULL",
+    )
+    .bind(security)
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+/// `HoldingLot.opening.exists?`.
+async fn opening_lots_exist(db: &Db) -> bool {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM holding_lots WHERE source_entry_id IS NULL)")
+        .fetch_one(db)
+        .await
+        .unwrap()
+}
+
+/// `lot.set_manual_total_cost!(total)`.
+async fn set_lot_cost(db: &Db, lot: Uuid, total: Decimal) {
+    let mut conn = db.acquire().await.unwrap();
+    holding_lots::set_manual_total_cost(&mut conn, lot, total)
+        .await
+        .unwrap()
+        .expect("the total is accepted");
+}
+
+/// `lot.unlock_cost!`.
+async fn unlock_lot(db: &Db, lot: Uuid) {
+    let mut conn = db.acquire().await.unwrap();
+    holding_lots::unlock_cost(&mut conn, lot).await.unwrap();
+}
+
+/// `@account.holdings.find_by!(security:, date:)`'s cost basis, source and lock.
+async fn cost_columns(
+    db: &Db,
+    account: Uuid,
+    security: Uuid,
+    date: NaiveDate,
+) -> (Option<Decimal>, Option<String>, bool) {
+    sqlx::query_as(
+        "SELECT cost_basis, cost_basis_source, cost_basis_locked FROM holdings \
+         WHERE account_id = $1 AND security_id = $2 AND date = $3",
+    )
+    .bind(account)
+    .bind(security)
+    .bind(date)
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+/// `Holding.find(id).avg_cost`.
+async fn avg_cost_of(db: &Db, holding: Uuid) -> Option<Money> {
+    Holding::find(db, holding)
+        .await
+        .unwrap()
+        .avg_cost(db)
+        .await
+        .unwrap()
+}
+
+/// `holding.remap_security!(to)`.
+async fn remap(db: &Db, holding: Uuid, to: Uuid) {
+    Holding::find(db, holding)
+        .await
+        .unwrap()
+        .remap_security(db, to)
+        .await
+        .unwrap();
+}
+
+/// `holding.reload.reset_security_to_provider!`.
+async fn reset(db: &Db, holding: Uuid) {
+    Holding::find(db, holding)
+        .await
+        .unwrap()
+        .reset_security_to_provider(db)
+        .await
+        .unwrap();
+}
+
+/// Sure: test/models/holding_lot_test.rb: "remap moves lots with their trades"
+#[tokio::test]
+async fn remap_moves_lots_with_their_trades() {
+    let db = fixture_db().await;
+    let account = setup_account(&db, "average").await;
+    let old_security = priced_security(&db, "LOTO", dec!(30)).await;
+    let new_security = priced_security(&db, "LOTN", dec!(30)).await;
+    trade(&db, account, old_security, dec!(10), dec!(40), 2).await;
+    trade(&db, account, new_security, dec!(5), dec!(100), 2).await;
+    materialize(&db, account, Strategy::Forward, None).await;
+    let ids = lot_ids(&db).await;
+
+    remap(
+        &db,
+        holding_id(&db, account, old_security, d(10)).await,
+        new_security,
+    )
+    .await;
+
+    assert_eq!(
+        lot_securities(&db).await,
+        vec![new_security],
+        "moved with the trades, before any sync"
+    );
+
+    materialize(&db, account, Strategy::Forward, Some(&[new_security])).await;
+
+    assert_eq!(lot_ids(&db).await, ids, "re-keyed, not merged or rebuilt");
+    assert_eq!(
+        cost_on(&db, account, new_security, d(10)).await,
+        Some(dec!(60))
+    );
+}
+
+/// Sure: test/models/holding_lot_test.rb: "reset returns lots to the provider security"
+#[tokio::test]
+async fn reset_returns_lots_to_the_provider_security() {
+    let db = fixture_db().await;
+    let account = setup_account(&db, "average").await;
+    let provider = link_account(&db, account).await;
+    let original = priced_security(&db, "LOTX", dec!(30)).await;
+    let replacement = priced_security(&db, "LOTY", dec!(30)).await;
+    trade(&db, account, original, dec!(10), dec!(40), 3).await;
+    let provider_row = provider_holding(&db, account, provider, original, dec!(15), None).await;
+    materialize(&db, account, Strategy::Reverse, None).await;
+    let ids = lot_ids(&db).await;
+    assert_eq!(
+        (
+            opening_qty(&db, original).await,
+            derived_qty(&db, original).await
+        ),
+        (dec!(5), dec!(10)),
+        "the 5 held before the trade open a lot"
+    );
+
+    remap(&db, provider_row, replacement).await;
+    assert_eq!(lot_securities(&db).await, vec![replacement]);
+    materialize(&db, account, Strategy::Reverse, Some(&[replacement])).await;
+
+    reset(&db, provider_row).await;
+
+    assert_eq!(lot_ids(&db).await, ids);
+    assert_eq!(lot_securities(&db).await, vec![original]);
+    assert_eq!(opening_lot_of(&db, original).await.1, Some(original));
+}
+
+/// The opening lot first appears after the remap, under the replacement; it came from the
+/// provider's security, so a reset takes it back there.
+///
+/// Sure: test/models/holding_lot_test.rb: "an opening lot created after a remap belongs to the provider security"
+#[tokio::test]
+async fn an_opening_lot_created_after_a_remap_belongs_to_the_provider_security() {
+    let db = fixture_db().await;
+    let account = setup_account(&db, "average").await;
+    let provider = link_account(&db, account).await;
+    let original = priced_security(&db, "LOTA2", dec!(30)).await;
+    let replacement = priced_security(&db, "LOTB2", dec!(30)).await;
+    trade(&db, account, original, dec!(10), dec!(40), 3).await;
+    let provider_row = provider_holding(&db, account, provider, original, dec!(10), None).await;
+    materialize(&db, account, Strategy::Reverse, None).await;
+    assert!(
+        !opening_lots_exist(&db).await,
+        "the trade explains the whole position"
+    );
+
+    remap(&db, provider_row, replacement).await;
+    let mut row = Holding::find(&db, provider_row).await.unwrap();
+    update(&mut row, &db, |holding| {
+        holding.qty = dec!(15);
+        holding.amount = dec!(450);
+    })
+    .await;
+    materialize(&db, account, Strategy::Reverse, None).await;
+
+    assert_eq!(opening_lot_of(&db, replacement).await.1, Some(original));
+
+    reset(&db, provider_row).await;
+
+    assert!(!lots_exist_for(&db, replacement).await);
+    assert_eq!(opening_qty(&db, original).await, dec!(5));
+}
+
+/// Two provider positions remapped onto one security on different days: the opening lot is built
+/// from the latest snapshot, so it comes from the provider security behind that snapshot, and
+/// resetting that one takes the lot back.
+///
+/// Sure: test/models/holding_lot_test.rb: "an opening lot comes from the provider security behind the latest snapshot"
+#[tokio::test]
+async fn an_opening_lot_comes_from_the_provider_security_behind_the_latest_snapshot() {
+    let db = fixture_db().await;
+    let account = setup_account(&db, "average").await;
+    let provider = link_account(&db, account).await;
+    let earlier = priced_security(&db, "LOTA3", dec!(30)).await;
+    let latest = priced_security(&db, "LOTC3", dec!(30)).await;
+    let target = priced_security(&db, "LOTB3", dec!(30)).await;
+    create_holding(
+        &db,
+        account,
+        earlier,
+        d(9),
+        dec!(4),
+        dec!(30),
+        dec!(120),
+        "USD",
+        Some(provider),
+    )
+    .await;
+    let earlier_row = holding_id(&db, account, earlier, d(9)).await;
+    let latest_row = provider_holding(&db, account, provider, latest, dec!(6), None).await;
+
+    remap(&db, earlier_row, target).await;
+    remap(&db, latest_row, target).await;
+    materialize(&db, account, Strategy::Reverse, None).await;
+
+    assert_eq!(opening_lot_of(&db, target).await.1, Some(latest));
+
+    reset(&db, latest_row).await;
+
+    assert_eq!(opening_qty(&db, latest).await, dec!(6));
+}
+
+/// The opening lot already exists, from an earlier provider security, when a later snapshot arrives
+/// from another one remapped onto the same security: the lot is restated over that snapshot, so its
+/// origin follows it, and resetting the later security takes the lot back.
+///
+/// Sure: test/models/holding_lot_test.rb: "an existing opening lot takes its origin from a later snapshot's provider security"
+#[tokio::test]
+async fn an_existing_opening_lot_takes_its_origin_from_a_later_snapshot_s_provider_security() {
+    let db = fixture_db().await;
+    let account = setup_account(&db, "average").await;
+    let provider = link_account(&db, account).await;
+    let earlier = priced_security(&db, "LOTA4", dec!(30)).await;
+    let later = priced_security(&db, "LOTC4", dec!(30)).await;
+    let target = priced_security(&db, "LOTB4", dec!(30)).await;
+    create_holding(
+        &db,
+        account,
+        earlier,
+        d(9),
+        dec!(4),
+        dec!(30),
+        dec!(120),
+        "USD",
+        Some(provider),
+    )
+    .await;
+    let earlier_row = holding_id(&db, account, earlier, d(9)).await;
+    remap(&db, earlier_row, target).await;
+    materialize(&db, account, Strategy::Reverse, None).await;
+    let (lot, origin) = opening_lot_of(&db, target).await;
+    assert_eq!(origin, Some(earlier));
+
+    let later_row = provider_holding(&db, account, provider, later, dec!(6), None).await;
+    remap(&db, later_row, target).await;
+    materialize(&db, account, Strategy::Reverse, None).await;
+
+    assert_eq!(opening_lot_of(&db, target).await, (lot, Some(later)));
+
+    // The remap merged the later row into the target's row for that day.
+    let remapped: Uuid = sqlx::query_scalar(
+        "SELECT id FROM holdings WHERE account_id = $1 AND security_id = $2 AND provider_security_id = $3",
+    )
+    .bind(account)
+    .bind(target)
+    .bind(later)
+    .fetch_one(&*db)
+    .await
+    .unwrap();
+    reset(&db, remapped).await;
+
+    assert_eq!(opening_ids(&db, later).await, vec![lot]);
+    assert!(!lots_exist_for(&db, target).await);
+}
+
+/// Sure: test/models/holding_lot_test.rb: "remap onto a position with its own opening lot merges the two"
+#[tokio::test]
+async fn remap_onto_a_position_with_its_own_opening_lot_merges_the_two() {
+    let db = fixture_db().await;
+    let account = setup_account(&db, "average").await;
+    let old_security = priced_security(&db, "LOTQ", dec!(30)).await;
+    let new_security = priced_security(&db, "LOTW", dec!(30)).await;
+    create_holding(
+        &db,
+        account,
+        old_security,
+        d(10),
+        dec!(4),
+        dec!(30),
+        dec!(120),
+        "USD",
+        None,
+    )
+    .await;
+    let holding = holding_id(&db, account, old_security, d(10)).await;
+    let moved = opening_lot(&db, account, old_security, dec!(4)).await;
+    let kept = opening_lot(&db, account, new_security, dec!(6)).await;
+
+    remap(&db, holding, new_security).await;
+
+    assert_eq!(
+        opening_ids(&db, new_security).await,
+        vec![kept],
+        "the target keeps its row"
+    );
+    assert_eq!(
+        lot_columns(&db, kept).await.unwrap().qty,
+        dec!(10),
+        "4 moved onto the target's 6"
+    );
+    assert!(lot_columns(&db, moved).await.is_none());
+}
+
+/// Sure: test/models/holding_lot_test.rb: "merged opening lot keeps its cost only when both sides agree"
+#[tokio::test]
+async fn merged_opening_lot_keeps_its_cost_only_when_both_sides_agree() {
+    let db = fixture_db().await;
+    let cases = [
+        (Some(dec!(25)), Some(dec!(25)), Some(dec!(25))),
+        (Some(dec!(25)), Some(dec!(30)), None),
+        (None, Some(dec!(30)), None),
+        (Some(dec!(25)), None, None),
+    ];
+    let show = |cost: Option<Decimal>| cost.map_or(String::new(), |cost| cost.to_string());
+    for (moved_cost, kept_cost, merged_cost) in cases {
+        let account = setup_account(&db, "average").await;
+        let suffix = format!("{}{}", show(moved_cost), show(kept_cost));
+        let old_security = priced_security(&db, &format!("LOTM{suffix}"), dec!(30)).await;
+        let new_security = priced_security(&db, &format!("LOTK{suffix}"), dec!(30)).await;
+        create_holding(
+            &db,
+            account,
+            old_security,
+            d(10),
+            dec!(4),
+            dec!(30),
+            dec!(120),
+            "USD",
+            None,
+        )
+        .await;
+        let holding = holding_id(&db, account, old_security, d(10)).await;
+        opening_lot_with(
+            &db,
+            account,
+            old_security,
+            dec!(4),
+            moved_cost,
+            "USD",
+            false,
+        )
+        .await;
+        let kept =
+            opening_lot_with(&db, account, new_security, dec!(6), kept_cost, "USD", false).await;
+
+        remap(&db, holding, new_security).await;
+
+        assert_eq!(
+            lot_columns(&db, kept).await.unwrap().unit_cost,
+            merged_cost,
+            "moved {moved_cost:?} onto {kept_cost:?}"
+        );
+    }
+}
+
+/// Sure: test/models/holding_lot_test.rb: "merged opening lot drops its cost when the two costs are in different currencies"
+#[tokio::test]
+async fn merged_opening_lot_drops_its_cost_when_the_two_costs_are_in_different_currencies() {
+    let db = fixture_db().await;
+    let account = setup_account(&db, "average").await;
+    let old_security = priced_security(&db, "LOTMC", dec!(30)).await;
+    let new_security = priced_security(&db, "LOTKC", dec!(30)).await;
+    create_holding(
+        &db,
+        account,
+        old_security,
+        d(10),
+        dec!(4),
+        dec!(30),
+        dec!(120),
+        "USD",
+        None,
+    )
+    .await;
+    let holding = holding_id(&db, account, old_security, d(10)).await;
+    opening_lot_with(
+        &db,
+        account,
+        old_security,
+        dec!(4),
+        Some(dec!(25)),
+        "EUR",
+        false,
+    )
+    .await;
+    let kept = opening_lot_with(
+        &db,
+        account,
+        new_security,
+        dec!(6),
+        Some(dec!(25)),
+        "USD",
+        false,
+    )
+    .await;
+
+    remap(&db, holding, new_security).await;
+
+    let merged = lot_columns(&db, kept).await.unwrap();
+    assert_eq!(merged.qty, dec!(10));
+    assert_eq!(merged.unit_cost, None, "25 EUR and 25 USD are not one cost");
+}
+
+/// A lot with no units has no cost to disagree with, and a clamp row is exactly that.
+///
+/// Sure: test/models/holding_lot_test.rb: "merging an opening lot with no units leaves the target's cost"
+#[tokio::test]
+async fn merging_an_opening_lot_with_no_units_leaves_the_target_s_cost() {
+    let db = fixture_db().await;
+    let account = setup_account(&db, "average").await;
+    let old_security = priced_security(&db, "LOTZ", dec!(30)).await;
+    let new_security = priced_security(&db, "LOTY", dec!(30)).await;
+    create_holding(
+        &db,
+        account,
+        old_security,
+        d(10),
+        dec!(0),
+        dec!(30),
+        dec!(0),
+        "USD",
+        None,
+    )
+    .await;
+    let holding = holding_id(&db, account, old_security, d(10)).await;
+    let empty = opening_lot_with(&db, account, old_security, dec!(0), None, "USD", true).await;
+    let kept = opening_lot_with(
+        &db,
+        account,
+        new_security,
+        dec!(5),
+        Some(dec!(50)),
+        "USD",
+        false,
+    )
+    .await;
+
+    remap(&db, holding, new_security).await;
+
+    let merged = lot_columns(&db, kept).await.unwrap();
+    assert_eq!((merged.qty, merged.unit_cost), (dec!(5), Some(dec!(50))));
+    assert!(lot_columns(&db, empty).await.is_none());
+}
+
+/// A clamp row holds no units, so the units moved onto it keep their cost, and the merged lot is no
+/// longer a clamp.
+///
+/// Sure: test/models/holding_lot_test.rb: "merging an opening lot onto a clamp row keeps the moved lot's cost"
+#[tokio::test]
+async fn merging_an_opening_lot_onto_a_clamp_row_keeps_the_moved_lot_s_cost() {
+    let db = fixture_db().await;
+    let account = setup_account(&db, "average").await;
+    let old_security = priced_security(&db, "LOTZ", dec!(30)).await;
+    let new_security = priced_security(&db, "LOTY", dec!(30)).await;
+    create_holding(
+        &db,
+        account,
+        old_security,
+        d(10),
+        dec!(10),
+        dec!(30),
+        dec!(300),
+        "USD",
+        None,
+    )
+    .await;
+    let holding = holding_id(&db, account, old_security, d(10)).await;
+    opening_lot_with(
+        &db,
+        account,
+        old_security,
+        dec!(10),
+        Some(dec!(5)),
+        "USD",
+        false,
+    )
+    .await;
+    let clamp = opening_lot_with(&db, account, new_security, dec!(0), None, "USD", true).await;
+
+    remap(&db, holding, new_security).await;
+
+    let merged = lot_columns(&db, clamp).await.unwrap();
+    assert_eq!(
+        (merged.qty, merged.unit_cost, merged.clamped),
+        (dec!(10), Some(dec!(5)), false)
+    );
+}
+
+/// With nothing to merge into, the clamp row moves as any opening lot does. Dropping it would lose
+/// the flag that keeps the position's basis unknown.
+///
+/// Sure: test/models/holding_lot_test.rb: "an opening lot with no units and no target moves with its clamp"
+#[tokio::test]
+async fn an_opening_lot_with_no_units_and_no_target_moves_with_its_clamp() {
+    let db = fixture_db().await;
+    let account = setup_account(&db, "average").await;
+    let old_security = priced_security(&db, "LOTZ", dec!(30)).await;
+    let new_security = priced_security(&db, "LOTY", dec!(30)).await;
+    create_holding(
+        &db,
+        account,
+        old_security,
+        d(10),
+        dec!(0),
+        dec!(30),
+        dec!(0),
+        "USD",
+        None,
+    )
+    .await;
+    let holding = holding_id(&db, account, old_security, d(10)).await;
+    let empty = opening_lot_with(&db, account, old_security, dec!(0), None, "USD", true).await;
+
+    remap(&db, holding, new_security).await;
+
+    let moved = lot_columns(&db, empty).await.unwrap();
+    assert_eq!((moved.security, moved.clamped), (new_security, true));
+}
+
+/// The drop is keyed on the units, not the clamp: an unclamped lot with no units is dropped as well.
+///
+/// Sure: test/models/holding_lot_test.rb: "an unclamped opening lot with no units is dropped, not merged"
+#[tokio::test]
+async fn an_unclamped_opening_lot_with_no_units_is_dropped_not_merged() {
+    let db = fixture_db().await;
+    let account = setup_account(&db, "average").await;
+    let old_security = priced_security(&db, "LOTZ", dec!(30)).await;
+    let new_security = priced_security(&db, "LOTY", dec!(30)).await;
+    create_holding(
+        &db,
+        account,
+        old_security,
+        d(10),
+        dec!(0),
+        dec!(30),
+        dec!(0),
+        "USD",
+        None,
+    )
+    .await;
+    let holding = holding_id(&db, account, old_security, d(10)).await;
+    let empty = opening_lot(&db, account, old_security, dec!(0)).await;
+    let kept = opening_lot_with(
+        &db,
+        account,
+        new_security,
+        dec!(5),
+        Some(dec!(50)),
+        "USD",
+        false,
+    )
+    .await;
+
+    remap(&db, holding, new_security).await;
+
+    let merged = lot_columns(&db, kept).await.unwrap();
+    assert_eq!((merged.qty, merged.unit_cost), (dec!(5), Some(dec!(50))));
+    assert!(lot_columns(&db, empty).await.is_none());
+}
+
+// --- User-set lot cost --------------------------------------------------------
+
+/// Sure: test/models/holding_lot_test.rb: "a user-set cost on a transfer-in lot resolves the position, forward"
+#[tokio::test]
+async fn a_user_set_cost_on_a_transfer_in_lot_resolves_the_position_forward() {
+    let db = fixture_db().await;
+    let account = setup_account(&db, "average").await;
+    let security = priced_security(&db, "LOTU", dec!(30)).await;
+    let transfer = transfer_in(&db, account, security, dec!(60), dec!(30), 2).await;
+    trade(&db, account, security, dec!(40), dec!(20), 3).await;
+    materialize(&db, account, Strategy::Forward, None).await;
+    assert_eq!(
+        cost_on(&db, account, security, d(10)).await,
+        None,
+        "unknown before"
+    );
+
+    set_lot_cost(&db, lot_of_entry(&db, transfer).await, dec!(720)).await;
+    materialize(&db, account, Strategy::Forward, None).await;
+
+    assert_eq!(
+        cost_on(&db, account, security, d(10)).await,
+        Some(dec!(15.2))
+    );
+    let lot = lot_columns(&db, lot_of_entry(&db, transfer).await)
+        .await
+        .unwrap();
+    assert_eq!(lot.unit_cost, Some(dec!(12)));
+}
+
+/// Sure: test/models/holding_lot_test.rb: "a user-set cost on a transfer-in lot resolves the position, reverse"
+#[tokio::test]
+async fn a_user_set_cost_on_a_transfer_in_lot_resolves_the_position_reverse() {
+    let db = fixture_db().await;
+    let account = setup_account(&db, "average").await;
+    let provider = link_account(&db, account).await;
+    let security = priced_security(&db, "LOTV", dec!(30)).await;
+    let transfer = transfer_in(&db, account, security, dec!(60), dec!(30), 2).await;
+    trade(&db, account, security, dec!(40), dec!(20), 3).await;
+    provider_holding(&db, account, provider, security, dec!(100), None).await;
+    materialize(&db, account, Strategy::Reverse, None).await;
+    // d(10) is the provider's own row, which the materializer leaves alone.
+    assert_eq!(
+        cost_on(&db, account, security, d(9)).await,
+        None,
+        "unknown before"
+    );
+
+    set_lot_cost(&db, lot_of_entry(&db, transfer).await, dec!(720)).await;
+    materialize(&db, account, Strategy::Reverse, None).await;
+
+    assert_eq!(
+        cost_on(&db, account, security, d(9)).await,
+        Some(dec!(15.2))
+    );
+}
+
+/// Sure: test/models/holding_lot_test.rb: "a user-set cost replaces a buy's price, and unlocking returns it to the trade"
+#[tokio::test]
+async fn a_user_set_cost_replaces_a_buy_s_price_and_unlocking_returns_it_to_the_trade() {
+    let db = fixture_db().await;
+    let account = setup_account(&db, "average").await;
+    let security = priced_security(&db, "LOTP", dec!(30)).await;
+    trade(&db, account, security, dec!(60), dec!(12), 2).await;
+    let buy = trade(&db, account, security, dec!(40), dec!(20), 3).await;
+    materialize(&db, account, Strategy::Forward, None).await;
+    assert_eq!(
+        cost_on(&db, account, security, d(10)).await,
+        Some(dec!(15.2))
+    );
+
+    let lot = lot_of_entry(&db, buy).await;
+    set_lot_cost(&db, lot, dec!(600)).await;
+    materialize(&db, account, Strategy::Forward, None).await;
+    assert_eq!(
+        cost_on(&db, account, security, d(10)).await,
+        Some(dec!(13.2)),
+        "(720 + 600) / 100"
+    );
+
+    unlock_lot(&db, lot).await;
+    materialize(&db, account, Strategy::Forward, None).await;
+    assert_eq!(
+        cost_on(&db, account, security, d(10)).await,
+        Some(dec!(15.2))
+    );
+    assert_eq!(lot_columns(&db, lot).await.unwrap().manual_total_cost, None);
+}
+
+/// Sure: test/models/holding_lot_test.rb: "a user-set lot cost survives a split and a partial sale"
+#[tokio::test]
+async fn a_user_set_lot_cost_survives_a_split_and_a_partial_sale() {
+    let db = fixture_db().await;
+    let account = setup_account(&db, "average").await;
+    let security = priced_security(&db, "LOTS", dec!(30)).await;
+    let buy = trade(&db, account, security, dec!(10), dec!(100), 2).await;
+    create_split(&db, security, d(4), 2, 1).await;
+    trade(&db, account, security, dec!(-5), dec!(90), 6).await;
+    materialize(&db, account, Strategy::Forward, None).await;
+    let lot = lot_of_entry(&db, buy).await;
+    let stored = lot_columns(&db, lot).await.unwrap();
+    assert_eq!(
+        (stored.qty, stored.unit_cost),
+        (dec!(15), Some(dec!(50))),
+        "20 after the split, 5 sold"
+    );
+
+    set_lot_cost(&db, lot, dec!(1500)).await;
+    materialize(&db, account, Strategy::Forward, None).await;
+
+    assert_eq!(
+        lot_columns(&db, lot).await.unwrap().unit_cost,
+        Some(dec!(75)),
+        "1500 over the 10 bought, halved by the split"
+    );
+    assert_eq!(cost_on(&db, account, security, d(10)).await, Some(dec!(75)));
+}
+
+/// Sure: test/models/holding_lot_test.rb: "a whole-position lock outranks a user-set lot cost"
+#[tokio::test]
+async fn a_whole_position_lock_outranks_a_user_set_lot_cost() {
+    let db = fixture_db().await;
+    let account = setup_account(&db, "average").await;
+    let security = priced_security(&db, "LOTL", dec!(30)).await;
+    let buy = trade(&db, account, security, dec!(10), dec!(20), 2).await;
+    materialize(&db, account, Strategy::Forward, None).await;
+    let holding = holding_id(&db, account, security, d(10)).await;
+    Holding::find(&db, holding)
+        .await
+        .unwrap()
+        .set_manual_cost_basis(&db, dec!(99))
+        .await
+        .unwrap();
+
+    set_lot_cost(&db, lot_of_entry(&db, buy).await, dec!(150)).await;
+    materialize(&db, account, Strategy::Forward, None).await;
+
+    assert_eq!(cost_on(&db, account, security, d(10)).await, Some(dec!(99)));
+}
+
+// --- Clamped positions ---------------------------------------------------------
+
+/// Sure: test/models/holding_lot_test.rb: "the avg-cost fallback answers nil for a clamped position"
+#[tokio::test]
+async fn the_avg_cost_fallback_answers_nil_for_a_clamped_position() {
+    let db = fixture_db().await;
+    let fixture = build_reverse_fixture(&db).await;
+    materialize(&db, fixture.account, Strategy::Reverse, None).await;
+    let gapped = holding_id(&db, fixture.account, fixture.gapped, d(10)).await;
+    let control = holding_id(&db, fixture.account, fixture.opening, d(10)).await;
+
+    assert_eq!(
+        avg_cost_of(&db, gapped).await,
+        None,
+        "trades alone give 125"
+    );
+    assert!(avg_cost_of(&db, control).await.is_some());
+}
+
+// --- The fallback reads user-set lot costs ------------------------------------
+
+/// The fallback replays the cost over the units the transfer brought in and rescales it on the
+/// split, so 1500 for 10 units is 75 for each of the 20 held, not 150, in both the single and the
+/// batched path.
+///
+/// Sure: test/models/holding_lot_test.rb: "the avg-cost fallback keeps a costed transfer's cost across a later split"
+#[tokio::test]
+async fn the_avg_cost_fallback_keeps_a_costed_transfer_s_cost_across_a_later_split() {
+    let db = fixture_db().await;
+    let account = setup_account(&db, "average").await;
+    let provider = link_account(&db, account).await;
+    let security = priced_security(&db, "LOTS2", dec!(30)).await;
+    let transfer = transfer_in(&db, account, security, dec!(10), dec!(30), 2).await;
+    create_split(&db, security, d(5), 2, 1).await;
+    let provider_row = provider_holding(&db, account, provider, security, dec!(20), None).await;
+    materialize(&db, account, Strategy::Reverse, None).await;
+
+    set_lot_cost(&db, lot_of_entry(&db, transfer).await, dec!(1500)).await;
+
+    assert_eq!(
+        avg_cost_of(&db, provider_row).await,
+        Some(Money::new(dec!(75), "USD")),
+        "not 1500 / 10, the unsplit units"
+    );
+    let mut batch = vec![Holding::find(&db, provider_row).await.unwrap()];
+    preload_avg_costs(&db, &mut batch).await.unwrap();
+    assert_eq!(
+        batch[0].avg_cost(&db).await.unwrap(),
+        Some(Money::new(dec!(75), "USD"))
+    );
+}
+
+/// Sure: test/models/holding_lot_test.rb: "the avg-cost fallback counts a user-set lot cost, so a linked position resolves"
+#[tokio::test]
+async fn the_avg_cost_fallback_counts_a_user_set_lot_cost_so_a_linked_position_resolves() {
+    let db = fixture_db().await;
+    let account = setup_account(&db, "average").await;
+    let provider = link_account(&db, account).await;
+    let security = priced_security(&db, "LOTR", dec!(30)).await;
+    let transfer = transfer_in(&db, account, security, dec!(60), dec!(30), 2).await;
+    let buy = trade(&db, account, security, dec!(40), dec!(20), 3).await;
+    let provider_row = provider_holding(&db, account, provider, security, dec!(100), None).await;
+    materialize(&db, account, Strategy::Reverse, None).await;
+    assert_eq!(avg_cost_of(&db, provider_row).await, None, "unknown before");
+
+    set_lot_cost(&db, lot_of_entry(&db, transfer).await, dec!(720)).await;
+    assert_eq!(
+        avg_cost_of(&db, provider_row)
+            .await
+            .map(|cost| cost.amount()),
+        Some(dec!(15.2))
+    );
+
+    set_lot_cost(&db, lot_of_entry(&db, buy).await, dec!(600)).await;
+    assert_eq!(
+        avg_cost_of(&db, provider_row)
+            .await
+            .map(|cost| cost.amount()),
+        Some(dec!(13.2)),
+        "(720 + 600) / 100"
+    );
+}
+
+/// Sure: test/models/holding_lot_test.rb: "a user-set lot cost of zero is the holding's cost, alone and in a batch"
+#[tokio::test]
+async fn a_user_set_lot_cost_of_zero_is_the_holding_s_cost_alone_and_in_a_batch() {
+    let db = fixture_db().await;
+    let account = setup_account(&db, "average").await;
+    let security = priced_security(&db, "LOTN", dec!(60)).await;
+    let buy = trade(&db, account, security, dec!(10), dec!(50), 2).await;
+    materialize(&db, account, Strategy::Forward, None).await;
+
+    set_lot_cost(&db, lot_of_entry(&db, buy).await, dec!(0)).await;
+    materialize(&db, account, Strategy::Forward, None).await;
+
+    let holding = holding_id(&db, account, security, d(10)).await;
+    assert_eq!(
+        cost_columns(&db, account, security, d(10)).await,
+        (Some(dec!(0)), Some("calculated".to_string()), false)
+    );
+    assert_eq!(
+        avg_cost_of(&db, holding).await,
+        Some(Money::new(dec!(0), "USD"))
+    );
+
+    let mut batched = vec![Holding::find(&db, holding).await.unwrap()];
+    preload_avg_costs(&db, &mut batched).await.unwrap();
+    assert_eq!(
+        batched[0].avg_cost(&db).await.unwrap(),
+        Some(Money::new(dec!(0), "USD"))
+    );
+}
+
+/// `lot_cost_set_then_cleared`: the user's figure sets the cost, and clearing it leaves the cost
+/// unknown, since the trade's own price converts to nothing without a rate.
+async fn lot_cost_set_then_cleared(
+    db: &Db,
+    account: Uuid,
+    security: Uuid,
+    buy: Uuid,
+    date: NaiveDate,
+    strategy: Strategy,
+) {
+    materialize(db, account, strategy, None).await;
+    let lot = lot_of_entry(db, buy).await;
+    set_lot_cost(db, lot, dec!(500)).await;
+    materialize(db, account, strategy, None).await;
+    assert_eq!(cost_on(db, account, security, date).await, Some(dec!(50)));
+
+    unlock_lot(db, lot).await;
+    materialize(db, account, strategy, None).await;
+
+    let holding = holding_id(db, account, security, date).await;
+    assert_eq!(cost_on(db, account, security, date).await, None);
+    assert_eq!(avg_cost_of(db, holding).await, None);
+}
+
+/// With no rate for the buy's currency, the trade's own price converts to nothing, so clearing the
+/// user's figure leaves the cost unknown.
+///
+/// Sure: test/models/holding_lot_test.rb: "clearing a lot cost whose buy has no rate leaves the basis unknown, forward"
+#[tokio::test]
+async fn clearing_a_lot_cost_whose_buy_has_no_rate_leaves_the_basis_unknown_forward() {
+    let db = fixture_db().await;
+    let account = setup_account(&db, "average").await;
+    let security = priced_security(&db, "LOTX", dec!(60)).await;
+    let buy = create_trade_fx(
+        &db,
+        account,
+        security,
+        dec!(10),
+        d(2),
+        dec!(45),
+        "EUR",
+        dec!(0),
+    )
+    .await
+    .entry_id;
+
+    lot_cost_set_then_cleared(&db, account, security, buy, d(10), Strategy::Forward).await;
+}
+
+/// Sure: test/models/holding_lot_test.rb: "clearing a lot cost whose buy has no rate leaves the basis unknown, reverse"
+#[tokio::test]
+async fn clearing_a_lot_cost_whose_buy_has_no_rate_leaves_the_basis_unknown_reverse() {
+    let db = fixture_db().await;
+    let account = setup_account(&db, "average").await;
+    let provider = link_account(&db, account).await;
+    let security = priced_security(&db, "LOTW", dec!(60)).await;
+    let buy = create_trade_fx(
+        &db,
+        account,
+        security,
+        dec!(10),
+        d(2),
+        dec!(45),
+        "EUR",
+        dec!(0),
+    )
+    .await
+    .entry_id;
+    provider_holding(&db, account, provider, security, dec!(10), None).await;
+
+    // d(10) is the provider's own row, which the materializer leaves alone.
+    lot_cost_set_then_cleared(&db, account, security, buy, d(9), Strategy::Reverse).await;
+}
+
+/// A trade can move to another security before its lot does, and a run scoped to the new security
+/// still reads the user's figure for it.
+///
+/// Sure: test/models/holding_lot_test.rb: "a user-set lot cost holds for a trade moved ahead of its lot"
+#[tokio::test]
+async fn a_user_set_lot_cost_holds_for_a_trade_moved_ahead_of_its_lot() {
+    let db = fixture_db().await;
+    let account = setup_account(&db, "average").await;
+    let provider = link_account(&db, account).await;
+    let old_security = priced_security(&db, "LOTA", dec!(60)).await;
+    let new_security = priced_security(&db, "LOTB", dec!(60)).await;
+    let buy = trade(&db, account, old_security, dec!(10), dec!(80), 2).await;
+    provider_holding(&db, account, provider, old_security, dec!(10), None).await;
+    materialize(&db, account, Strategy::Reverse, None).await;
+    let lot = lot_of_entry(&db, buy).await;
+    set_lot_cost(&db, lot, dec!(500)).await;
+
+    set_trade_security(&db, buy, new_security).await;
+    sqlx::query("UPDATE holdings SET security_id = $3 WHERE account_id = $1 AND security_id = $2")
+        .bind(account)
+        .bind(old_security)
+        .bind(new_security)
+        .execute(&*db)
+        .await
+        .unwrap();
+    assert_eq!(
+        lot_columns(&db, lot).await.unwrap().security,
+        old_security,
+        "the lot has not moved"
+    );
+    materialize(&db, account, Strategy::Reverse, Some(&[new_security])).await;
+
+    assert_eq!(
+        cost_on(&db, account, new_security, d(9)).await,
+        Some(dec!(50))
+    );
 }

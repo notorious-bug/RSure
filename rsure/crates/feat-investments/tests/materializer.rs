@@ -1,15 +1,12 @@
 //! Port of Sure's test/models/holding/materializer_test.rb.
 //!
-//! Not ported here: "a transfer clears a cost basis this app had worked out" and "a sweep in clears
-//! a cost basis this app had worked out". Both read `Holding#avg_cost` after the materialization,
-//! a Holding model method that belongs to a later worker (PENDING-MODELS). Their cost basis
-//! assertions are left out with them rather than split from the avg_cost one.
 
 mod common;
 
 use chrono::NaiveDate;
 use common::*;
 use feat_investments::engine::materializer::{self, Strategy};
+use feat_investments::holding::Holding as AppHolding;
 use kernel::db::Db;
 use kernel::models::Holding;
 use kernel::test_support::identify;
@@ -962,4 +959,64 @@ async fn preserves_same_day_non_provider_holdings_for_securities_absent_from_the
     let mut expected = vec![(aapl(), "EUR".to_string()), (msft(), "USD".to_string())];
     expected.sort();
     assert_eq!(today_holdings, expected);
+}
+
+/// `latest_holding.avg_cost`.
+async fn latest_avg_cost(db: &Db, account: Uuid, security: Uuid) -> Option<kernel::money::Money> {
+    let id = latest_holding(db, account, security).await.id;
+    AppHolding::find(db, id)
+        .await
+        .unwrap()
+        .avg_cost(db)
+        .await
+        .unwrap()
+}
+
+/// Materialised first and relabelled after, because that is the case that matters: a position
+/// already carrying a figure worked out before anyone knew the movement was a transfer.
+///
+/// Sure: test/models/holding/materializer_test.rb: "a transfer clears a cost basis this app had worked out"
+#[tokio::test]
+async fn a_transfer_clears_a_cost_basis_this_app_had_worked_out() {
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    create_trade(&db, account, aapl(), dec!(1), today(), dec!(200)).await;
+    materialize(&db, account, Strategy::Forward).await;
+    assert_eq!(
+        latest_holding(&db, account, aapl()).await.cost_basis,
+        Some(dec!(200)),
+        "nothing was stored to clear"
+    );
+
+    relabel_trades(&db, account, "Transfer").await;
+    materialize(&db, account, Strategy::Forward).await;
+
+    let latest = latest_holding(&db, account, aapl()).await;
+    assert_eq!(
+        latest.cost_basis, None,
+        "the stale calculated figure survived the transfer"
+    );
+    assert_eq!(latest.cost_basis_source, None);
+    assert_eq!(latest_avg_cost(&db, account, aapl()).await, None);
+}
+
+/// Sure: test/models/holding/materializer_test.rb: "a sweep in clears a cost basis this app had worked out"
+#[tokio::test]
+async fn a_sweep_in_clears_a_cost_basis_this_app_had_worked_out() {
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    create_trade(&db, account, aapl(), dec!(1), today(), dec!(200)).await;
+    materialize(&db, account, Strategy::Forward).await;
+    assert_eq!(
+        latest_holding(&db, account, aapl()).await.cost_basis,
+        Some(dec!(200))
+    );
+
+    relabel_trades(&db, account, "Sweep In").await;
+    materialize(&db, account, Strategy::Forward).await;
+
+    let latest = latest_holding(&db, account, aapl()).await;
+    assert_eq!(latest.cost_basis, None);
+    assert_eq!(latest.cost_basis_source, None);
+    assert_eq!(latest_avg_cost(&db, account, aapl()).await, None);
 }

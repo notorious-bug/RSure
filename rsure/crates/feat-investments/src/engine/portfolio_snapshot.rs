@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use chrono::NaiveDate;
 use kernel::db::Db;
 use rust_decimal::Decimal;
+use sqlx::PgConnection;
 use uuid::Uuid;
 
 const ZERO: Decimal = Decimal::ZERO;
@@ -54,13 +55,21 @@ impl PortfolioSnapshot {
     /// The latest provider import is used when the account has one, else the latest holding of
     /// each security.
     pub async fn load(db: &Db, account_id: Uuid) -> sqlx::Result<PortfolioSnapshot> {
+        Self::load_in(&mut *db.acquire().await?, account_id).await
+    }
+
+    /// [`PortfolioSnapshot::load`] on the caller's connection, inside its transaction.
+    pub async fn load_in(
+        conn: &mut PgConnection,
+        account_id: Uuid,
+    ) -> sqlx::Result<PortfolioSnapshot> {
         let trade_securities: Vec<Uuid> = sqlx::query_scalar(
             "SELECT DISTINCT trades.security_id FROM trades \
              JOIN entries ON entries.entryable_id = trades.id AND entries.entryable_type = 'Trade' \
              WHERE entries.account_id = $1 ORDER BY 1",
         )
         .bind(account_id)
-        .fetch_all(db)
+        .fetch_all(&mut *conn)
         .await?;
 
         let mut snapshot = PortfolioSnapshot::default();
@@ -72,7 +81,7 @@ impl PortfolioSnapshot {
             "SELECT MAX(date) FROM holdings WHERE account_id = $1 AND account_provider_id IS NOT NULL",
         )
         .bind(account_id)
-        .fetch_one(db)
+        .fetch_one(&mut *conn)
         .await?;
 
         let rows: Vec<(Uuid, Decimal, NaiveDate)> = match provider_date {
@@ -83,7 +92,7 @@ impl PortfolioSnapshot {
                 )
                 .bind(account_id)
                 .bind(date)
-                .fetch_all(db)
+                .fetch_all(&mut *conn)
                 .await?
             }
             None => {
@@ -92,7 +101,7 @@ impl PortfolioSnapshot {
                      WHERE account_id = $1 ORDER BY security_id, date DESC",
                 )
                 .bind(account_id)
-                .fetch_all(db)
+                .fetch_all(&mut *conn)
                 .await?
             }
         };
