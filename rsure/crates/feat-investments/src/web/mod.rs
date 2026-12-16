@@ -9,6 +9,7 @@ pub mod investments;
 pub mod lots;
 pub mod portfolios;
 pub mod securities;
+pub mod trade_rows;
 pub mod trades;
 
 pub fn routes() -> Router<AppState> {
