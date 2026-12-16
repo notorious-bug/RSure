@@ -13,6 +13,7 @@ use kernel::db::Db;
 use kernel::money::{FormatOptions, Money};
 use kernel::period::{Period, Series};
 use rust_decimal::{Decimal, RoundingStrategy};
+use ui::ds::controls::Tooltip;
 use ui::html::{Html, escape};
 use ui::i18n::t;
 use ui::partials::trend_change_money;
@@ -320,6 +321,64 @@ impl Chart {
         })
     }
 
+    /// Sure's `investments/_value_tooltip` for an investment account: the cash and holdings that make
+    /// up the balance, then the scheduled entries and the projected balance once they have posted.
+    fn investment_tooltip(&self) -> Html {
+        let holdings = self.balance - self.cash_balance;
+        let mut body = format!(
+            "<div class=\"text-inverse\">{description}</div>\
+             <div class=\"flex pt-3\">\
+             <div class=\"text-inverse opacity-70\">{cash_label}</div>\
+             <div class=\"text-inverse ml-auto\"><p>{cash}</p></div>\
+             </div>\
+             <div class=\"flex\">\
+             <div class=\"text-inverse opacity-70\">{holdings_label}</div>\
+             <div class=\"text-inverse ml-auto\"><p>{holdings}</p></div>\
+             </div>\
+             <hr class=\"my-2 border-inverse\">\
+             <div class=\"flex\">\
+             <div class=\"text-inverse opacity-70\">{total_label}</div>\
+             <div class=\"text-inverse font-bold ml-auto\"><p>{total}</p></div>\
+             </div>",
+            description = escape(&t("investments.value_tooltip.total_value_tooltip")),
+            cash_label = escape(&t("investments.value_tooltip.cash")),
+            cash = escape(&money_no_decimals(self.cash_balance, &self.currency)),
+            holdings_label = escape(&t("investments.value_tooltip.holdings")),
+            holdings = escape(&money_no_decimals(holdings, &self.currency)),
+            total_label = escape(&t("investments.value_tooltip.total")),
+            total = escape(&money_no_decimals(self.balance, &self.currency)),
+        );
+        if self.has_scheduled() {
+            let scheduled = if self.scheduled > Decimal::ZERO {
+                format!("+{}", money_no_decimals(self.scheduled, &self.currency))
+            } else {
+                money_no_decimals(self.scheduled, &self.currency)
+            };
+            let projected = money_no_decimals(self.balance + self.scheduled, &self.currency);
+            body.push_str(&format!(
+                "<div class=\"flex\">\
+                 <div class=\"text-inverse opacity-70\">{scheduled_label}</div>\
+                 <div class=\"text-inverse ml-auto privacy-sensitive\"><p>{scheduled}</p></div>\
+                 </div>\
+                 <hr class=\"my-2 border-inverse\">\
+                 <div class=\"flex\">\
+                 <div class=\"text-inverse font-bold opacity-70\">{projected_label}</div>\
+                 <div class=\"text-inverse font-bold ml-auto privacy-sensitive\"><p>{projected}</p></div>\
+                 </div>",
+                scheduled_label = escape(&t("investments.value_tooltip.scheduled")),
+                scheduled = escape(&scheduled),
+                projected_label = escape(&t("investments.value_tooltip.projected")),
+                projected = escape(&projected),
+            ));
+        }
+        Tooltip::new()
+            .placement("right")
+            .offset(10)
+            .cross_axis(50)
+            .content(Html(body))
+            .render()
+    }
+
     fn chart_params(&self) -> Vec<(String, String)> {
         if self.supports_trades {
             vec![("chart_view".to_string(), self.view.clone())]
@@ -415,7 +474,9 @@ impl Chart {
         let title = title_key(&self.accountable_type, &self.view)
             .map(t)
             .unwrap_or_default();
-        let tooltip = if !self.supports_trades && self.has_scheduled() {
+        let tooltip = if self.supports_trades {
+            self.investment_tooltip().0
+        } else if self.has_scheduled() {
             self.scheduled_tooltip().0
         } else {
             String::new()
