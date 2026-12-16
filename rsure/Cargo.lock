@@ -1024,11 +1024,13 @@ dependencies = [
 name = "feat-investments"
 version = "0.1.0"
 dependencies = [
+ "analytics",
  "anyhow",
  "askama",
  "axum",
  "axum-extra",
  "chrono",
+ "feat-accounts",
  "insta",
  "kernel",
  "rust_decimal",

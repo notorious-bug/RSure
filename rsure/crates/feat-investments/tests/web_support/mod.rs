@@ -161,6 +161,22 @@ impl Client {
         self.send(Method::DELETE, path, "", &[]).await
     }
 
+    /// `patch path, params:, as: :json`: a JSON body, with the CSRF token as a header.
+    pub async fn patch_json(&self, path: &str, json: &str) -> Response {
+        let request = Request::builder()
+            .method(Method::PATCH)
+            .uri(path)
+            .header(header::COOKIE, self.cookie_header())
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("X-CSRF-Token", &self.token);
+        self.run(
+            request
+                .body(Body::from(json.to_string()))
+                .expect("request built"),
+        )
+        .await
+    }
+
     /// Sends `method` with `form` (URL-encoded pairs) and the authenticity token, with extra
     /// request headers.
     pub async fn send(
