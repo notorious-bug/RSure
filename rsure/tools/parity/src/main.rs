@@ -17,6 +17,7 @@ enum Selection {
     Recompute,
     Ws12,
     Ws15,
+    Ws22,
     Ws23,
 }
 
@@ -90,6 +91,7 @@ async fn run(args: Args) -> Result<u8> {
         Selection::Recompute,
         Selection::Ws12,
         Selection::Ws15,
+        Selection::Ws22,
         Selection::Ws23,
     ]
     .into_iter()
@@ -153,6 +155,10 @@ async fn run(args: Args) -> Result<u8> {
         }
         if let Some(export) = export {
             let check = feature::IncomeStatement { today, export };
+            total += report(check.name(), check.run(&sure, &rs).await?);
+        }
+        if selected(Selection::Ws22) {
+            let check = checks::ws22::Rollover(today);
             total += report(check.name(), check.run(&sure, &rs).await?);
         }
         if selected(Selection::Ws23) {

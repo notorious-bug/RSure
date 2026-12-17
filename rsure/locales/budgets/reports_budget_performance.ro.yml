@@ -1,0 +1,14 @@
+ro:
+  reports:
+    budget_performance:
+      title: Performanța bugetului
+      spent: Cheltuit
+      budgeted: Bugetat
+      remaining: Rămas
+      over_by: Depășit cu
+      suggested_daily: '%{amount} sugerat pe zi pentru %{days} zile rămase'
+      no_budgets: Nu sunt configurate categorii de buget pentru această lună
+      status:
+        good: Pe drumul cel bun
+        warning: Aproape de limită
+        over: Peste buget

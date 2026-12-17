@@ -1,0 +1,15 @@
+ru:
+  reports:
+    budget_performance:
+      budgeted: Запланировано
+      no_budgets: Нет категорий бюджета на этот месяц
+      over_by: Превышение на
+      remaining: Остаток
+      shared: общий
+      spent: Потрачено
+      status:
+        good: В норме
+        over: Превышение бюджета
+        warning: Близко к лимиту
+      suggested_daily: '%{amount} рекомендовано в день на оставшиеся %{days} дней'
+      title: Выполнение бюджета

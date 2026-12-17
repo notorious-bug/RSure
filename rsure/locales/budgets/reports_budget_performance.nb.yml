@@ -1,0 +1,15 @@
+nb:
+  reports:
+    budget_performance:
+      title: Budsjettoppfølging
+      spent: Brukt
+      budgeted: Budsjettert
+      remaining: Gjenstår
+      over_by: Overskredet med
+      shared: delt
+      suggested_daily: '%{amount} foreslått per dag de gjenværende %{days} dagene'
+      no_budgets: Ingen budsjettkategorier er satt opp for denne måneden
+      status:
+        good: I rute
+        warning: Nær grensen
+        over: Over budsjett
