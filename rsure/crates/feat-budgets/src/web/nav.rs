@@ -1,6 +1,7 @@
 //! `budgets/_budget_nav`: the Setup and Categories steps in the wizard header.
 
 use ui::html::{Attrs, Html, content_tag, link_to};
+use ui::i18n::t;
 use ui::icons::icon_sized;
 
 use crate::budget::Budget;
@@ -11,12 +12,12 @@ pub fn budget_nav(budget: &Budget, request_path: &str) -> Html {
     let param = budget.to_param();
     let steps = [
         Step {
-            name: "Setup",
+            name: t("budgets.budget_nav.setup"),
             path: edit_budget_path(&param),
             complete: budget.initialized(),
         },
         Step {
-            name: "Categories",
+            name: t("budgets.budget_nav.categories"),
             path: budget_categories_path(&param),
             complete: budget.allocations_valid(),
         },
@@ -65,7 +66,7 @@ pub fn budget_nav(budget: &Budget, request_path: &str) -> Html {
 }
 
 struct Step {
-    name: &'static str,
+    name: String,
     path: String,
     complete: bool,
 }
