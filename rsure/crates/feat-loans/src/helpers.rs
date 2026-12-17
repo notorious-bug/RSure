@@ -99,7 +99,7 @@ fn translate_strict(key: &str) -> String {
 
 /// Rails' `String#titleize` for a provider's rate type: underscores become spaces and each word is
 /// capitalised, so `arm` reads `Arm`.
-fn titleize(word: &str) -> String {
+pub fn titleize(word: &str) -> String {
     word.replace('_', " ")
         .split(' ')
         .map(|part| {
