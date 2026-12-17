@@ -93,11 +93,7 @@ pub async fn show(
     let stats = Stats::load(&budget).await.map_err(internal)?;
     let body = views::show_body(&budget, line, &stats, &recent);
     let path = format!("/budgets/{month_year}/budget_categories/{id}");
-    let budgets_crumb = t("breadcrumbs.budgets");
-    let page = Page::new(body).breadcrumbs(&[
-        ("Home", Some("/")),
-        (budgets_crumb.as_str(), Some("/budgets")),
-    ]);
+    let page = Page::new(body);
     if ui::context::turbo_frame_request_id().is_some() {
         return Ok(HtmlResponse(page.body.0).into_response());
     }
