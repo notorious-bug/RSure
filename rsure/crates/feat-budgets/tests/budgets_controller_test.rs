@@ -1,8 +1,8 @@
 //! Port of Sure's `test/controllers/budgets_controller_test.rb`, class `BudgetsControllerTest`.
 //!
-//! Not ported: the Plan-hub breadcrumb test (goals and the Plan hub are out of scope), and the
-//! `BudgetsControllerSharingTest` class (personal budgets and budget shares are out of scope). The
-//! "renders no Plan links" test keeps its `/budgets` assertion and drops the `plan_path` one.
+//! Not ported: the Plan-hub breadcrumb test (the Plan hub, which the breadcrumb links to for
+//! preview users, is out of scope), and the `BudgetsControllerSharingTest` class (personal budgets
+//! and budget shares are out of scope).
 #![allow(clippy::too_many_lines)]
 
 mod common;
@@ -19,7 +19,8 @@ use rust_decimal::Decimal;
 use scraper::ElementRef;
 use uuid::Uuid;
 use web_support::{
-    ADMIN, SignedIn, body, document, dylan_family, label, location, select_count, status,
+    ADMIN, SignedIn, body, document, dylan_family, label, location, matches_spaced, rails_text,
+    select_count, status,
 };
 
 use common::{dec, today};
@@ -193,17 +194,6 @@ async fn gym_line(db: &Db, family: Uuid) -> (Uuid, Uuid) {
     (line, category)
 }
 
-/// The text of an element, with its whitespace collapsed.
-fn collapsed(element: ElementRef<'_>) -> String {
-    element
-        .text()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 /// The anchors whose `href` is `href`.
 fn anchors<'a>(document: &'a scraper::Html, href: &str) -> Vec<ElementRef<'a>> {
     let selector = scraper::Selector::parse(&format!("a[href=\"{href}\"]")).expect("selector");
@@ -315,8 +305,12 @@ async fn show_reconciles_parent_overage_without_marking_shared_children_over_bud
     assert!(
         parent_links
             .iter()
-            .any(|link| { collapsed(*link).contains("Over by: $91.90") }),
-        "Over by:\\s*\\$91\\.90 in the parent card"
+            .any(|link| matches_spaced(&rails_text(*link), "Over by:", "$91.90")),
+        "/Over by:\\s*\\$91\\.90/ in the parent card: {:?}",
+        parent_links
+            .iter()
+            .map(|link| rails_text(*link))
+            .collect::<Vec<_>>()
     );
     let shared_path = line_path(&date_to_param(today()), shared_budget_category);
     assert_eq!(
@@ -345,7 +339,7 @@ async fn show_keeps_a_line_filled_by_bills_out_of_the_near_limit_state() {
         let all = scraper::Selector::parse("*").expect("selector");
         assert!(
             link.select(&all)
-                .any(|element| collapsed(element) == t("reports.budget_performance.status.good")),
+                .any(|element| rails_text(element) == t("reports.budget_performance.status.good")),
             "the card says On Track"
         );
         let warning = scraper::Selector::parse(".bg-warning, .text-yellow-500").expect("selector");
@@ -380,8 +374,9 @@ async fn show_marks_a_line_near_its_limit_by_spending_outside_bills() {
     for link in links {
         let all = scraper::Selector::parse("*").expect("selector");
         assert!(
-            link.select(&all)
-                .any(|element| collapsed(element) == t("reports.budget_performance.status.warning")),
+            link.select(&all).any(
+                |element| rails_text(element) == t("reports.budget_performance.status.warning")
+            ),
             "the card says Near Limit"
         );
         let warning = scraper::Selector::parse(".bg-warning").expect("selector");
@@ -439,15 +434,15 @@ async fn show_displays_ring_fenced_child_carry_on_the_parent_card() {
     assert!(
         links
             .iter()
-            .any(|link| collapsed(*link).contains("+$20.00 rolled over")),
-        "+$20.00 rolled over on the parent card"
+            .any(|link| rails_text(*link).contains("+$20.00 rolled over")),
+        "/\\+\\$20\\.00 rolled over/ on the parent card"
     );
 }
 
 #[tokio::test]
 /// Sure: test/controllers/budgets_controller_test.rb: "renders no Plan links without preview features"
 ///
-/// Deviation: the `a[href=plan_path]` count-0 assertion is dropped, since the Plan hub is not ported.
+/// The Plan hub is not ported, so `plan_path` is `/plan`, a page nothing links to.
 async fn renders_no_plan_links_without_preview_features() {
     let browser = SignedIn::admin().await;
 
@@ -455,6 +450,7 @@ async fn renders_no_plan_links_without_preview_features() {
 
     assert_eq!(status(&response), StatusCode::OK);
     let page = document(&body(response).await);
+    assert_eq!(select_count(&page, "a[href=\"/plan\"]"), 0);
     assert!(
         select_count(&page, "a[href=\"/budgets\"]") >= 1,
         "a[href=/budgets] at least once"
@@ -538,7 +534,7 @@ async fn the_free_figure_is_the_cash_panels_one_hero_figure() {
     let dt_selector = scraper::Selector::parse("dt").expect("selector");
     let free_dt = page
         .select(&dt_selector)
-        .find(|dt| collapsed(*dt) == t("budgets.available_cash.free"))
+        .find(|dt| rails_text(*dt) == t("budgets.available_cash.free"))
         .expect("a dt reading the free label");
     let row = ElementRef::wrap(free_dt.parent().expect("parent")).expect("element parent");
     let list = ElementRef::wrap(row.parent().expect("parent")).expect("element parent");

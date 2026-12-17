@@ -7,12 +7,14 @@ mod common;
 
 use chrono::{Days, Months, NaiveDate};
 use common::{World, create_bill, dec, label, pay_bill, today, txn, world_of};
-use feat_budgets::budget::Budget;
+use feat_budgets::budget::{Budget, beginning_of_month};
 use feat_budgets::budget_category::{
     Bc, BudgetCategory, MoveError, MoveReason, NEAR_LIMIT_PERCENT, move_allocation,
     update_budgeted_spending,
 };
 use feat_budgets::family::FamilyInfo;
+use feat_budgets::rollover::{RolloverCache, RolloverCalculator};
+use kernel::test_support::capture_sql;
 use rust_decimal::Decimal;
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -38,10 +40,6 @@ fn depository() -> Uuid {
 
 fn unique(name: &str) -> String {
     format!("{name} {}", Uuid::new_v4())
-}
-
-fn on(year: i32, month: u32, day: u32) -> NaiveDate {
-    NaiveDate::from_ymd_opt(year, month, day).unwrap()
 }
 
 fn months_before(date: NaiveDate, months: u32) -> NaiveDate {
@@ -411,15 +409,32 @@ async fn bills_reserved_loads_the_budget_s_obligations_once_for_all_its_categori
     let bill = series(&p.w, p.sub_with, "Groceries plan", "USD", 120, start).await;
     expect_bill(&p.w, bill, "USD", start + Days::new(3), 120).await;
 
-    // Sure reads the first line's reservation to load the set, then asserts the others need no
-    // query. The query count is not portable; Budget::load_bills_reserved reads every line up front.
+    // Sure reads the first line's reservation, which loads the set, and asserts the other lines
+    // need no query. Here `load_bills_reserved` is the one read for every line, and the lines'
+    // accessors are plain reads of what it loaded.
     let mut budget = load(&p).await;
-    budget.load_bills_reserved(&p.w).await.unwrap();
+    let (loaded, statements) = capture_sql(budget.load_bills_reserved(&p.w)).await;
+    loaded.unwrap();
+    assert_eq!(
+        1,
+        statements
+            .iter()
+            .filter(|sql| sql.contains("o.status = 'scheduled'"))
+            .count(),
+        "the open obligations are read once for all the lines: {statements:?}"
+    );
 
-    let reserved: HashMap<Uuid, Decimal> = budget
-        .category_views()
-        .map(|bc| (bc.category().id.unwrap(), bc.bills_reserved().amount()))
-        .collect();
+    let (reserved, statements): (HashMap<Uuid, Decimal>, Vec<String>) = capture_sql(async {
+        budget
+            .category_views()
+            .map(|bc| (bc.category().id.unwrap(), bc.bills_reserved().amount()))
+            .collect()
+    })
+    .await;
+    assert!(
+        statements.is_empty(),
+        "reading the lines' reservations queries nothing: {statements:?}"
+    );
     assert_eq!(d(120), reserved[&p.sub_with]);
     assert_eq!(d(0), reserved[&p.parent]);
 }
@@ -452,12 +467,34 @@ async fn bills_paid_loads_the_budget_s_payments_once_for_all_its_categories() {
     let bill = create_bill(&p.w, p.sub_with, 120, "Bill", depository()).await;
     pay_bill(&p.w, bill, start).await;
 
-    // Sure asserts only that the remaining lines answer without a query. The query count is not
-    // portable, and the calls carry no value assertion of their own to port.
-    let budget = load(&p).await;
-    for bc in budget.category_views().skip(1) {
-        let _ = bc.bills_paid();
-    }
+    // Sure reads the first line's payments, which loads the set for the budget, and asserts the
+    // other lines answer without a query. Here `Budget::load` reads the payments once for the
+    // whole budget, and the lines' accessors are plain reads of what it loaded.
+    let (budget, statements) = capture_sql(load(&p)).await;
+    assert_eq!(
+        1,
+        statements
+            .iter()
+            .filter(|sql| sql.contains("FROM recurring_allocations ra"))
+            .count(),
+        "the bill payments are read once for the whole budget: {statements:?}"
+    );
+
+    let (paid, statements): (Vec<(Uuid, Decimal)>, Vec<String>) = capture_sql(async {
+        budget
+            .category_views()
+            .map(|bc| (bc.category().id.unwrap(), bc.bills_paid()))
+            .collect()
+    })
+    .await;
+    assert!(
+        statements.is_empty(),
+        "reading the lines' payments queries nothing: {statements:?}"
+    );
+    let paid_by_category: HashMap<Uuid, Decimal> = paid.into_iter().collect();
+    assert_eq!(d(120), paid_by_category[&p.sub_with]);
+    assert_eq!(d(120), paid_by_category[&p.parent]);
+    assert_eq!(d(0), paid_by_category[&p.sub_inh]);
 }
 
 // --- near_limit? ---
@@ -579,6 +616,11 @@ async fn parent_available_to_spend_reflects_its_displayed_budget_and_total_spend
 
     let budget = load(&p).await;
 
+    // The figures Sure stubs.
+    assert_eq!(d(150), view(&budget, p.parent).actual_spending());
+    assert_eq!(d(100), view(&budget, p.sub_with).actual_spending());
+    assert_eq!(d(50), view(&budget, p.sub_inh).actual_spending());
+
     assert_eq!(d(850), view(&budget, p.parent).available_to_spend());
     assert_eq!(d(650), view(&budget, p.sub_inh).available_to_spend());
     assert_eq!(d(200), view(&budget, p.sub_with).available_to_spend());
@@ -592,6 +634,11 @@ async fn inheriting_subcategory_does_not_copy_parent_overspending() {
     spend(&p.w, p.sub_with, 300).await;
 
     let budget = load(&p).await;
+
+    // The figures Sure stubs.
+    assert_eq!(d(1050), view(&budget, p.parent).actual_spending());
+    assert_eq!(d(300), view(&budget, p.sub_with).actual_spending());
+    assert_eq!(d(0), view(&budget, p.sub_inh).actual_spending());
 
     assert_eq!(d(-50), view(&budget, p.parent).available_to_spend());
     assert_eq!(d(0), view(&budget, p.sub_inh).available_to_spend());
@@ -608,6 +655,10 @@ async fn parent_availability_includes_rollover_carried_by_ring_fenced_children()
 
     let budget = load(&p).await;
     let parent = view(&budget, p.parent);
+
+    // The figures Sure stubs.
+    assert_eq!(d(150), parent.actual_spending());
+    assert_eq!(d(150), view(&budget, p.sub_with).actual_spending());
 
     assert_eq!(d(30), parent.available_to_spend());
     assert_eq!(d(30), view(&budget, p.sub_with).available_to_spend());
@@ -635,6 +686,11 @@ async fn inheriting_subcategory_excludes_ring_fenced_sibling_funds() {
 
     let budget = load(&p).await;
 
+    // The figures Sure stubs.
+    assert_eq!(d(10), view(&budget, p.parent).actual_spending());
+    assert_eq!(d(0), view(&budget, p.sub_with).actual_spending());
+    assert_eq!(d(10), view(&budget, p.sub_inh).actual_spending());
+
     assert_eq!(d(90), view(&budget, p.parent).available_to_spend());
     assert_eq!(d(10), view(&budget, p.sub_inh).available_to_spend());
     assert_eq!(50.0, view(&budget, p.sub_inh).percent_of_budget_spent());
@@ -648,6 +704,7 @@ async fn percent_of_budget_spent_for_inheriting_subcategory_uses_shared_parent_b
 
     let budget = load(&p).await;
 
+    assert_eq!(d(100), view(&budget, p.sub_inh).actual_spending());
     // 100 / 700 (parent budget less the $300 ring-fenced sibling) = 14.29%
     assert!((view(&budget, p.sub_inh).percent_of_budget_spent() - 14.29).abs() <= 0.01);
 }
@@ -671,6 +728,7 @@ async fn parent_with_no_subcategories_works_as_before() {
     let budget = load(&p).await;
     let standalone_bc = view(&budget, standalone);
 
+    assert_eq!(d(200), standalone_bc.actual_spending());
     assert_eq!(d(300), standalone_bc.available_to_spend());
     assert_eq!(40.0, standalone_bc.percent_of_budget_spent());
 }
@@ -697,9 +755,13 @@ async fn subcategories_issues_no_additional_queries_when_budget_categories_are_a
     let p = plan().await;
     let budget = load(&p).await;
 
-    // The query count of Sure's assert_queries_count(0) is not portable; the result is.
     let parent_bc = view(&budget, p.parent);
-    let result = parent_bc.subcategories();
+    let (result, statements) = capture_sql(async { parent_bc.subcategories() }).await;
+
+    assert!(
+        statements.is_empty(),
+        "subcategories reads the loaded lines: {statements:?}"
+    );
     assert_eq!(2, result.len());
 }
 
@@ -713,6 +775,11 @@ async fn parent_with_only_inheriting_subcategories_shares_entire_budget() {
     spend(&p.w, p.sub_inh, 100).await;
 
     let budget = load(&p).await;
+
+    // The figures Sure stubs.
+    assert_eq!(d(200), view(&budget, p.parent).actual_spending());
+    assert_eq!(d(100), view(&budget, p.sub_with).actual_spending());
+    assert_eq!(d(100), view(&budget, p.sub_inh).actual_spending());
 
     assert_eq!(d(800), view(&budget, p.parent).available_to_spend());
     assert_eq!(d(800), view(&budget, p.sub_with).available_to_spend());
@@ -784,6 +851,65 @@ async fn update_budgeted_spending_does_not_preserve_a_negative_parent_reserve() 
 }
 
 // --- Predicates ---
+
+/// Sure: test/models/budget_category_test.rb: "budgeted? returns true only when display_budgeted_spending > 0"
+///
+/// Sure stubs `display_budgeted_spending` to 100, 0 and nil. The lines below are set up so that it
+/// really is 100 and 0 (a decimal is never nil), and each case asserts it.
+#[tokio::test]
+async fn budgeted_returns_true_only_when_display_budgeted_spending_is_positive() {
+    let p = plan().await;
+    set_budgeted(&p.w, p.sub_with_line, 100).await;
+    let budget = load(&p).await;
+    assert_eq!(
+        d(100),
+        view(&budget, p.sub_with).display_budgeted_spending()
+    );
+    assert!(view(&budget, p.sub_with).budgeted());
+
+    // Neither the line nor its parent has an allocation: nothing is displayed.
+    set_budgeted(&p.w, p.sub_with_line, 0).await;
+    set_budgeted(&p.w, p.parent_line, 0).await;
+    let budget = load(&p).await;
+    assert_eq!(d(0), view(&budget, p.sub_with).display_budgeted_spending());
+    assert!(!view(&budget, p.sub_with).budgeted());
+}
+
+/// Sure: test/models/budget_category_test.rb: "unbudgeted_with_spending? is true only when not budgeted and has spending"
+///
+/// Sure stubs `budgeted?` and `actual_spending`; here an inheriting subcategory whose parent has
+/// no allocation is the unbudgeted line, and its spending is a real expense.
+#[tokio::test]
+async fn unbudgeted_with_spending_is_true_only_when_not_budgeted_and_has_spending() {
+    let p = plan().await;
+    set_budgeted(&p.w, p.parent_line, 0).await;
+    set_budgeted(&p.w, p.sub_with_line, 0).await;
+    let entry = spend(&p.w, p.sub_with, 10).await;
+
+    // Not budgeted, with spending.
+    let budget = load(&p).await;
+    let line = view(&budget, p.sub_with);
+    assert!(!line.budgeted());
+    assert_eq!(d(10), line.actual_spending());
+    assert!(line.unbudgeted_with_spending());
+
+    // Budgeted, with spending.
+    set_budgeted(&p.w, p.sub_with_line, 300).await;
+    let budget = load(&p).await;
+    let line = view(&budget, p.sub_with);
+    assert!(line.budgeted());
+    assert_eq!(d(10), line.actual_spending());
+    assert!(!line.unbudgeted_with_spending());
+
+    // Not budgeted, without spending.
+    set_budgeted(&p.w, p.sub_with_line, 0).await;
+    set_entry_amount(&p.w, entry, 0).await;
+    let budget = load(&p).await;
+    let line = view(&budget, p.sub_with);
+    assert!(!line.budgeted());
+    assert_eq!(d(0), line.actual_spending());
+    assert!(!line.unbudgeted_with_spending());
+}
 
 /// Sure: test/models/budget_category_test.rb: "over_budget_with_budget? requires both budgeted and over_budget"
 #[tokio::test]
@@ -858,17 +984,24 @@ async fn visible_on_track_behavior_for_different_category_types() {
 
     // 1. not on_track => always false
     let budget = load(&p).await;
+    assert!(!view(&budget, p.sub_with).on_track());
     assert!(!view(&budget, p.sub_with).visible_on_track());
 
     // 2. normal category (not subcategory) => true if on_track
+    assert!(view(&budget, p.parent).on_track());
     assert!(view(&budget, p.parent).visible_on_track());
 
-    // 3. subcategory inheriting, no spending => hidden
+    // 3. subcategory inheriting, no spending => hidden (though on track)
+    assert!(view(&budget, p.sub_inh).inherits_parent_budget());
+    assert!(view(&budget, p.sub_inh).on_track());
+    assert_eq!(d(0), view(&budget, p.sub_inh).actual_spending());
     assert!(!view(&budget, p.sub_inh).visible_on_track());
 
     // 4. subcategory inheriting, has spending => visible
     spend(&p.w, p.sub_inh, 10).await;
     let budget = load(&p).await;
+    assert!(view(&budget, p.sub_inh).on_track());
+    assert_eq!(d(10), view(&budget, p.sub_inh).actual_spending());
     assert!(view(&budget, p.sub_inh).visible_on_track());
 }
 
@@ -884,25 +1017,31 @@ async fn suggested_daily_spending_uses_budget_end_date_for_custom_month_periods(
         .execute(&*p.w.db)
         .await
         .unwrap();
-    // travel_to Date.new(2026, 6, 1): today is in the calendar month after the period starts (May 15).
-    let today = on(2026, 6, 1);
+    // Sure travels to June 1st: today is in the calendar month after the period starts (May 15).
+    // Here today is the first of the current month, and the period runs from the 15th of the
+    // month before to the 14th of this one.
+    let today = beginning_of_month(today());
     sqlx::query("UPDATE budgets SET start_date = $2, end_date = $3 WHERE id = $1")
         .bind(p.budget)
-        .bind(on(2026, 5, 15))
-        .bind(on(2026, 6, 14))
+        .bind(months_before(today, 1) + Days::new(14))
+        .bind(today + Days::new(13))
         .execute(&*p.w.db)
         .await
         .unwrap();
 
     let budget = load_on(&p.w, p.budget, today).await;
-    let suggestion = view(&budget, p.parent).suggested_daily_spending();
+    assert!(budget.current());
+    let line = view(&budget, p.parent);
+    assert_eq!(d(0), line.actual_spending());
+    let suggestion = line.suggested_daily_spending();
 
     assert!(
         suggestion.is_some(),
         "expected suggested_daily_spending when current period spans calendar months"
     );
-    let (_, days_remaining) = suggestion.unwrap();
+    let (amount, days_remaining) = suggestion.unwrap();
     assert_eq!(14, days_remaining);
+    assert_eq!(d(1000) / d(14), amount.amount());
 }
 
 // --- move_allocation! ---
@@ -1178,21 +1317,45 @@ async fn a_move_between_two_subcategories_of_the_same_parent_leaves_the_parent_a
 
 /// Sure: test/models/budget_category_test.rb: "move_allocation! does not recompute the rollover chain itself"
 ///
-/// Sure mocks `Budget::RolloverCalculator#recompute!` to be never called. Here the observable is
-/// the stored carry: the parent's carry is stale (no earlier month carries anything in), so a
-/// recompute would rewrite it to zero. The move must leave it as it is.
+/// Sure mocks `Budget::RolloverCalculator#recompute!` to be never called. Two things show it here:
+/// the move takes no advisory lock (the calculator's lock, taken under the move's row locks, is
+/// what would deadlock two concurrent moves), and the parent's stale carry is left as it is. The
+/// carry is stale because no earlier month carries anything in, so a recompute would rewrite it to
+/// zero; the last assertion proves that.
 #[tokio::test]
 async fn move_allocation_does_not_recompute_the_rollover_chain_itself() {
     let p = plan().await;
     let destination = other_line(&p, "Test Transport", 0).await;
     set_rollover(&p.w, p.parent_line, true, 77).await;
 
-    mv(&p.w, p.parent_line, destination, d(10)).await.unwrap();
+    let (moved, statements) = capture_sql(mv(&p.w, p.parent_line, destination, d(10))).await;
+    moved.unwrap();
 
+    assert!(
+        statements
+            .iter()
+            .all(|sql| !sql.contains("pg_advisory_xact_lock")),
+        "a move never takes the chain's lock: {statements:?}"
+    );
     assert_eq!(
         d(77),
         line_row(&p.w, p.parent_line)
             .await
             .rolled_over_amount_stored
+    );
+
+    let family = FamilyInfo::load(&p.w, p.w.family_id, today())
+        .await
+        .unwrap();
+    RolloverCalculator::new(&family, &RolloverCache::default())
+        .recompute(&p.w)
+        .await
+        .unwrap();
+    assert_eq!(
+        d(0),
+        line_row(&p.w, p.parent_line)
+            .await
+            .rolled_over_amount_stored,
+        "a recompute would have rewritten the carry"
     );
 }

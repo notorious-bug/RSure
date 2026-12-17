@@ -994,6 +994,7 @@ dependencies = [
  "chrono",
  "feat-recurring",
  "feat-taxonomy",
+ "feat-transfers",
  "insta",
  "kernel",
  "rust_decimal",

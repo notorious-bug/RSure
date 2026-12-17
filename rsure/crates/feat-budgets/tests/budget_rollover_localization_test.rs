@@ -1,20 +1,18 @@
 //! Port of Sure's `BudgetRolloverLocalizationTest` (`test/controllers/budget_rollover_localization_test.rb`).
 //!
-//! Ported: all four tests. The second half of "German category detail renders the carried amount
-//! label" (the index row's link to the drawer, with its carried-amount text) is not asserted here:
-//! that link is rendered by `_budget_category.html.erb`, which the budgets worker owns, so this
-//! file checks only the drawer's `dt` for it.
+//! Ported: all four tests. Sure's setup gives the line `rollover_enabled: true`, so every test
+//! here does.
 mod common;
 mod web_support;
 
 use chrono::{Datelike, Months, NaiveDate, Utc};
-use common::{dec, label};
+use common::{dec, label, today};
 use kernel::db::Db;
 use kernel::i18n::{has_key, t_in_with};
 use uuid::Uuid;
 use web_support::{
     ADMIN, SignedIn, body, document, dylan_family, insert_budget, insert_budget_category,
-    select_count, select_texts, status,
+    matches_in_line, rails_text, select_count, select_texts, status,
 };
 
 use axum::http::StatusCode;
@@ -105,7 +103,8 @@ async fn german_category_form_renders_the_rollover_label_and_tooltip() {
     let browser = SignedIn::admin().await;
     let db = &*browser.db;
     let category = category(db, dylan_family(), "Synthetic rollover category", "#4da568").await;
-    insert_budget_category(db, label("one"), category, dec("100")).await;
+    let line = insert_budget_category(db, label("one"), category, dec("100")).await;
+    enable_rollover(db, line).await;
     set_locale(db, "de").await;
 
     // The test router does not mount kernel's `localize` middleware; the locale is set here.
@@ -149,6 +148,27 @@ async fn german_category_detail_renders_the_carried_amount_label() {
     assert_eq!(status(&response), StatusCode::OK);
     let dts = select_texts(&document(&body(response).await), "dt");
     assert!(dts.iter().any(|text| text == "Übertragen"), "{dts:?}");
+
+    let response = kernel::i18n::scope(
+        "de",
+        browser.get(&format!(
+            "/budgets/{}",
+            feat_budgets::budget::date_to_param(today())
+        )),
+    )
+    .await;
+
+    assert_eq!(status(&response), StatusCode::OK);
+    let page = document(&body(response).await);
+    let href = format!("{}/{line}", wizard_path());
+    let anchors = scraper::Selector::parse(&format!("a[href=\"{href}\"]")).expect("selector");
+    let texts: Vec<String> = page.select(&anchors).map(rails_text).collect();
+    assert!(
+        texts
+            .iter()
+            .any(|text| matches_in_line(text, &["+", "25", "übertragen"])),
+        "/\\+.*25.*übertragen/ on the line's card: {texts:?}"
+    );
 }
 
 /// Sure: test/controllers/budget_rollover_localization_test.rb: "English category form preserves rollover copy"
@@ -157,7 +177,8 @@ async fn english_category_form_preserves_rollover_copy() {
     let browser = SignedIn::admin().await;
     let db = &*browser.db;
     let category = category(db, dylan_family(), "Synthetic rollover category", "#4da568").await;
-    insert_budget_category(db, label("one"), category, dec("100")).await;
+    let line = insert_budget_category(db, label("one"), category, dec("100")).await;
+    enable_rollover(db, line).await;
     set_locale(db, "en").await;
 
     let response = browser.get(&wizard_path()).await;

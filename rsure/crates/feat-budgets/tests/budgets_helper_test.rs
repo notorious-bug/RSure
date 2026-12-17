@@ -2,8 +2,7 @@
 //! over-budget sections of the categories wizard, and the budget-level over-budget check.
 //!
 //! All four tests are ported. Sure's fixtures (`families(:dylan_family)`, `budgets(:one)`) are
-//! used as they are; the fourth test builds its own family in `families(:empty)` because Sure
-//! builds a new `Family` there.
+//! used as they are; the fourth test builds a new family, as Sure does.
 mod common;
 
 use chrono::{Datelike, NaiveDate, Utc};
@@ -132,8 +131,15 @@ async fn keeps_group_when_only_subcategory_is_over_budget() {
 /// Sure: test/helpers/budgets_helper_test.rb: "budget has over budget when uncategorized spending exceeds its allocation"
 #[tokio::test]
 async fn budget_has_over_budget_when_uncategorized_spending_exceeds_its_allocation() {
-    // Sure builds a new family; here the family is `families(:empty)`, which has no data.
-    let w = world_of("empty").await;
+    // `Family.create!(name: "Helper Budget Repro", currency: "USD")`
+    let mut w = world_of("empty").await;
+    w.family_id = sqlx::query_scalar(
+        "INSERT INTO families (name, currency, created_at, updated_at) \
+         VALUES ('Helper Budget Repro', 'USD', now(), now()) RETURNING id",
+    )
+    .fetch_one(&*w.db)
+    .await
+    .unwrap();
     let account = w.account("Checking", "Depository", "USD", 0).await;
     let category = w.category("Helper Groceries", None).await;
     let start = NaiveDate::from_ymd_opt(Utc::now().year(), Utc::now().month(), 1).unwrap();
