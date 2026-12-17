@@ -13,8 +13,10 @@ use rust_decimal::prelude::ToPrimitive;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::engine::amortization_math::ArgumentError;
 use crate::engine::amortization_schedule::{AmortizationSchedule, Payment};
 use crate::engine::insurance::Insurance;
+use crate::engine::payoff_projection::PayoffProjection;
 use crate::engine::rate_resolver::RateResolver;
 
 /// Sure's `Loan::FIXED_RATE_TYPE`.
@@ -223,6 +225,17 @@ impl Loan {
     /// so each call builds a fresh value.
     pub fn amortization_schedule(&self) -> Option<AmortizationSchedule> {
         AmortizationSchedule::for_loan(self)
+    }
+
+    /// Sure's `Loan#payoff_projection`: where the loan is heading from today's balance. `extra` is a
+    /// hypothetical amount paid on top of the contract's repayment, `extra_frequency` how often.
+    pub fn payoff_projection(
+        &self,
+        as_of: NaiveDate,
+        extra: Option<Decimal>,
+        extra_frequency: &str,
+    ) -> Result<PayoffProjection<'_>, ArgumentError> {
+        PayoffProjection::new(self, as_of, extra, extra_frequency)
     }
 
     /// Sure's `Loan#monthly_payment`: the contracted repayment of a fixed loan. `None` for a variable

@@ -9,9 +9,10 @@
 use kernel::money::{Money, round};
 use rust_decimal::Decimal;
 
-/// The frequencies the form offers. Sure reads these from `PayoffProjection::EXTRA_FREQUENCIES`; keep
-/// the two in step.
-pub const FREQUENCIES: [&str; 3] = ["weekly", "fortnightly", "monthly"];
+use super::payoff_projection::EXTRA_FREQUENCIES;
+
+/// The frequencies the form offers: Sure's `PayoffProjection::EXTRA_FREQUENCIES`.
+pub const FREQUENCIES: [&str; 3] = EXTRA_FREQUENCIES;
 
 /// What a blank frequency means: monthly, the tab's default.
 pub const DEFAULT_FREQUENCY: &str = "monthly";
