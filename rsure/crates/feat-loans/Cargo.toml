@@ -26,6 +26,7 @@ feat-transfers.workspace = true
 insta = { workspace = true, features = ["filters"] }
 rust_decimal_macros.workspace = true
 scraper.workspace = true
+serde-saphyr.workspace = true
 sha2.workspace = true
 tokio.workspace = true
 tower.workspace = true

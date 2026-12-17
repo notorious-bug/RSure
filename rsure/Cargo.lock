@@ -1099,6 +1099,7 @@ dependencies = [
  "rust_decimal_macros",
  "scraper",
  "serde",
+ "serde-saphyr",
  "serde_json",
  "sha2 0.11.3",
  "sqlx",
