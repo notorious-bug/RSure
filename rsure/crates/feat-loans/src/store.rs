@@ -1,0 +1,104 @@
+//! Reads a [`Loan`] and the account facts the engine needs from the database.
+
+use chrono::NaiveDate;
+use kernel::db::Db;
+use rust_decimal::Decimal;
+use uuid::Uuid;
+
+use crate::loan::{DatedAmount, Loan, LoanAccount};
+
+/// The loan of account `account_id` in the family, or `None` when there is no such loan account.
+/// `today` is the family's date, which dates the opening anchor of an account with no entries.
+pub async fn load_for_account(
+    db: &Db,
+    family_id: Uuid,
+    account_id: Uuid,
+    today: NaiveDate,
+) -> sqlx::Result<Option<Loan>> {
+    let Some(row) = sqlx::query_as::<_, kernel::models::Loan>(
+        "SELECT l.* FROM loans l \
+           JOIN accounts a ON a.accountable_id = l.id AND a.accountable_type = 'Loan' \
+          WHERE a.id = $1 AND a.family_id = $2",
+    )
+    .bind(account_id)
+    .bind(family_id)
+    .fetch_optional(db)
+    .await?
+    else {
+        return Ok(None);
+    };
+
+    let (currency, balance, manual): (Option<String>, Option<Decimal>, bool) = sqlx::query_as(
+        "SELECT currency, balance, \
+                (NOT EXISTS (SELECT 1 FROM account_providers ap WHERE ap.account_id = accounts.id) \
+                 AND plaid_account_id IS NULL AND simplefin_account_id IS NULL) \
+           FROM accounts WHERE id = $1",
+    )
+    .bind(account_id)
+    .fetch_one(db)
+    .await?;
+
+    let first_valuation: Option<(NaiveDate, Decimal)> = sqlx::query_as(
+        "SELECT date, amount FROM entries \
+          WHERE account_id = $1 AND entryable_type = 'Valuation' ORDER BY date LIMIT 1",
+    )
+    .bind(account_id)
+    .fetch_optional(db)
+    .await?;
+
+    let opening_anchor: Option<(NaiveDate, Decimal)> = sqlx::query_as(
+        "SELECT e.date, e.amount FROM entries e \
+           JOIN valuations v ON v.id = e.entryable_id AND e.entryable_type = 'Valuation' \
+          WHERE e.account_id = $1 AND v.kind = 'opening_anchor' LIMIT 1",
+    )
+    .bind(account_id)
+    .fetch_optional(db)
+    .await?;
+
+    // `Account::OpeningBalanceManager#opening_date` without an anchor.
+    let oldest_other: Option<NaiveDate> = sqlx::query_scalar(
+        "SELECT MIN(date) FROM entries WHERE account_id = $1 AND entryable_type <> 'Valuation'",
+    )
+    .bind(account_id)
+    .fetch_one(db)
+    .await?;
+    let fallback_opening_date = [
+        first_valuation.map(|(date, _)| date),
+        oldest_other.and_then(|date| date.pred_opt()),
+    ]
+    .into_iter()
+    .flatten()
+    .min()
+    .unwrap_or(today);
+
+    let preview_features_enabled =
+        kernel::models::Family::preview_features_enabled(db, family_id).await?;
+    let dated = |(date, amount): (NaiveDate, Decimal)| DatedAmount { date, amount };
+
+    Ok(Some(Loan {
+        id: row.id,
+        subtype: row.subtype,
+        rate_type: row.rate_type,
+        interest_rate: row.interest_rate,
+        term_months: row.term_months,
+        initial_balance: row.initial_balance,
+        start_date: row.start_date,
+        down_payment: row.down_payment,
+        insurance_rate: row.insurance_rate,
+        insurance_rate_type: row.insurance_rate_type,
+        day_count_convention: row.day_count_convention,
+        principal_only_transfers: row.principal_only_transfers,
+        variable_rate_schedule: row.variable_rate_schedule,
+        account: Some(LoanAccount {
+            id: account_id,
+            family_id,
+            currency: currency.unwrap_or_default(),
+            balance,
+            first_valuation: first_valuation.map(dated),
+            opening_anchor: opening_anchor.map(dated),
+            fallback_opening_date,
+            manual,
+            preview_features_enabled,
+        }),
+    }))
+}
