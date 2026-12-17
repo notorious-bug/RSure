@@ -69,7 +69,7 @@ pub async fn render_dashboard(
             current.user.preferences["cashflow_sankey_group_by"].clone();
     }
     let today = current.family.local_date(Utc::now());
-    let notes = match crate::exchange_rate_notes::render(&state.db, &current.family, today).await {
+    let notes = match ui::exchange_rate_notes::render(&state.db, &current.family, today).await {
         Ok(notes) => notes,
         Err(error) => return kernel::AppError::from(error).into_response(),
     };

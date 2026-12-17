@@ -1,7 +1,6 @@
 //! WS-20: dashboard routes and page data.
 
 mod data;
-mod exchange_rate_notes;
 mod financial_sections;
 mod routes;
 mod widgets;
