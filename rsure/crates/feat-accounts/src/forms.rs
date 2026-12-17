@@ -43,6 +43,10 @@ pub struct FormValues {
     /// An investment's own fields: its grouped subtype options and cost basis method. Set by the
     /// investments crate, which owns the subtype table; `None` for every other type.
     pub investment: Option<InvestmentFormFields>,
+    /// A loan's own fields, rendered by the loans crate (its subtype, terms and rate-change rows).
+    /// The form places them where Sure's `accounts/_form` yields, after the opening balance; `None`
+    /// for every other type.
+    pub loan_section: Option<Html>,
 }
 
 /// What an investment's form shows beyond the shared fields.
@@ -309,6 +313,9 @@ pub fn account_form(
                 )
                 .0,
             );
+        }
+        if let Some(section) = &values.loan_section {
+            body.push_str(&section.0);
         }
         if let Some((keys, label, prefix)) = subtype_options(kind) {
             // Sure's overview asks a property's type with a prompt and as required.
