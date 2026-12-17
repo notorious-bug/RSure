@@ -23,7 +23,11 @@ cargo run --locked -p parity -- reports /captures/sure /captures/rsure
 ```
 
 The check compares section order, numeric text in each section and CSV lines.
-It skips the out-of-scope AI section and rejects missing files or pages with
+It includes non-AI monthly trends and rejects missing files or pages with
 no figures. Use a ledger with activity. Check the empty state, interactive
 controls, charts and visual layout separately. Failure messages identify the
 file and section without printing the underlying financial data.
+
+Sure ranks the largest expenses only by converted amount. Rows tied on amount
+may appear in a different order. The check compares all figures within each
+tied group and still fails if a row is missing or moves across amount groups.
