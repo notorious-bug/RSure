@@ -7,6 +7,7 @@
 //! that need it and takes a database handle.
 
 use chrono::{Datelike, Months, NaiveDate};
+use kernel::db::Db;
 use kernel::money::Money;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
@@ -16,6 +17,7 @@ use uuid::Uuid;
 use crate::engine::amortization_math::ArgumentError;
 use crate::engine::amortization_schedule::{AmortizationSchedule, Payment};
 use crate::engine::insurance::Insurance;
+use crate::engine::paid_breakdown::{PaidBreakdown, PaidBreakdownError};
 use crate::engine::payoff_projection::PayoffProjection;
 use crate::engine::rate_resolver::RateResolver;
 
@@ -371,6 +373,28 @@ impl Loan {
             total,
             ratios: payment_ratios(payment, premium, total),
         })
+    }
+
+    /// Sure's `Loan#paid_breakdown(as_of:)`: what has actually been repaid by `as_of`, split into
+    /// principal and interest. `None` without a schedule, or when the family's preview features are
+    /// off. Async because the ledger replay reads the database; `today` is the date the replay reads
+    /// entries up to, passed in rather than read from the clock.
+    pub async fn paid_breakdown(
+        &self,
+        db: &Db,
+        as_of: NaiveDate,
+        today: NaiveDate,
+    ) -> Result<Option<PaidBreakdown>, PaidBreakdownError> {
+        if self.amortization_schedule().is_none() {
+            return Ok(None);
+        }
+        let Some(account) = self.account.as_ref() else {
+            return Ok(None);
+        };
+        if !account.preview_features_enabled {
+            return Ok(None);
+        }
+        PaidBreakdown::load(db, self, as_of, today).await.map(Some)
     }
 
     /// Sure's `Loan#balance_paid_ratio`: how much of what was borrowed has been repaid, measured

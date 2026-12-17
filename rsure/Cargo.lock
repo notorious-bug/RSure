@@ -1090,6 +1090,7 @@ dependencies = [
  "axum",
  "axum-extra",
  "chrono",
+ "engine-balances",
  "feat-entries",
  "feat-transfers",
  "insta",

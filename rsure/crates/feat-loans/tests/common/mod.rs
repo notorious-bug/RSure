@@ -360,6 +360,12 @@ pub async fn create_loan_account(
     entries: &[Ent],
     attrs: &LoanAttrs,
 ) -> Uuid {
+    // `create_account_with_ledger` destroys every exchange rate first, so a test's foreign-currency
+    // entries have no rate unless the test adds one.
+    sqlx::query("DELETE FROM exchange_rates")
+        .execute(db)
+        .await
+        .expect("exchange rates cleared");
     let account_id = create_loan_account_with(
         db,
         empty_family(),
@@ -426,4 +432,98 @@ pub fn memory_loan(currency: &str, balance: Decimal, attrs: &LoanAttrs) -> Loan 
             preview_features_enabled: false,
         }),
     }
+}
+
+/// `LedgerTestingHelper#create_linked_loan_payment`: a transfer from the family's checking account
+/// into the loan account, created through `Transfer::Creator`.
+pub async fn create_linked_loan_payment(
+    db: &Db,
+    account_id: Uuid,
+    amount: Decimal,
+    date: NaiveDate,
+) {
+    let (family_id, currency) = account_family_and_currency(db, account_id).await;
+    let checking = create_checking_account(db, family_id, &currency).await;
+    feat_transfers::creator::Creator::new(family_id, checking, account_id, date, amount)
+        .create(db)
+        .await
+        .expect("a linked loan payment");
+}
+
+/// `LedgerTestingHelper#create_linked_loan_drawdown`: a transfer from the loan account out to the
+/// family's checking account.
+pub async fn create_linked_loan_drawdown(
+    db: &Db,
+    account_id: Uuid,
+    amount: Decimal,
+    date: NaiveDate,
+) {
+    let (family_id, currency) = account_family_and_currency(db, account_id).await;
+    let checking = create_checking_account(db, family_id, &currency).await;
+    feat_transfers::creator::Creator::new(family_id, account_id, checking, date, amount)
+        .create(db)
+        .await
+        .expect("a linked loan drawdown");
+}
+
+async fn account_family_and_currency(db: &Db, account_id: Uuid) -> (Uuid, String) {
+    sqlx::query_as("SELECT family_id, currency FROM accounts WHERE id = $1")
+        .bind(account_id)
+        .fetch_one(db)
+        .await
+        .expect("the account exists")
+}
+
+/// `LedgerTestingHelper#create_checking_account`: one `Checking` depository per family, created on
+/// first use and reused after, as the helper memoises it.
+async fn create_checking_account(db: &Db, family_id: Uuid, currency: &str) -> Uuid {
+    if let Some(existing) = sqlx::query_scalar(
+        "SELECT id FROM accounts WHERE family_id = $1 AND name = 'Checking' ORDER BY created_at LIMIT 1",
+    )
+    .bind(family_id)
+    .fetch_optional(db)
+    .await
+    .expect("the checking account lookup")
+    {
+        return existing;
+    }
+    let depository_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO depositories (subtype, created_at, updated_at) \
+         VALUES ('checking', now(), now()) RETURNING id",
+    )
+    .fetch_one(db)
+    .await
+    .expect("a depository row");
+    sqlx::query_scalar(
+        "INSERT INTO accounts (family_id, name, accountable_type, accountable_id, currency, \
+           balance, cash_balance, status, created_at, updated_at) \
+         VALUES ($1, 'Checking', 'Depository', $2, $3, 10000, 0, 'active', now(), now()) RETURNING id",
+    )
+    .bind(family_id)
+    .bind(depository_id)
+    .bind(currency)
+    .fetch_one(db)
+    .await
+    .expect("the checking account row")
+}
+
+/// `account.balances.create!(date:, balance:, currency:)`.
+pub async fn insert_balance(
+    db: &Db,
+    account_id: Uuid,
+    date: NaiveDate,
+    balance: Decimal,
+    currency: &str,
+) {
+    sqlx::query(
+        "INSERT INTO balances (account_id, date, balance, currency, created_at, updated_at) \
+         VALUES ($1, $2, $3, $4, now(), now())",
+    )
+    .bind(account_id)
+    .bind(date)
+    .bind(balance)
+    .bind(currency)
+    .execute(db)
+    .await
+    .expect("a balance row");
 }
