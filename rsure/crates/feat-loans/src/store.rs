@@ -3,6 +3,7 @@
 use chrono::NaiveDate;
 use kernel::db::Db;
 use rust_decimal::Decimal;
+use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::loan::{DatedAmount, Loan, LoanAccount};
@@ -101,6 +102,27 @@ pub async fn load_for_account(
             preview_features_enabled,
         }),
     }))
+}
+
+/// Opens a transaction holding the schedule lock of a loan: `SELECT ... FOR UPDATE` on the account
+/// row, then on the loan row. Sure's `Loan#with_schedule_lock` takes the account first, so every
+/// writer acquires the two rows in the same order. The locks are released when the returned
+/// transaction commits or is dropped.
+pub async fn begin_schedule_write(
+    db: &Db,
+    account_id: Uuid,
+    loan_id: Uuid,
+) -> sqlx::Result<Transaction<'_, Postgres>> {
+    let mut tx = db.begin().await?;
+    sqlx::query("SELECT id FROM accounts WHERE id = $1 FOR UPDATE")
+        .bind(account_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("SELECT id FROM loans WHERE id = $1 FOR UPDATE")
+        .bind(loan_id)
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
 }
 
 /// Writes a loan's rate schedule (`variable_rate_schedule`), the column `Loan#save` writes for the
