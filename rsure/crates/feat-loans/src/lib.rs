@@ -5,6 +5,7 @@ use kernel::AppState;
 pub mod engine;
 pub mod helpers;
 pub mod loan;
+pub mod rate_changes;
 pub mod store;
 pub mod web;
 

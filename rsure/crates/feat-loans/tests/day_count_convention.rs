@@ -1,5 +1,5 @@
 //! Sure: test/models/loan/day_count_convention_test.rb (the tests that need only
-//! `AmortizationMath`, `Simulator`, the schedule and the premium; the column-validation test is deferred).
+//! `AmortizationMath`, `Simulator`, the schedule and the premium, and the model validation of the convention).
 //!
 //! A lender accrues interest on a stated basis, and `actual/365` -- standard for UK and Australian
 //! mortgages -- charges by the length of the month. The load-bearing test is not any of the
@@ -12,7 +12,7 @@ mod common;
 use chrono::{Months, NaiveDate};
 use common::{
     LoanAttrs, create_loan_account_with, date, dec, dylan_family, fixture_db, load_loan,
-    memory_loan,
+    memory_loan, today,
 };
 use feat_loans::engine::amortization_math::{
     AccrualFactorArgs, ArgumentError, DayCountConvention, LevelPaymentArgs, accrual_factor,
@@ -21,7 +21,7 @@ use feat_loans::engine::amortization_math::{
 use feat_loans::engine::amortization_schedule::{AmortizationSchedule, NewSchedule};
 use feat_loans::engine::simulation_result::{PaymentRow, SimulationResult};
 use feat_loans::engine::simulator::{PaymentAmount, Simulator, SimulatorParams};
-use feat_loans::loan::{DEFAULT_DAY_COUNT_CONVENTION, Loan};
+use feat_loans::loan::{DEFAULT_DAY_COUNT_CONVENTION, Loan, LoanAttribute};
 use kernel::db::Db;
 use kernel::money::round;
 use kernel::test_support::identify;
@@ -811,4 +811,34 @@ fn changing_the_convention_restates_a_decreasing_premium_without_a_reload() {
 fn a_loan_defaults_to_the_convention_that_preserves_today_s_arithmetic() {
     assert_eq!(Loan::default().day_count_convention, "thirty_360");
     assert_eq!(DEFAULT_DAY_COUNT_CONVENTION, "thirty_360");
+}
+
+/// Sure: test/models/loan/day_count_convention_test.rb: "the column refuses a convention the engine does not implement"
+///
+/// Sure runs this on the `loans(:one)` fixture. The same model validation runs here on an in-memory
+/// loan with the convention set.
+#[test]
+fn the_column_refuses_a_convention_the_engine_does_not_implement() {
+    let loan = memory_loan(
+        "USD",
+        dec("500000"),
+        &LoanAttrs {
+            day_count_convention: "actual_360".to_string(),
+            ..LoanAttrs::default()
+        },
+    );
+
+    let errors = loan.validate(today());
+    assert!(!errors.is_empty(), "assert_not loan.valid?");
+    let day_count_errors: Vec<String> = errors
+        .iter()
+        .filter(|error| error.attribute == LoanAttribute::DayCountConvention)
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        day_count_errors
+            .iter()
+            .any(|message| message == "is not included in the list"),
+        "{day_count_errors:?} should include \"is not included in the list\""
+    );
 }

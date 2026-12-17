@@ -102,3 +102,18 @@ pub async fn load_for_account(
         }),
     }))
 }
+
+/// Writes a loan's rate schedule (`variable_rate_schedule`), the column `Loan#save` writes for the
+/// rate-change form.
+pub async fn save_rate_schedule(
+    db: &Db,
+    loan_id: Uuid,
+    schedule: &serde_json::Value,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE loans SET variable_rate_schedule = $1, updated_at = now() WHERE id = $2")
+        .bind(schedule)
+        .bind(loan_id)
+        .execute(db)
+        .await?;
+    Ok(())
+}

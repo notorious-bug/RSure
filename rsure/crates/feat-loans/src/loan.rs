@@ -8,6 +8,7 @@
 
 use chrono::{Datelike, Months, NaiveDate};
 use kernel::db::Db;
+use kernel::i18n;
 use kernel::money::Money;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
@@ -525,4 +526,133 @@ fn payment_ratios(payment: &Payment, premium: Money, total: Money) -> PaymentRat
 
 fn to_f64(value: Decimal) -> f64 {
     value.to_f64().expect("a decimal converts to a float")
+}
+
+/// The attribute a validation error is reported on, named as Sure names it. `Base` is the record as
+/// a whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LoanAttribute {
+    Base,
+    Subtype,
+    StartDate,
+    DownPayment,
+    InsuranceRate,
+    InsuranceRateType,
+    DayCountConvention,
+}
+
+/// Why a validation failed, with the bound Rails' validator reports where it has one.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LoanErrorKind {
+    /// Rails' `inclusion`.
+    Inclusion,
+    /// Rails' `numericality: { greater_than_or_equal_to: n }`.
+    GreaterThanOrEqualTo(i32),
+    /// Rails' `comparison: { less_than_or_equal_to: date }`.
+    LessThanOrEqualTo(NaiveDate),
+    RateChangeBeforeOrigination,
+    InvalidRateChange,
+    InvalidRateScheduleSnapshot,
+}
+
+/// One validation error on a loan: Sure's `errors.add(attribute, kind)`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LoanError {
+    pub attribute: LoanAttribute,
+    pub kind: LoanErrorKind,
+}
+
+impl LoanError {
+    pub fn new(attribute: LoanAttribute, kind: LoanErrorKind) -> Self {
+        Self { attribute, kind }
+    }
+}
+
+/// The message Sure shows for the error. The three loan-specific ones are the app's locale text;
+/// the rest are Rails' default messages.
+impl std::fmt::Display for LoanError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.kind {
+            LoanErrorKind::Inclusion => f.write_str("is not included in the list"),
+            LoanErrorKind::GreaterThanOrEqualTo(bound) => {
+                write!(f, "must be greater than or equal to {bound}")
+            }
+            LoanErrorKind::LessThanOrEqualTo(bound) => {
+                write!(f, "must be less than or equal to {bound}")
+            }
+            LoanErrorKind::RateChangeBeforeOrigination => f.write_str(&i18n::t(
+                "activerecord.errors.models.loan.rate_change_before_origination",
+            )),
+            LoanErrorKind::InvalidRateChange => f.write_str(&i18n::t(
+                "activerecord.errors.models.loan.invalid_rate_change",
+            )),
+            LoanErrorKind::InvalidRateScheduleSnapshot => f.write_str(&i18n::t(
+                "activerecord.errors.models.loan.invalid_rate_schedule_snapshot",
+            )),
+        }
+    }
+}
+
+impl Loan {
+    /// Sure's validations on the loan's own columns (`validates ...` in `app/models/loan.rb`). The
+    /// rate-change rules need the form's pending rows and live in `rate_changes`. `today` is the
+    /// bound for the start date, passed in rather than read from the clock.
+    ///
+    /// A blank subtype or insurance rate type passes, as `allow_blank` and the normalisation of a
+    /// blank insurance rate type to nil make it do in Sure.
+    pub fn validate(&self, today: NaiveDate) -> Vec<LoanError> {
+        let mut errors = Vec::new();
+
+        if let Some(subtype) = self
+            .subtype
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            && !SUBTYPES.iter().any(|(key, _, _)| *key == subtype)
+        {
+            errors.push(LoanError::new(
+                LoanAttribute::Subtype,
+                LoanErrorKind::Inclusion,
+            ));
+        }
+        if self.start_date.is_some_and(|date| date > today) {
+            errors.push(LoanError::new(
+                LoanAttribute::StartDate,
+                LoanErrorKind::LessThanOrEqualTo(today),
+            ));
+        }
+        if self
+            .down_payment
+            .is_some_and(|amount| amount < Decimal::ZERO)
+        {
+            errors.push(LoanError::new(
+                LoanAttribute::DownPayment,
+                LoanErrorKind::GreaterThanOrEqualTo(0),
+            ));
+        }
+        if self.insurance_rate.is_some_and(|rate| rate < Decimal::ZERO) {
+            errors.push(LoanError::new(
+                LoanAttribute::InsuranceRate,
+                LoanErrorKind::GreaterThanOrEqualTo(0),
+            ));
+        }
+        if let Some(rate_type) = self
+            .insurance_rate_type
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            && !crate::engine::insurance::RATE_TYPES.contains(&rate_type)
+        {
+            errors.push(LoanError::new(
+                LoanAttribute::InsuranceRateType,
+                LoanErrorKind::Inclusion,
+            ));
+        }
+        if !DAY_COUNT_CONVENTIONS.contains(&self.day_count_convention.as_str()) {
+            errors.push(LoanError::new(
+                LoanAttribute::DayCountConvention,
+                LoanErrorKind::Inclusion,
+            ));
+        }
+
+        errors
+    }
 }

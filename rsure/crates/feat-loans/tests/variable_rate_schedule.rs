@@ -4,13 +4,16 @@
 
 mod common;
 
+use std::collections::BTreeMap;
+
 use chrono::{Months, NaiveDate};
 use common::{
     LoanAttrs, create_loan_account_with, date, dec, dylan_family, fixture_db, load_loan,
-    memory_loan,
+    memory_loan, today,
 };
 use feat_loans::engine::amortization_schedule::{AmortizationSchedule, NewSchedule};
-use feat_loans::loan::{Loan, MAX_PERIODS};
+use feat_loans::loan::{Loan, LoanAttribute, LoanError, LoanErrorKind, MAX_PERIODS};
+use feat_loans::rate_changes::{RateChangeForm, RateRow};
 use kernel::db::Db;
 use rust_decimal::Decimal;
 use serde_json::{Map, Value, json};
@@ -275,6 +278,14 @@ fn variable_rates_is_the_one_parsed_reading_of_the_column_dated_and_decimal() {
     // Ruby checks the classes of the first row at run time (Date, BigDecimal); the tuple type of
     // `variable_rates` is checked by the compiler here.
     let _: (NaiveDate, Decimal) = loan.variable_rates()[0];
+    assert_eq!(
+        RateChangeForm::new(loan).rate_change_rows(),
+        vec![
+            RateRow::new("2026-04-01", "18.0"),
+            RateRow::new("2026-07-01", "9.5"),
+        ],
+        "the form still renders what was stored"
+    );
 }
 
 /// Sure: test/models/loan/variable_rate_schedule_test.rb: "a fixed loan ignores any rate changes recorded against it"
@@ -479,5 +490,473 @@ fn a_term_longer_than_the_simulator_will_walk_is_not_amortizable_rather_than_rai
             .expect("the limit is amortizable")
             .payments()
             .is_empty()
+    );
+}
+
+/// A persisted `Account.create!(..., accountable: Loan.new(...)).loan`, with the build_loan defaults.
+async fn build_loan_db(db: &Db, args: LoanBuild) -> Loan {
+    let account_id = create_loan_account_with(
+        db,
+        dylan_family(),
+        "Loan",
+        "USD",
+        dec("500000"),
+        &LoanAttrs {
+            subtype: Some("mortgage".to_string()),
+            interest_rate: Some(dec(args.interest_rate)),
+            term_months: Some(args.term_months),
+            rate_type: Some(args.rate_type.to_string()),
+            start_date: args.start_date,
+            variable_rate_schedule: args.variable_rate_schedule,
+            ..LoanAttrs::default()
+        },
+    )
+    .await;
+    load_loan(db, dylan_family(), account_id).await
+}
+
+/// `account.reload.loan` for a loan already loaded.
+async fn reload_loan(db: &Db, loan: &Loan) -> Loan {
+    let account_id = loan.account.as_ref().expect("a loan with an account").id;
+    load_loan(db, dylan_family(), account_id).await
+}
+
+/// The errors on the record as a whole (`errors[:base]`).
+fn base_errors(errors: &[LoanError]) -> Vec<LoanError> {
+    errors
+        .iter()
+        .filter(|error| error.attribute == LoanAttribute::Base)
+        .cloned()
+        .collect()
+}
+
+fn base_error(kind: LoanErrorKind) -> LoanError {
+    LoanError::new(LoanAttribute::Base, kind)
+}
+
+/// Sure: test/models/loan/variable_rate_schedule_test.rb: "repeated form reads do not duplicate snapshot validation errors"
+///
+/// Not ported here: the account-level lines (`account.valid?`, `accountable.base` on the Account),
+/// which test Account's nested-attribute path. The loan-level assertions are ported.
+#[test]
+fn repeated_form_reads_do_not_duplicate_snapshot_validation_errors() {
+    let message = base_error(LoanErrorKind::InvalidRateScheduleSnapshot);
+    for snapshot in ["{broken", "[]", "null", "5"] {
+        let mut form = RateChangeForm::new(build_loan(LoanBuild {
+            rate_type: "variable",
+            ..LoanBuild::default()
+        }));
+        form.set_rate_schedule_snapshot(snapshot);
+        form.set_rate_changes(&[]);
+
+        for _ in 0..2 {
+            let errors = form.validate(today());
+            assert!(!errors.is_empty(), "assert_not account.valid?");
+            assert_eq!(base_errors(&errors), vec![message.clone()]);
+            let errors_before_render = errors;
+
+            // Reads return rows only and add no errors, so nothing is stored that a read could change.
+            for _ in 0..2 {
+                assert!(form.rate_change_rows().is_empty());
+            }
+
+            assert_eq!(errors_before_render, form.validate(today()));
+        }
+    }
+}
+
+/// Sure: test/models/loan/variable_rate_schedule_test.rb: "reading invalid snapshot rows before validation does not add errors or allow a later save"
+#[tokio::test]
+async fn reading_invalid_snapshot_rows_before_validation_does_not_add_errors_or_allow_a_later_save()
+{
+    let db = fixture_db().await;
+    let loan = build_loan_db(
+        &db,
+        LoanBuild {
+            rate_type: "variable",
+            start_date: Some(date(2024, 1, 1)),
+            variable_rate_schedule: schedule_of(&[("2026-01-01", "7")]),
+            ..LoanBuild::default()
+        },
+    )
+    .await;
+    let mut form = RateChangeForm::new(loan);
+    form.set_rate_schedule_snapshot("[]");
+    form.set_rate_changes(&[]);
+
+    // Reads return rows and no errors; the form keeps no error list to inspect.
+    for _ in 0..2 {
+        assert_eq!(
+            form.rate_change_rows(),
+            vec![RateRow::new("2026-01-01", "7.0")]
+        );
+    }
+    for _ in 0..2 {
+        let errors = form.validate(today());
+        assert!(!errors.is_empty(), "assert_not loan.valid?");
+        assert_eq!(base_errors(&errors).len(), 1);
+    }
+    assert!(
+        !form.save(&db, today()).await.expect("the save runs"),
+        "assert_not loan.save"
+    );
+    let reloaded = reload_loan(&db, form.loan()).await;
+    assert_eq!(
+        reloaded.variable_rate_schedule,
+        schedule_of(&[("2026-01-01", "7")]),
+        "a refused save writes nothing"
+    );
+
+    let mut form = RateChangeForm::new(reloaded);
+    assert!(form.validate(today()).is_empty(), "assert loan.valid?");
+    assert!(
+        !form.changed_for_autosave(),
+        "assert_not loan.changed_for_autosave?"
+    );
+}
+
+/// Sure: test/models/loan/variable_rate_schedule_test.rb: "invalid rows and an invalid snapshot each report their own error once"
+#[test]
+fn invalid_rows_and_an_invalid_snapshot_each_report_their_own_error_once() {
+    let mut form = RateChangeForm::new(build_loan(LoanBuild {
+        rate_type: "variable",
+        ..LoanBuild::default()
+    }));
+    form.set_rate_schedule_snapshot("[]");
+    form.set_rate_changes(&[RateRow::new("", "9")]);
+    let expected: BTreeMap<LoanError, usize> = BTreeMap::from([
+        (base_error(LoanErrorKind::InvalidRateChange), 1),
+        (base_error(LoanErrorKind::InvalidRateScheduleSnapshot), 1),
+    ]);
+
+    for _ in 0..2 {
+        let errors = form.validate(today());
+        assert!(!errors.is_empty(), "assert_not loan.valid?");
+        for _ in 0..2 {
+            form.rate_change_rows();
+        }
+        assert_eq!(tally(&base_errors(&errors)), expected);
+    }
+}
+
+/// `errors[:base].tally`.
+fn tally(errors: &[LoanError]) -> BTreeMap<LoanError, usize> {
+    let mut counts = BTreeMap::new();
+    for error in errors {
+        *counts.entry(error.clone()).or_insert(0) += 1;
+    }
+    counts
+}
+
+/// Sure: test/models/loan/variable_rate_schedule_test.rb: "reconciliation is reused until the snapshot or submitted rows change"
+///
+/// Sure's `assert_same` (the same schedule object) has no Rust equivalent; the schedule is compared
+/// by value.
+#[tokio::test]
+async fn reconciliation_is_reused_until_the_snapshot_or_submitted_rows_change() {
+    let db = fixture_db().await;
+    let loan = build_loan_db(
+        &db,
+        LoanBuild {
+            rate_type: "variable",
+            start_date: Some(date(2024, 1, 1)),
+            ..LoanBuild::default()
+        },
+    )
+    .await;
+    let mut form = RateChangeForm::new(loan);
+    form.set_rate_schedule_snapshot("{}");
+    form.set_rate_changes(&[RateRow::new("2026-01-01", "7")]);
+    let rows = form.rate_change_rows();
+
+    assert!(form.validate(today()).is_empty(), "assert loan.valid?");
+    let schedule = form.loan().variable_rate_schedule.clone();
+    assert_eq!(rows, form.rate_change_rows());
+    assert!(form.validate(today()).is_empty(), "assert loan.valid?");
+    assert_eq!(
+        schedule,
+        form.loan().variable_rate_schedule,
+        "the reconciled schedule is not merged again"
+    );
+
+    form.set_rate_changes(&[RateRow::new("2026-02-01", "8")]);
+    assert_eq!(
+        form.rate_change_rows(),
+        vec![RateRow::new("2026-02-01", "8.0")]
+    );
+    form.set_rate_schedule_snapshot("[]");
+    assert!(form.rate_change_rows().is_empty());
+    assert!(!form.validate(today()).is_empty(), "assert_not loan.valid?");
+    form.set_rate_schedule_snapshot("{}");
+    assert!(form.validate(today()).is_empty(), "assert loan.valid?");
+    assert_eq!(
+        form.rate_change_rows(),
+        vec![RateRow::new("2026-02-01", "8.0")]
+    );
+    assert!(
+        form.save(&db, today()).await.expect("the save runs"),
+        "assert loan.save"
+    );
+    assert!(
+        !form.changed_for_autosave(),
+        "assert_not loan.changed_for_autosave?"
+    );
+    let reloaded = reload_loan(&db, form.loan()).await;
+    assert_eq!(
+        reloaded.variable_rate_schedule,
+        json!({ "2026-02-01": "8.0" })
+    );
+    assert!(RateChangeForm::new(reloaded).validate(today()).is_empty());
+}
+
+/// Sure: test/models/loan/variable_rate_schedule_test.rb: "a rate change before origination is rejected but one on origination is accepted"
+#[test]
+fn a_rate_change_before_origination_is_rejected_but_one_on_origination_is_accepted() {
+    let origination = date(2026, 1, 1);
+    let mut form = RateChangeForm::new(build_loan(LoanBuild {
+        rate_type: "variable",
+        start_date: Some(origination),
+        ..LoanBuild::default()
+    }));
+
+    form.set_rate_changes(&[RateRow::new("2025-12-31", "7.25")]);
+
+    let errors = form.validate(today());
+    assert!(!errors.is_empty(), "assert_not loan.valid?");
+    assert!(
+        base_errors(&errors).contains(&base_error(LoanErrorKind::RateChangeBeforeOrigination)),
+        "errors.of_kind?(:base, :rate_change_before_origination)"
+    );
+    assert_eq!(
+        form.rate_change_rows(),
+        vec![RateRow::new("2025-12-31", "7.25")],
+        "the invalid row remains available to redisplay"
+    );
+
+    form.set_rate_changes(&[RateRow::new(&origination.to_string(), "7.25")]);
+
+    assert!(form.validate(today()).is_empty(), "assert loan.valid?");
+    assert_eq!(
+        form.loan().current_variable_rate(origination),
+        Some(dec("7.25"))
+    );
+}
+
+/// Sure: test/models/loan/variable_rate_schedule_test.rb: "rate change validation uses the account's first valuation when start date is blank"
+#[tokio::test]
+async fn rate_change_validation_uses_the_account_s_first_valuation_when_start_date_is_blank() {
+    let db = fixture_db().await;
+    let origination = date(2026, 1, 1);
+    let account_id = create_loan_account_with(
+        &db,
+        dylan_family(),
+        "Loan",
+        "USD",
+        dec("500000"),
+        &LoanAttrs {
+            subtype: Some("mortgage".to_string()),
+            interest_rate: Some(dec("6")),
+            term_months: Some(360),
+            rate_type: Some("variable".to_string()),
+            ..LoanAttrs::default()
+        },
+    )
+    .await;
+    common::create_valuation(
+        &db,
+        account_id,
+        "Opening balance",
+        origination,
+        dec("500000"),
+        "USD",
+        "opening_anchor",
+    )
+    .await;
+    let mut form = RateChangeForm::new(load_loan(&db, dylan_family(), account_id).await);
+
+    form.set_rate_changes(&[RateRow::new("2025-12-31", "7.25")]);
+    let errors = form.validate(today());
+    assert!(
+        !errors.is_empty(),
+        "a rate change before the account's first valuation is invalid"
+    );
+    assert!(
+        base_errors(&errors).contains(&base_error(LoanErrorKind::RateChangeBeforeOrigination)),
+        "errors.of_kind?(:base, :rate_change_before_origination)"
+    );
+
+    form.set_rate_changes(&[RateRow::new(&origination.to_string(), "7.25")]);
+    assert!(
+        form.validate(today()).is_empty(),
+        "a rate change on the account's first valuation is valid"
+    );
+}
+
+/// Sure: test/models/loan/variable_rate_schedule_test.rb: "re-entering an effective date replaces that row rather than adding a second"
+#[test]
+fn re_entering_an_effective_date_replaces_that_row_rather_than_adding_a_second() {
+    let mut form = RateChangeForm::new(build_loan(LoanBuild {
+        rate_type: "variable",
+        ..LoanBuild::default()
+    }));
+
+    form.set_rate_changes(&[
+        RateRow::new("2026-04-01", "7.5"),
+        RateRow::new("2026-04-01", "8.25"),
+    ]);
+
+    assert_eq!(
+        form.loan().variable_rate_schedule,
+        json!({ "2026-04-01": "8.25" })
+    );
+}
+
+/// Sure: test/models/loan/variable_rate_schedule_test.rb: "incomplete and unparseable rows are captured while valid rows are parsed"
+#[test]
+fn incomplete_and_unparseable_rows_are_captured_while_valid_rows_are_parsed() {
+    let mut form = RateChangeForm::new(build_loan(LoanBuild {
+        rate_type: "variable",
+        ..LoanBuild::default()
+    }));
+
+    form.set_rate_changes(&[
+        RateRow::new("", "7.5"),
+        RateRow::new("2026-04-01", ""),
+        RateRow::new("not a date", "7.5"),
+        RateRow::new("2026-05-01", "7.5"),
+    ]);
+
+    assert_eq!(
+        form.loan().variable_rate_schedule,
+        json!({ "2026-05-01": "7.5" })
+    );
+    assert_eq!(
+        form.invalid_rate_changes().to_vec(),
+        vec![
+            RateRow::new("", "7.5"),
+            RateRow::new("2026-04-01", ""),
+            RateRow::new("not a date", "7.5"),
+        ]
+    );
+}
+
+/// Sure: test/models/loan/variable_rate_schedule_test.rb: "a rate outside the range the form declares is rejected, not persisted"
+#[test]
+fn a_rate_outside_the_range_the_form_declares_is_rejected_not_persisted() {
+    let mut form = RateChangeForm::new(build_loan(LoanBuild {
+        rate_type: "variable",
+        ..LoanBuild::default()
+    }));
+
+    for bad in ["-1", "101", "1e1000"] {
+        form.set_rate_changes(&[RateRow::new("2027-01-01", bad)]);
+
+        assert_eq!(
+            form.loan().variable_rate_schedule,
+            json!({}),
+            "{bad:?} should not have been stored"
+        );
+        assert_eq!(
+            form.invalid_rate_changes().to_vec(),
+            vec![RateRow::new("2027-01-01", bad)]
+        );
+        assert!(
+            !form.validate(today()).is_empty(),
+            "{bad:?} should fail validation so the form can redisplay it"
+        );
+    }
+}
+
+/// Sure: test/models/loan/variable_rate_schedule_test.rb: "the bounds themselves are accepted"
+#[test]
+fn the_bounds_themselves_are_accepted() {
+    let mut form = RateChangeForm::new(build_loan(LoanBuild {
+        rate_type: "variable",
+        ..LoanBuild::default()
+    }));
+    form.set_rate_changes(&[
+        RateRow::new("2027-01-01", "0"),
+        RateRow::new("2028-01-01", "100"),
+    ]);
+
+    assert!(form.invalid_rate_changes().is_empty());
+    assert_eq!(
+        form.loan().variable_rate_schedule,
+        json!({ "2027-01-01": "0.0", "2028-01-01": "100.0" })
+    );
+}
+
+/// Sure: test/models/loan/variable_rate_schedule_test.rb: "changing an input the schedule is built from rebuilds the schedule"
+///
+/// The schedule is computed from the loan's columns on every read, so there is no memo to drop; the
+/// reload reads the stored terms again.
+#[tokio::test]
+async fn changing_an_input_the_schedule_is_built_from_rebuilds_the_schedule() {
+    let db = fixture_db().await;
+    let loan = build_loan_db(
+        &db,
+        LoanBuild {
+            rate_type: "variable",
+            term_months: 24,
+            start_date: Some(date(2026, 1, 1)),
+            ..LoanBuild::default()
+        },
+    )
+    .await;
+    let mut form = RateChangeForm::new(loan);
+    assert!(
+        !form
+            .loan()
+            .amortization_schedule()
+            .expect("amortizable")
+            .re_amortising()
+    );
+
+    form.set_rate_changes(&[RateRow::new("2026-07-01", "18")]);
+    assert!(
+        form.loan()
+            .amortization_schedule()
+            .expect("amortizable")
+            .re_amortising(),
+        "rate_changes= must drop the memoised schedule"
+    );
+
+    let opening_payment = form
+        .loan()
+        .amortization_schedule()
+        .expect("amortizable")
+        .periodic_payment()
+        .amount();
+    form.loan_mut().interest_rate = Some(dec("9"));
+    assert!(
+        form.loan()
+            .amortization_schedule()
+            .expect("amortizable")
+            .periodic_payment()
+            .amount()
+            > opening_payment,
+        "interest_rate= must drop the memoised schedule"
+    );
+
+    form.loan_mut().term_months = Some(12);
+    assert_eq!(
+        form.loan()
+            .amortization_schedule()
+            .expect("amortizable")
+            .payments()
+            .len(),
+        12,
+        "term_months= must drop the memoised schedule"
+    );
+
+    let reloaded = reload_loan(&db, form.loan()).await;
+    assert_eq!(
+        reloaded
+            .amortization_schedule()
+            .expect("amortizable")
+            .payments()
+            .len(),
+        24,
+        "reload must drop the memoised schedule"
     );
 }
