@@ -413,6 +413,46 @@ pub fn select_texts(document: &scraper::Html, selector: &str) -> Vec<String> {
         .collect()
 }
 
+/// The `(text, href)` of every link of the page, the text stripped.
+pub fn select_links(document: &scraper::Html) -> Vec<(String, String)> {
+    document
+        .select(&scraper::Selector::parse("a[href]").expect("valid selector"))
+        .map(|link| {
+            (
+                rails_text(link),
+                link.value().attr("href").unwrap_or_default().to_string(),
+            )
+        })
+        .collect()
+}
+
+/// The text of an element as Rails' `assert_select ..., text:` reads it: all of it, stripped, with
+/// the whitespace inside left as the page has it.
+pub fn rails_text(element: scraper::ElementRef<'_>) -> String {
+    element.text().collect::<String>().trim().to_string()
+}
+
+/// `text =~ /<before>\s*<after>/`
+pub fn matches_spaced(text: &str, before: &str, after: &str) -> bool {
+    text.match_indices(before)
+        .any(|(index, _)| text[index + before.len()..].trim_start().starts_with(after))
+}
+
+/// `text =~ /<a>.*<b>.*<c>/`: `.` stops at a line break, so the parts must follow each other on
+/// one line.
+pub fn matches_in_line(text: &str, parts: &[&str]) -> bool {
+    text.lines().any(|line| {
+        let mut rest = line;
+        for part in parts {
+            match rest.find(part) {
+                Some(index) => rest = &rest[index + part.len()..],
+                None => return false,
+            }
+        }
+        true
+    })
+}
+
 /// The value of attribute `name` of the first element matching `selector`.
 pub fn select_attr(document: &scraper::Html, selector: &str, name: &str) -> Option<String> {
     document

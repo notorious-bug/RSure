@@ -1,20 +1,17 @@
 //! Port of Sure's `BudgetCategoriesControllerTest` (`test/controllers/budget_categories_controller_test.rb`).
 //!
-//! Ported (13 of the 18 tests of the first class): the index privacy markup, the show drawer's
-//! localized dates, the update and rollover flows, and the move flow's success and refusals.
+//! Ported (17 of the 18 tests of the first class): the index privacy markup, the show drawer's
+//! localized dates and drill-down, the update and rollover flows, and the move flow's success,
+//! refusals and rollover recompute.
+//!
+//! Ported in part:
+//! - "view all transactions lists only what the drill-down counts": the drawer half. The link it
+//!   follows goes to `/transactions?q[budget_id]=...`, and `feat_entries` does not implement the
+//!   `budget_id` filter of the transactions list, so the list half is not asserted.
 //!
 //! Skipped, with the reason on each:
-//! - "show drilldown excludes BUDGET_EXCLUDED_KINDS transfers from recent transactions": needs the
-//!   transfer auto-matcher (`family.auto_match_transfers!`), which this crate's test router cannot
-//!   reach.
-//! - "view all transactions lists only what the drill-down counts": follows a link to
-//!   `/transactions`, which `feat_budgets::routes()` does not mount.
 //! - "show and update do not leak another member's personal budget category": personal budgets
 //!   (`personal_budgets`, `Budget.find_or_bootstrap(..., user:)`) are not ported.
-//! - "show drilldown still lists loan_payment transfers (intentionally budget-tracked)": needs the
-//!   transfer auto-matcher, as above.
-//! - "move recomputes the rollover chain, once of its own accord": pins a mocha call count on
-//!   `RolloverCalculator#recompute!`; the Rust `recompute` is not observable from a test.
 //! - The three `BudgetCategoriesControllerSharingTest` tests: they use `BudgetShare`, which is not
 //!   ported.
 mod common;
@@ -22,14 +19,21 @@ mod web_support;
 
 use chrono::{Datelike, Months, NaiveDate, Utc};
 use common::{dec, label};
-use feat_budgets::budget::date_to_param;
-use feat_budgets::budget_category::update_budgeted_spending;
+use feat_budgets::budget::{Budget, date_to_param};
+use feat_budgets::budget_category::{
+    set_rollover_enabled, uncategorized_id, update_budgeted_spending,
+};
+use feat_budgets::family::FamilyInfo;
+use feat_budgets::records::{BudgetAmounts, find_or_bootstrap, update_amounts};
+use feat_budgets::rollover::shared_cache;
 use kernel::db::Db;
+use kernel::test_support::capture_sql;
 use rust_decimal::Decimal;
 use uuid::Uuid;
 use web_support::{
     ADMIN, SignedIn, body, budget_category_spending, document, dylan_family, empty_family, form,
-    insert_budget, insert_budget_category, select_attr, select_count, select_texts, status,
+    insert_budget, insert_budget_category, select_attr, select_count, select_links, select_texts,
+    status,
 };
 
 use axum::http::{Method, StatusCode};
@@ -101,12 +105,34 @@ async fn insert_entry(
     amount: i64,
     name: &str,
 ) {
+    insert_entry_in(
+        db,
+        account,
+        Some(category),
+        date,
+        amount,
+        name,
+        serde_json::json!({}),
+    )
+    .await;
+}
+
+/// `create_transaction(account:, category:, date:, amount:, name:)` with the transaction's `extra`.
+async fn insert_entry_in(
+    db: &Db,
+    account: Uuid,
+    category: Option<Uuid>,
+    date: NaiveDate,
+    amount: i64,
+    name: &str,
+    extra: serde_json::Value,
+) {
     let transaction_id: Uuid = sqlx::query_scalar(
         "INSERT INTO transactions (category_id, kind, extra, created_at, updated_at) \
          VALUES ($1, 'standard', $2, now(), now()) RETURNING id",
     )
     .bind(category)
-    .bind(serde_json::json!({}))
+    .bind(extra)
     .fetch_one(db)
     .await
     .expect("transaction inserted");
@@ -123,6 +149,40 @@ async fn insert_entry(
     .execute(db)
     .await
     .expect("entry inserted");
+}
+
+/// `@family.auto_match_transfers!` followed by `Transfer.pending.find_each(&:confirm!)`.
+async fn match_and_confirm_transfers(db: &Db, family: Uuid) {
+    feat_transfers::auto_match::auto_match_transfers(
+        db,
+        family,
+        None,
+        feat_transfers::candidates::exchange_rate_tolerance(),
+    )
+    .await
+    .expect("auto matching runs");
+    let pending: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM transfers WHERE status = 'pending'")
+            .fetch_all(db)
+            .await
+            .expect("pending transfers");
+    for id in pending {
+        let mut conn = db.acquire().await.expect("a connection");
+        feat_transfers::model::confirm(&mut conn, id)
+            .await
+            .expect("transfer confirmed");
+    }
+}
+
+/// `@budget.reload.allocated_spending`.
+async fn allocated_spending(db: &Db, family: Uuid, budget: Uuid) -> Decimal {
+    let family = FamilyInfo::load(db, family, Utc::now().date_naive())
+        .await
+        .expect("family info");
+    Budget::load(db, &family, budget)
+        .await
+        .expect("budget loaded")
+        .allocated_spending()
 }
 
 /// The rollover choice and the rolled-over amount of a line (`COALESCE` reads NULL as zero).
@@ -421,25 +481,40 @@ async fn toggling_rollover_persists_and_recomputes_the_chain() {
     let s = setup().await;
     let db = &*s.browser.db;
 
-    let previous = insert_budget(db, s.family, previous_month()).await;
-    sqlx::query(
-        "UPDATE budgets SET budgeted_spending = 5000, expected_income = 7000 WHERE id = $1",
-    )
-    .bind(previous)
-    .execute(db)
-    .await
-    .unwrap();
-    let previous_line = insert_budget_category(db, previous, s.parent, dec("400")).await;
-    sqlx::query("UPDATE budget_categories SET rollover_enabled = true WHERE id = $1")
-        .bind(previous_line)
-        .execute(db)
+    let family = FamilyInfo::load(db, s.family, Utc::now().date_naive())
         .await
         .unwrap();
+    let previous = find_or_bootstrap(db, &family, previous_month(), shared_cache())
+        .await
+        .unwrap()
+        .expect("a valid month");
+    update_amounts(
+        db,
+        previous.row.id,
+        &BudgetAmounts {
+            budgeted_spending: Some(Some(dec("5000"))),
+            expected_income: Some(Some(dec("7000"))),
+        },
+    )
+    .await
+    .unwrap();
+    let previous_line: Uuid = sqlx::query_scalar(
+        "SELECT id FROM budget_categories WHERE budget_id = $1 AND category_id = $2",
+    )
+    .bind(previous.row.id)
+    .bind(s.parent)
+    .fetch_one(db)
+    .await
+    .unwrap();
+    update_budgeted_spending(db, previous_line, dec("400"))
+        .await
+        .unwrap();
+    set_rollover_enabled(db, previous_line, true).await.unwrap();
     insert_entry(
         db,
         label("depository"),
         s.parent,
-        previous_month(),
+        previous.row.start_date,
         150,
         "Synthetic prior bill",
     )
@@ -523,13 +598,7 @@ async fn move_shifts_allocation_between_two_envelopes_and_leaves_the_total_alone
     update_budgeted_spending(db, s.parent_line, dec("400"))
         .await
         .unwrap();
-    let before_total: Decimal = sqlx::query_scalar(
-        "SELECT SUM(budgeted_spending) FROM budget_categories WHERE budget_id = $1",
-    )
-    .bind(s.budget)
-    .fetch_one(db)
-    .await
-    .unwrap();
+    let before_total = allocated_spending(db, s.family, s.budget).await;
 
     let response = s
         .browser
@@ -547,14 +616,10 @@ async fn move_shifts_allocation_between_two_envelopes_and_leaves_the_total_alone
         dec("250")
     );
     assert_eq!(budget_category_spending(db, destination).await, dec("250"));
-    let after_total: Decimal = sqlx::query_scalar(
-        "SELECT SUM(budgeted_spending) FROM budget_categories WHERE budget_id = $1",
-    )
-    .bind(s.budget)
-    .fetch_one(db)
-    .await
-    .unwrap();
-    assert_eq!(after_total, before_total);
+    assert_eq!(
+        allocated_spending(db, s.family, s.budget).await,
+        before_total
+    );
 }
 
 /// Sure: test/controllers/budget_categories_controller_test.rb: "move refuses an amount the source does not have and says why"
@@ -650,4 +715,240 @@ async fn a_category_from_another_budget_cannot_be_reached_through_move() {
 
     assert_eq!(status(&response), StatusCode::NOT_FOUND);
     assert_eq!(budget_category_spending(db, foreign).await, Decimal::ZERO);
+}
+
+/// Sure: test/controllers/budget_categories_controller_test.rb: "show drilldown excludes BUDGET_EXCLUDED_KINDS transfers from recent transactions"
+///
+/// Issue #1059: a matched depository <-> credit card pair becomes a cc_payment outflow and a
+/// funds_movement inflow, both budget-excluded kinds, so the drill-down leaves them out as the
+/// budget's total does. Controls beyond Sure's: the drill-down lists the outflow while the pair is
+/// unmatched (it shows only the newest three, so one leg is enough to show the page lists them),
+/// and the confirmed transfer really gave the legs the excluded kinds.
+#[tokio::test]
+async fn show_drilldown_excludes_budget_excluded_kinds_transfers_from_recent_transactions() {
+    let s = setup().await;
+    let db = &*s.browser.db;
+    let start = this_month();
+    insert_entry_in(
+        db,
+        label("depository"),
+        None,
+        start,
+        500,
+        "BUG_1059_REPRO_OUTFLOW",
+        serde_json::json!({}),
+    )
+    .await;
+    insert_entry_in(
+        db,
+        label("credit_card"),
+        None,
+        start,
+        -500,
+        "BUG_1059_REPRO_INFLOW",
+        serde_json::json!({}),
+    )
+    .await;
+    let path = line_path(uncategorized_id());
+
+    let before = body(s.browser.get(&path).await).await;
+    assert!(before.contains("BUG_1059_REPRO_OUTFLOW"), "{before}");
+
+    match_and_confirm_transfers(db, s.family).await;
+    let kinds: Vec<(String, String)> = sqlx::query_as(
+        "SELECT e.name, t.kind FROM entries e JOIN transactions t ON t.id = e.entryable_id \
+         WHERE e.name LIKE 'BUG_1059_REPRO_%' ORDER BY e.name",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap();
+    assert_eq!(
+        kinds,
+        vec![
+            (
+                "BUG_1059_REPRO_INFLOW".to_string(),
+                "funds_movement".to_string()
+            ),
+            (
+                "BUG_1059_REPRO_OUTFLOW".to_string(),
+                "cc_payment".to_string()
+            ),
+        ]
+    );
+
+    let response = s.browser.get(&path).await;
+    assert_eq!(status(&response), StatusCode::OK);
+    let html = body(response).await;
+    assert!(
+        !html.contains("BUG_1059_REPRO_OUTFLOW"),
+        "matched cc_payment outflow must not appear in Uncategorized drilldown"
+    );
+    assert!(
+        !html.contains("BUG_1059_REPRO_INFLOW"),
+        "matched funds_movement inflow must not appear in Uncategorized drilldown"
+    );
+}
+
+/// Sure: test/controllers/budget_categories_controller_test.rb: "show drilldown still lists loan_payment transfers (intentionally budget-tracked)"
+#[tokio::test]
+async fn show_drilldown_still_lists_loan_payment_transfers_intentionally_budget_tracked() {
+    let s = setup().await;
+    let db = &*s.browser.db;
+    let start = this_month();
+    insert_entry_in(
+        db,
+        label("depository"),
+        None,
+        start,
+        500,
+        "MORTGAGE_REPRO_OUTFLOW",
+        serde_json::json!({}),
+    )
+    .await;
+    insert_entry_in(
+        db,
+        label("loan"),
+        None,
+        start,
+        -500,
+        "MORTGAGE_REPRO_INFLOW",
+        serde_json::json!({}),
+    )
+    .await;
+    match_and_confirm_transfers(db, s.family).await;
+    let kind: String = sqlx::query_scalar(
+        "SELECT t.kind FROM entries e JOIN transactions t ON t.id = e.entryable_id \
+         WHERE e.name = 'MORTGAGE_REPRO_OUTFLOW'",
+    )
+    .fetch_one(db)
+    .await
+    .unwrap();
+    assert_eq!(kind, "loan_payment");
+
+    let response = s.browser.get(&line_path(uncategorized_id())).await;
+
+    assert_eq!(status(&response), StatusCode::OK);
+    assert!(
+        body(response).await.contains("MORTGAGE_REPRO_OUTFLOW"),
+        "loan_payment outflow remains visible (kind is not BUDGET_EXCLUDED)"
+    );
+}
+
+/// Sure: test/controllers/budget_categories_controller_test.rb: "view all transactions lists only what the drill-down counts"
+///
+/// The drawer half: the posted payment is listed, the pending one is not, and the drawer links to
+/// the transactions of the category. The full list the link opens is the transactions page's, which
+/// does not read `q[budget_id]` yet.
+#[tokio::test]
+async fn view_all_transactions_lists_only_what_the_drill_down_counts() {
+    let s = setup().await;
+    let db = &*s.browser.db;
+    let month = previous_month();
+    sqlx::query("UPDATE budgets SET start_date = $1, end_date = $2 WHERE id = $3")
+        .bind(month)
+        .bind(this_month() - chrono::Days::new(1))
+        .bind(s.budget)
+        .execute(db)
+        .await
+        .unwrap();
+    insert_entry(
+        db,
+        label("depository"),
+        s.parent,
+        month,
+        40,
+        "Synthetic posted bill",
+    )
+    .await;
+    insert_entry_in(
+        db,
+        label("depository"),
+        Some(s.parent),
+        month,
+        60,
+        "Synthetic pending bill",
+        serde_json::json!({ "plaid": { "pending": true } }),
+    )
+    .await;
+
+    let response = s
+        .browser
+        .get(&format!(
+            "/budgets/{}/budget_categories/{}",
+            date_to_param(month),
+            s.parent_line
+        ))
+        .await;
+
+    assert_eq!(status(&response), StatusCode::OK);
+    let html = body(response).await;
+    assert!(
+        html.contains("Synthetic posted bill"),
+        "drawer lists the posted payment"
+    );
+    assert!(
+        !html.contains("Synthetic pending bill"),
+        "drawer leaves out the pending payment"
+    );
+    let page = document(&html);
+    let links: Vec<(String, String)> = select_links(&page);
+    let view_all = links
+        .iter()
+        .find(|(text, _)| text == "View all category transactions")
+        .expect("drawer has a view all transactions link");
+    assert!(view_all.1.starts_with("/transactions?"), "{}", view_all.1);
+    assert!(
+        view_all
+            .1
+            .contains(&format!("q%5Bbudget_id%5D={}", s.budget)),
+        "{}",
+        view_all.1
+    );
+}
+
+/// Sure: test/controllers/budget_categories_controller_test.rb: "move recomputes the rollover chain, once of its own accord"
+///
+/// A move changes what each envelope has left, so it changes what the next month inherits: the
+/// chain is rebuilt, as an allocation edit does. Twice, not once: resolving the budget goes through
+/// `find_or_bootstrap`, which recomputes on every request to this controller, and the action then
+/// recomputes after the move commits. The action itself calls it exactly once; three would mean a
+/// second call crept into the move. With rollover off everywhere, each recompute reads one
+/// statement (the cheap guard) and stops, so the guard's count is the number of recomputes.
+#[tokio::test]
+async fn move_recomputes_the_rollover_chain_once_of_its_own_accord() {
+    let s = setup().await;
+    let db = &*s.browser.db;
+    let transport = category(
+        db,
+        s.family,
+        "Transport controller test",
+        None,
+        "#e99537",
+        "shapes",
+    )
+    .await;
+    let destination = insert_budget_category(db, s.budget, transport, Decimal::ZERO).await;
+    update_budgeted_spending(db, s.parent_line, dec("300"))
+        .await
+        .unwrap();
+
+    let (response, statements) = capture_sql(s.browser.send_with(
+        Method::POST,
+        &move_path(),
+        &move_form(s.parent_line, destination, "100"),
+        &[TURBO],
+    ))
+    .await;
+
+    assert_eq!(status(&response), StatusCode::OK);
+    let recomputes = statements
+        .iter()
+        .filter(|sql| sql.contains("SELECT MIN(b.start_date) FROM budgets b"))
+        .count();
+    assert_eq!(2, recomputes, "{statements:?}");
+    assert_eq!(
+        budget_category_spending(db, s.parent_line).await,
+        dec("200")
+    );
+    assert_eq!(budget_category_spending(db, destination).await, dec("100"));
 }

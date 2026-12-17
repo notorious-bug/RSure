@@ -1,15 +1,10 @@
 //! Port of Sure's `test/models/budget_test.rb`.
 //!
+//! Where Sure stubs a figure with Mocha (`actual_income`, `available_to_spend`, a line's
+//! `budget_category_actual_spending`), the test enters transactions that produce the same figure,
+//! and asserts the figure it stood in for so a wrong setup cannot pass silently.
+//!
 //! Skipped, not ported:
-//! - "to_donut_segments_json only includes top-level budget categories": stubs
-//!   `allocations_valid?`, `available_to_spend` and `budget_category_actual_spending`. Mocha
-//!   stubs have no Rust equivalent (API gap).
-//! - "income methods treat a nil expected_income as zero": stubs `actual_income` (API gap), and
-//!   reads `remaining_expected_income_money`, which the Rust API does not have.
-//! - "surplus_percent is 100 when nothing was expected and income came in": stubs
-//!   `actual_income` (API gap).
-//! - "income methods with no expected_income and no income show nothing earned": stubs
-//!   `actual_income` (API gap).
 //! - "a household budget bootstrapped for a member reads only the accounts that member can see":
 //!   per-user account sharing is dropped (single user).
 
@@ -32,6 +27,7 @@ use feat_budgets::records::{
     sync_budget_categories, update_amounts,
 };
 use feat_budgets::rollover::{RolloverCache, RolloverCalculator};
+use kernel::money::Money;
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
@@ -497,6 +493,55 @@ async fn uncategorized_budget_category_actual_spending_reflects_uncategorized_tr
     );
 }
 
+/// Sure: test/models/budget_test.rb: "to_donut_segments_json only includes top-level budget categories"
+///
+/// Sure stubs `allocations_valid?`, `available_to_spend` (200) and the two top-level lines'
+/// spending (63.11 and 25). Here the budget is 288.11 and those two amounts are real expenses, so
+/// what is left to spend is the stubbed 200.
+#[tokio::test]
+async fn to_donut_segments_json_only_includes_top_level_budget_categories() {
+    let w = world().await;
+    let family = family_info(&w).await;
+    let account = w.account("Checking", "Depository", "USD", 0).await;
+    let parent = w.category("Transport", None).await;
+    let child = w.category("Petrol", Some(parent)).await;
+    let standalone = w.category("Shopping", None).await;
+
+    let bom = beginning_of_month(today());
+    let budget_id = insert_budget(&w, bom, end_of_month(bom), Some(dec("288.11")), None).await;
+    let parent_line = insert_line(&w, budget_id, parent, dec("150")).await;
+    let child_line = insert_line(&w, budget_id, child, dec("50")).await;
+    let standalone_line = insert_line(&w, budget_id, standalone, dec("100")).await;
+    w.transaction(txn(account, 0).amount("63.11").category(parent))
+        .await;
+    w.transaction(txn(account, 25).category(standalone)).await;
+
+    let budget = Budget::load(&w, &family, budget_id).await.unwrap();
+    assert!(budget.allocations_valid());
+    assert_eq!(budget.available_to_spend(), dec("200"));
+    assert_eq!(budget.uncategorized_view().actual_spending(), dec("0"));
+
+    let segments = budget.to_donut_segments();
+    let segment_ids: Vec<&str> = segments.iter().map(|segment| segment.id.as_str()).collect();
+
+    assert_eq!(segments.len(), 3);
+    assert!(segment_ids.contains(&parent_line.to_string().as_str()));
+    assert!(segment_ids.contains(&standalone_line.to_string().as_str()));
+    assert!(segment_ids.contains(&"unused"));
+    assert!(!segment_ids.contains(&child_line.to_string().as_str()));
+
+    let amount_of = |id: &str| {
+        segments
+            .iter()
+            .find(|segment| segment.id == id)
+            .unwrap_or_else(|| panic!("a segment {id}"))
+            .amount
+    };
+    assert_eq!(amount_of(&parent_line.to_string()), dec("63.11"));
+    assert_eq!(amount_of(&standalone_line.to_string()), dec("25"));
+    assert_eq!(amount_of("unused"), dec("200"));
+}
+
 /// Sure: test/models/budget_test.rb: "to_donut_segments_json includes uncategorized spending"
 #[tokio::test]
 async fn to_donut_segments_json_includes_uncategorized_spending() {
@@ -902,4 +947,59 @@ async fn days_remaining_counts_today_through_the_end_of_the_period() {
         .await
         .unwrap();
     assert_eq!(after_end.days_remaining(), 0);
+}
+
+/// An initialized budget for this month in the empty family, with the given expected income and
+/// an income of `earned` (a negative entry) already in the month.
+async fn income_budget(w: &World, expected: Option<Decimal>, earned: i64) -> Budget {
+    let family = family_info(w).await;
+    let bom = beginning_of_month(today());
+    let id = insert_budget(w, bom, end_of_month(bom), Some(dec("1000")), expected).await;
+    if earned != 0 {
+        let account = w.account("Checking", "Depository", "USD", 0).await;
+        w.transaction(txn(account, -earned)).await;
+    }
+    Budget::load(w, &family, id).await.unwrap()
+}
+
+/// Sure: test/models/budget_test.rb: "income methods treat a nil expected_income as zero"
+///
+/// Sure stubs `actual_income` to 1200; here 1200 of income is entered.
+#[tokio::test]
+async fn income_methods_treat_a_nil_expected_income_as_zero() {
+    let w = world().await;
+    let budget = income_budget(&w, None, 1200).await;
+
+    assert_eq!(budget.actual_income(), dec("1200"));
+    assert!(budget.initialized());
+    assert_eq!(budget.expected_income_money(), Money::new(dec("0"), "USD"));
+    assert_eq!(budget.actual_income_percent(), 0.0);
+    assert_eq!(budget.remaining_expected_income(), dec("-1200"));
+    assert_eq!(
+        budget.remaining_expected_income_money(),
+        Money::new(dec("-1200"), "USD")
+    );
+    assert_eq!(budget.surplus_percent(), 100.0);
+}
+
+/// Sure: test/models/budget_test.rb: "surplus_percent is 100 when nothing was expected and income came in"
+#[tokio::test]
+async fn surplus_percent_is_100_when_nothing_was_expected_and_income_came_in() {
+    let w = world().await;
+    let budget = income_budget(&w, Some(dec("0")), 50).await;
+
+    assert_eq!(budget.actual_income(), dec("50"));
+    assert_eq!(budget.surplus_percent(), 100.0);
+}
+
+/// Sure: test/models/budget_test.rb: "income methods with no expected_income and no income show nothing earned"
+#[tokio::test]
+async fn income_methods_with_no_expected_income_and_no_income_show_nothing_earned() {
+    let w = world().await;
+    let budget = income_budget(&w, None, 0).await;
+
+    assert_eq!(budget.actual_income(), dec("0"));
+    assert_eq!(budget.actual_income_percent(), 0.0);
+    assert_eq!(budget.remaining_expected_income(), dec("0"));
+    assert_eq!(budget.surplus_percent(), 0.0);
 }

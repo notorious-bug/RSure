@@ -4,8 +4,10 @@
 //! Skipped, not ported (single user: no personal budgets, account owners, shares or other members):
 //! - "one member's personal chain does not contaminate another's": personal budgets.
 //! - "the household carry is the same whoever triggers the recompute": stubs `Current.user`.
-//! - "the chain is locked before anything is written, and per chain": captures SQL and the
-//!   per-user advisory lock key.
+//!
+//! Ported in part: "the chain is locked before anything is written, and per chain" covers the
+//! household chain's lock-before-write; the second half compares the lock key of a personal chain,
+//! which does not exist here.
 //! - "one member's rollover choice does not leak into another's budget": personal budgets.
 //! - "an account reassigned without a touch recomputes a settled chain": account owners.
 //! - "a share permission change keeps a settled chain": account shares.
@@ -19,6 +21,7 @@ use feat_budgets::budget_category::{BudgetCategory, propagate_rollover_choice_fo
 use feat_budgets::family::FamilyInfo;
 use feat_budgets::records::{BudgetAmounts, find_or_bootstrap, update_amounts};
 use feat_budgets::rollover::{Recompute, RolloverCache, RolloverCalculator, write_updates};
+use kernel::test_support::capture_sql;
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
@@ -848,6 +851,44 @@ async fn opting_out_of_a_month_forfeits_its_surplus_even_if_a_later_month_opts_b
     assert_eq!(stored(&c, second).await, d(0));
     assert_eq!(stored(&c, third).await, d(0));
     assert_eq!(available(&c, third).await, d(100));
+}
+
+/// Sure: test/models/budget_category_test.rb: "the chain is locked before anything is written, and per chain"
+///
+/// The household half: the second half compares the key of a personal chain's lock with the
+/// household's, and there is no personal chain.
+#[tokio::test]
+async fn the_chain_is_locked_before_anything_is_written_and_per_chain() {
+    let c = setup().await;
+    let cache = RolloverCache::default();
+    let first = initialized_budget(&c, months_ago(2), &cache).await;
+    allocate(&c, first, 100, true).await;
+    spend(&c, first, 30).await;
+    let second = initialized_budget(&c, months_ago(1), &cache).await;
+    allocate(&c, second, 100, true).await;
+
+    let (result, statements) = capture_sql(recompute(&c, &cache)).await;
+
+    assert_eq!(result, Recompute::Chain { wrote: true });
+    let lock = statements
+        .iter()
+        .position(|sql| sql.contains("pg_advisory_xact_lock"));
+    let write = statements
+        .iter()
+        .position(|sql| sql.contains("UPDATE budget_categories SET rolled_over_amount"));
+    assert!(
+        lock.is_some(),
+        "the chain must be locked before its derived carry is written: {statements:?}"
+    );
+    assert!(
+        write.is_some(),
+        "expected this recompute to write: {statements:?}"
+    );
+    assert!(
+        lock < write,
+        "the lock has to be taken before the read-then-write, not after: {statements:?}"
+    );
+    assert_eq!(stored(&c, second).await, d(70));
 }
 
 /// Sure: test/models/budget_category_test.rb: "switching rollover on reaches months that were already open"

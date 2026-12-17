@@ -437,6 +437,11 @@ impl Budget {
         self.row.expected_income.unwrap_or_default() - self.actual_income()
     }
 
+    /// `remaining_expected_income_money`.
+    pub fn remaining_expected_income_money(&self) -> Money {
+        self.money(self.remaining_expected_income())
+    }
+
     pub fn surplus_percent(&self) -> f64 {
         let remaining = self.remaining_expected_income();
         if remaining >= Decimal::ZERO {
