@@ -387,4 +387,132 @@ mod tests {
         let excluded = load(&db, &family, &period).await.unwrap().unwrap();
         assert!(excluded.gains_by_tax_treatment[0].sell_trades.is_empty());
     }
+
+    #[tokio::test]
+    async fn investment_card_eligibility_and_missing_family_rates() {
+        let db = test_db().await;
+        let day = NaiveDate::from_ymd_opt(2026, 3, 1).unwrap();
+        fixtures_at(&db, day.and_hms_opt(12, 0, 0).unwrap())
+            .await
+            .unwrap();
+        let family = FamilyScope::load(&db, identify("empty"), day)
+            .await
+            .unwrap();
+        let period = Period::custom(day, day).unwrap();
+        assert!(load(&db, &family, &period).await.unwrap().is_none());
+
+        let account: Uuid = sqlx::query_scalar(
+            "WITH i AS (INSERT INTO investments (subtype, created_at, updated_at)
+                        VALUES ('brokerage',now(),now()) RETURNING id)
+             INSERT INTO accounts (family_id,name,accountable_type,accountable_id,currency,
+                                   balance,cash_balance,status,created_at,updated_at)
+             SELECT $1,'Closed brokerage','Investment',id,'EUR',0,0,'disabled',now(),now()
+             FROM i RETURNING id",
+        )
+        .bind(family.id)
+        .fetch_one(&*db)
+        .await
+        .unwrap();
+        let sale: Uuid = sqlx::query_scalar(
+            "WITH sale AS (INSERT INTO trades
+              (security_id,qty,price,currency,created_at,updated_at)
+              VALUES ($1,-2,150,'EUR',now(),now()) RETURNING id)
+             INSERT INTO entries (account_id,name,date,amount,currency,entryable_type,
+                                  entryable_id,created_at,updated_at)
+             SELECT $2,'Sell',$3,-300,'EUR','Trade',id,now(),now() FROM sale RETURNING id",
+        )
+        .bind(identify("aapl"))
+        .bind(account)
+        .bind(day - chrono::Days::new(1))
+        .fetch_one(&*db)
+        .await
+        .unwrap();
+        assert!(load(&db, &family, &period).await.unwrap().is_none());
+
+        sqlx::query("UPDATE entries SET date=$1 WHERE id=$2")
+            .bind(day)
+            .bind(sale)
+            .execute(&*db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE trades SET investment_activity_label='Transfer'
+                     WHERE id=(SELECT entryable_id FROM entries WHERE id=$1)",
+        )
+        .bind(sale)
+        .execute(&*db)
+        .await
+        .unwrap();
+        assert!(load(&db, &family, &period).await.unwrap().is_none());
+
+        sqlx::query(
+            "UPDATE trades SET investment_activity_label='Sell'
+                     WHERE id=(SELECT entryable_id FROM entries WHERE id=$1)",
+        )
+        .bind(sale)
+        .execute(&*db)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE entries SET excluded=true WHERE id=$1")
+            .bind(sale)
+            .execute(&*db)
+            .await
+            .unwrap();
+        assert!(load(&db, &family, &period).await.unwrap().is_none());
+
+        sqlx::query("UPDATE entries SET excluded=false WHERE id=$1")
+            .bind(sale)
+            .execute(&*db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO holdings
+            (account_id,security_id,date,currency,qty,price,amount,cost_basis,created_at,updated_at)
+            VALUES ($1,$2,$3,'EUR',5,150,750,100,now(),now())",
+        )
+        .bind(account)
+        .bind(identify("aapl"))
+        .bind(day)
+        .execute(&*db)
+        .await
+        .unwrap();
+        let closed = load(&db, &family, &period).await.unwrap().unwrap();
+        let gains = &closed.gains_by_tax_treatment[0];
+        assert_eq!(gains.unconverted_count, 1);
+        assert!(gains.sell_trades[0].gain.is_none());
+        assert!(gains.holdings.is_empty());
+
+        sqlx::query("UPDATE accounts SET status='active' WHERE id=$1")
+            .bind(account)
+            .execute(&*db)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE entries SET excluded=true WHERE id=$1")
+            .bind(sale)
+            .execute(&*db)
+            .await
+            .unwrap();
+        let open = load(&db, &family, &period).await.unwrap().unwrap();
+        let gains = &open.gains_by_tax_treatment[0];
+        assert!(gains.sell_trades.is_empty());
+        assert_eq!(gains.unconverted_count, 1);
+        assert_eq!(gains.unrealized_gain.amount(), Decimal::ZERO);
+        assert!(gains.holdings[0].gain.is_none());
+
+        sqlx::query(
+            "INSERT INTO exchange_rates
+            (from_currency,to_currency,date,rate,created_at,updated_at)
+            VALUES ('EUR','USD',$1,2,now(),now())
+            ON CONFLICT (from_currency,to_currency,date) DO UPDATE SET rate=excluded.rate",
+        )
+        .bind(day)
+        .execute(&*db)
+        .await
+        .unwrap();
+        let converted = load(&db, &family, &period).await.unwrap().unwrap();
+        let gains = &converted.gains_by_tax_treatment[0];
+        assert_eq!(gains.unconverted_count, 0);
+        assert_eq!(gains.unrealized_gain.amount(), Decimal::from(500));
+        assert_eq!(gains.holdings[0].gain, Some(gains.unrealized_gain));
+    }
 }
