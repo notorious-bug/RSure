@@ -2,6 +2,8 @@
 //! over a fixture database, a browser-shaped form body, and CSS queries over the response body.
 #![allow(dead_code)]
 
+use std::sync::Arc;
+
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, header};
@@ -11,6 +13,7 @@ use chrono::Utc;
 use kernel::AppState;
 use kernel::auth::{cookie_key, csrf, session_cookie};
 use kernel::db::Db;
+use kernel::hooks::Hooks;
 use kernel::models::Session;
 use kernel::test_support::{self, TestDb, identify};
 use tower::ServiceExt;
@@ -36,11 +39,33 @@ pub struct SignedIn {
 }
 
 impl SignedIn {
-    /// Signed in as `family_admin` over a fresh database with Sure's fixtures.
+    /// Signed in as `family_admin` over a fresh database with Sure's fixtures, the loan routes only.
     pub async fn admin() -> Self {
+        Self::with(feat_loans::routes(), |_| {}).await
+    }
+
+    /// Signed in as `family_admin` with the account page (`accounts#show`) and the hooks of the
+    /// accounts and loans crates: the account page's tabs and balance chart card.
+    pub async fn account_page() -> Self {
+        Self::with(
+            feat_accounts::routes().merge(feat_loans::routes()),
+            |hooks| {
+                feat_accounts::register_hooks(hooks);
+                feat_loans::register_hooks(hooks);
+            },
+        )
+        .await
+    }
+
+    async fn with(routes: Router<AppState>, register: impl FnOnce(&mut Hooks)) -> Self {
         kernel::i18n::ensure_loaded();
         let db = crate::common::fixture_db().await;
-        let state = test_support::app_state(&db);
+        let mut hooks = Hooks::default();
+        register(&mut hooks);
+        let state = AppState {
+            hooks: Arc::new(hooks),
+            ..test_support::app_state(&db)
+        };
         let session = Session::create(
             &db,
             identify("family_admin"),
@@ -58,13 +83,12 @@ impl SignedIn {
             .expect("cookie header");
         let cookie = set_cookie.split(';').next().unwrap_or_default().to_string();
         let token = csrf::token(&state.config.secret_key_base, session.id);
-        let router =
-            kernel::auth::protect(ui::context::layer(feat_loans::routes(), &state), &state)
-                .layer(axum::middleware::from_fn_with_state(
-                    state.clone(),
-                    kernel::localize::localize,
-                ))
-                .with_state(state.clone());
+        let router = kernel::auth::protect(ui::context::layer(routes, &state), &state)
+            .layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                kernel::localize::localize,
+            ))
+            .with_state(state.clone());
         SignedIn {
             db,
             state,
@@ -84,10 +108,16 @@ impl SignedIn {
 
     /// `get path`.
     pub async fn get(&self, path: &str) -> Response {
-        let request = Request::get(path)
-            .header(header::COOKIE, &self.cookie)
-            .body(Body::empty())
-            .expect("request built");
+        self.get_with(path, &[]).await
+    }
+
+    /// `get path` with extra request headers, such as a Turbo frame's `Turbo-Frame`.
+    pub async fn get_with(&self, path: &str, headers: &[(&str, &str)]) -> Response {
+        let mut builder = Request::get(path).header(header::COOKIE, &self.cookie);
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        let request = builder.body(Body::empty()).expect("request built");
         self.run(request).await
     }
 
