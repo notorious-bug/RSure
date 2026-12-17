@@ -1,12 +1,12 @@
 //! Exchange-rate notes shared by financial pages.
 
-use chrono::NaiveDate;
-use kernel::{db::Db, fx, i18n::l_date, models::Family};
 use crate::{
     ds::alert::Alert,
     html::{Attrs, Html, content_tag},
     i18n::{t, t_with},
 };
+use chrono::NaiveDate;
+use kernel::{db::Db, fx, i18n::l_date, models::Family};
 
 /// Render the missing and stale exchange-rate notes for active family accounts.
 ///
