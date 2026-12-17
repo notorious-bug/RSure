@@ -20,7 +20,8 @@ use engine_balances::calc::Strategy;
 use engine_balances::chartable::balance_series;
 use engine_balances::materializer::Materializer;
 use engine_balances::normalizer::View;
-use feat_loans::loan::Loan;
+use feat_loans::loan::{Loan, MAX_PERIODS};
+use feat_loans::rate_changes::RateChangeForm;
 use feat_loans::store::write_loan;
 use kernel::db::Db;
 use kernel::period::Period;
@@ -852,4 +853,734 @@ async fn updates_with_loan_details() {
         sync_requests(&app.db, account).await >= 1,
         "assert_enqueued_with job: SyncJob"
     );
+}
+
+/// The rate schedule snapshot the edit form of `account` carries (`@account.loan.rate_schedule_snapshot`).
+async fn stored_snapshot(db: &Db, account: Uuid) -> String {
+    RateChangeForm::new(stored_loan(db, account).await).rate_schedule_snapshot()
+}
+
+/// The balance column of `account` (`@account.reload.balance`).
+async fn balance_of(db: &Db, account: Uuid) -> rust_decimal::Decimal {
+    sqlx::query_scalar("SELECT balance FROM accounts WHERE id = $1")
+        .bind(account)
+        .fetch_one(db)
+        .await
+        .expect("the balance is read")
+}
+
+/// The name column of `account` (`@account.reload.name`).
+async fn name_of(db: &Db, account: Uuid) -> String {
+    sqlx::query_scalar("SELECT name FROM accounts WHERE id = $1")
+        .bind(account)
+        .fetch_one(db)
+        .await
+        .expect("the name is read")
+}
+
+/// Sets `account` to a variable loan drawn down on 2026-01-01 with one recorded change, the fixture
+/// the rate-change form tests start from.
+async fn variable_loan_with_one_change(db: &Db, account: Uuid) {
+    edit_loan(db, account, |loan| {
+        loan.rate_type = Some("variable".to_string());
+        loan.start_date = Some(date(2026, 1, 1));
+        loan.variable_rate_schedule = json!({ "2026-04-01": "7.25" });
+    })
+    .await;
+}
+
+/// Sure: test/controllers/loans_controller_test.rb: "records rate changes and an origination date submitted through the form"
+#[tokio::test]
+async fn records_rate_changes_and_an_origination_date_submitted_through_the_form() {
+    let app = SignedIn::admin().await;
+    let account = loan_account();
+    let loan_id = stored_loan(&app.db, account).await.id;
+    let snapshot = stored_snapshot(&app.db, account).await;
+
+    app.patch(
+        &format!("/loans/{account}"),
+        &form(&[
+            (
+                "account[accountable_attributes][id]",
+                loan_id.to_string().as_str(),
+            ),
+            ("account[accountable_attributes][rate_type]", "variable"),
+            ("account[accountable_attributes][start_date]", "2024-03-15"),
+            (
+                "account[accountable_attributes][rate_schedule_snapshot]",
+                snapshot.as_str(),
+            ),
+            (
+                "account[accountable_attributes][rate_changes][][effective_date]",
+                "2026-04-01",
+            ),
+            (
+                "account[accountable_attributes][rate_changes][][rate]",
+                "7.25",
+            ),
+            (
+                "account[accountable_attributes][rate_changes][][effective_date]",
+                "2026-10-01",
+            ),
+            (
+                "account[accountable_attributes][rate_changes][][rate]",
+                "6.5",
+            ),
+            (
+                "account[accountable_attributes][rate_changes][][effective_date]",
+                "",
+            ),
+            ("account[accountable_attributes][rate_changes][][rate]", ""),
+        ]),
+    )
+    .await;
+
+    let loan = stored_loan(&app.db, account).await;
+    assert_eq!(
+        loan.variable_rate_schedule,
+        json!({ "2026-04-01": "7.25", "2026-10-01": "6.5" }),
+        "the wholly blank sentinel row must be dropped rather than persisted or raising"
+    );
+    assert_eq!(loan.start_date, Some(date(2024, 3, 15)));
+    assert_eq!(loan.origination_date(), Some(date(2024, 3, 15)));
+}
+
+/// Sure: test/controllers/loans_controller_test.rb: "the edit form keeps a provider-written rate type as the selected option"
+#[tokio::test]
+async fn the_edit_form_keeps_a_provider_written_rate_type_as_the_selected_option() {
+    let app = SignedIn::admin().await;
+    let account = loan_account();
+    edit_loan(&app.db, account, |loan| {
+        loan.rate_type = Some("arm".to_string());
+    })
+    .await;
+
+    let response = app.get(&format!("/loans/{account}/edit")).await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body(response).await;
+    assert_eq!(
+        count(
+            &html,
+            "select[name='account[accountable_attributes][rate_type]'] option[value='arm'][selected]"
+        ),
+        1,
+        "the provider's rate type must be the selected option"
+    );
+    assert_eq!(
+        count(
+            &html,
+            "select[name='account[accountable_attributes][rate_type]'] option[value='fixed']"
+        ),
+        1
+    );
+    assert_eq!(
+        count(&html, "[data-loan-rate-changes-fixed-type-value='fixed']"),
+        1
+    );
+}
+
+/// Sure: test/controllers/loans_controller_test.rb: "the term input declares the range a schedule can be built for"
+#[tokio::test]
+async fn the_term_input_declares_the_range_a_schedule_can_be_built_for() {
+    let app = SignedIn::admin().await;
+    let account = loan_account();
+
+    let response = app.get(&format!("/loans/{account}/edit")).await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body(response).await;
+    let selector = format!(
+        "input[name='account[accountable_attributes][term_months]'][min='1'][max='{MAX_PERIODS}']"
+    );
+    assert_eq!(count(&html, &selector), 1);
+}
+
+/// Sure: test/controllers/loans_controller_test.rb: "a half-filled rate change is rejected rather than silently dropped"
+#[tokio::test]
+async fn a_half_filled_rate_change_is_rejected_rather_than_silently_dropped() {
+    let app = SignedIn::admin().await;
+    let account = loan_account();
+    variable_loan_with_one_change(&app.db, account).await;
+    let loan_id = stored_loan(&app.db, account).await.id;
+    let snapshot = stored_snapshot(&app.db, account).await;
+
+    let response = app
+        .patch(
+            &format!("/loans/{account}"),
+            &form(&[
+                (
+                    "account[accountable_attributes][id]",
+                    loan_id.to_string().as_str(),
+                ),
+                ("account[accountable_attributes][rate_type]", "variable"),
+                (
+                    "account[accountable_attributes][rate_schedule_snapshot]",
+                    snapshot.as_str(),
+                ),
+                (
+                    "account[accountable_attributes][rate_changes][][effective_date]",
+                    "",
+                ),
+                ("account[accountable_attributes][rate_changes][][rate]", "9"),
+            ]),
+        )
+        .await;
+
+    // Asserted on the response, not on a Loan rebuilt in the test: a redirect
+    // with the schedule untouched would otherwise pass.
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        stored_schedule(&app.db, account).await,
+        json!({ "2026-04-01": "7.25" }),
+        "a rejected submission must not alter the persisted schedule"
+    );
+    let html = body(response).await;
+    assert_eq!(
+        count(
+            &html,
+            "input[name='account[accountable_attributes][rate_changes][][rate]'][value='9']"
+        ),
+        1,
+        "the typed row comes back so the form can redisplay it"
+    );
+}
+
+/// Sure: test/controllers/loans_controller_test.rb: "submitting only the blank sentinel clears the schedule"
+#[tokio::test]
+async fn submitting_only_the_blank_sentinel_clears_the_schedule() {
+    let app = SignedIn::admin().await;
+    let account = loan_account();
+    variable_loan_with_one_change(&app.db, account).await;
+    let loan_id = stored_loan(&app.db, account).await.id;
+    let snapshot = stored_snapshot(&app.db, account).await;
+
+    // The sentinel is a bare `rate_changes[]=` with no value, which Rack parses
+    // as "" and strong parameters drop, so the writer receives an empty array.
+    app.patch(
+        &format!("/loans/{account}"),
+        &form(&[
+            (
+                "account[accountable_attributes][id]",
+                loan_id.to_string().as_str(),
+            ),
+            ("account[accountable_attributes][rate_type]", "variable"),
+            (
+                "account[accountable_attributes][rate_schedule_snapshot]",
+                snapshot.as_str(),
+            ),
+            ("account[accountable_attributes][rate_changes][]", ""),
+        ]),
+    )
+    .await;
+
+    assert_eq!(
+        stored_schedule(&app.db, account).await,
+        json!({}),
+        "assert_empty: the schedule is cleared"
+    );
+}
+
+/// Sure: test/controllers/loans_controller_test.rb: "an invalid row is rejected even when nothing else on the loan changed"
+#[tokio::test]
+async fn an_invalid_row_is_rejected_even_when_nothing_else_on_the_loan_changed() {
+    let app = SignedIn::admin().await;
+    let account = loan_account();
+    variable_loan_with_one_change(&app.db, account).await;
+    let loan_id = stored_loan(&app.db, account).await.id;
+    let snapshot = stored_snapshot(&app.db, account).await;
+
+    let response = app
+        .patch(
+            &format!("/loans/{account}"),
+            &form(&[
+                (
+                    "account[accountable_attributes][id]",
+                    loan_id.to_string().as_str(),
+                ),
+                ("account[accountable_attributes][rate_type]", "variable"),
+                (
+                    "account[accountable_attributes][rate_schedule_snapshot]",
+                    snapshot.as_str(),
+                ),
+                ("account[accountable_attributes][rate_changes][]", ""),
+                (
+                    "account[accountable_attributes][rate_changes][][effective_date]",
+                    "2026-04-01",
+                ),
+                (
+                    "account[accountable_attributes][rate_changes][][rate]",
+                    "7.25",
+                ),
+                (
+                    "account[accountable_attributes][rate_changes][][effective_date]",
+                    "",
+                ),
+                ("account[accountable_attributes][rate_changes][][rate]", "9"),
+            ]),
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body(response).await;
+    assert_eq!(
+        count(
+            &html,
+            "input[name='account[accountable_attributes][rate_changes][][rate]'][value='9']"
+        ),
+        1,
+        "the typed row must come back for correction"
+    );
+    assert_eq!(
+        stored_schedule(&app.db, account).await,
+        json!({ "2026-04-01": "7.25" })
+    );
+}
+
+/// Sure: test/controllers/loans_controller_test.rb: "a fixed loan's retained rate changes survive switching to variable and saving"
+#[tokio::test]
+async fn a_fixed_loan_s_retained_rate_changes_survive_switching_to_variable_and_saving() {
+    let app = SignedIn::admin().await;
+    let account = loan_account();
+    edit_loan(&app.db, account, |loan| {
+        loan.rate_type = Some("fixed".to_string());
+        loan.start_date = Some(date(2026, 1, 1));
+        loan.variable_rate_schedule = json!({ "2026-04-01": "7.25" });
+    })
+    .await;
+
+    let response = app.get(&format!("/loans/{account}/edit")).await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body(response).await;
+    assert_eq!(
+        count(
+            &html,
+            "[data-loan-rate-changes-target=rows] [data-rate-change-row]"
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &html,
+            "[data-loan-rate-changes-target=rows] input[disabled][value='2026-04-01']"
+        ),
+        1,
+        "retained rows are disabled while the loan is fixed, so they are not submitted"
+    );
+
+    // What the browser sends after the select is flipped to variable and the
+    // inputs are enabled: the sentinel and the row it rendered.
+    let loan_id = stored_loan(&app.db, account).await.id;
+    let snapshot = stored_snapshot(&app.db, account).await;
+    app.patch(
+        &format!("/loans/{account}"),
+        &form(&[
+            (
+                "account[accountable_attributes][id]",
+                loan_id.to_string().as_str(),
+            ),
+            ("account[accountable_attributes][rate_type]", "variable"),
+            (
+                "account[accountable_attributes][rate_schedule_snapshot]",
+                snapshot.as_str(),
+            ),
+            ("account[accountable_attributes][rate_changes][]", ""),
+            (
+                "account[accountable_attributes][rate_changes][][effective_date]",
+                "2026-04-01",
+            ),
+            (
+                "account[accountable_attributes][rate_changes][][rate]",
+                "7.25",
+            ),
+        ]),
+    )
+    .await;
+
+    let loan = stored_loan(&app.db, account).await;
+    assert_eq!(loan.variable_rate_schedule, json!({ "2026-04-01": "7.25" }));
+    assert_eq!(loan.rate_type.as_deref(), Some("variable"));
+}
+
+/// Sure: test/controllers/loans_controller_test.rb: "the edit form of a fixed loan disables the whole rate-change section server-side"
+#[tokio::test]
+async fn the_edit_form_of_a_fixed_loan_disables_the_whole_rate_change_section_server_side() {
+    let app = SignedIn::admin().await;
+    let account = loan_account();
+    edit_loan(&app.db, account, |loan| {
+        loan.rate_type = Some("fixed".to_string());
+        loan.start_date = Some(date(2026, 1, 1));
+        loan.variable_rate_schedule = json!({ "2026-04-01": "7.25" });
+    })
+    .await;
+
+    let html = body(app.get(&format!("/loans/{account}/edit")).await).await;
+
+    assert_eq!(
+        count(&html, "[data-loan-rate-changes-target=section][hidden]"),
+        1
+    );
+    assert_eq!(
+        count(
+            &html,
+            "[data-loan-rate-changes-target=section] input[name='account[accountable_attributes][rate_changes][]'][disabled]"
+        ),
+        1,
+        "the sentinel must be disabled too, or a no-JS save clears the schedule"
+    );
+    // The <template> clone is inert and is left enabled; only rendered rows and
+    // the add button are submittable.
+    assert_eq!(
+        count(
+            &html,
+            "[data-loan-rate-changes-target=rows] input:not([disabled])"
+        ),
+        0
+    );
+    assert_eq!(
+        count(
+            &html,
+            "[data-loan-rate-changes-target=rows] button:not([disabled])"
+        ),
+        0
+    );
+    assert_eq!(
+        count(
+            &html,
+            "[data-loan-rate-changes-target=section] button[data-action='loan-rate-changes#add']:not([disabled])"
+        ),
+        0
+    );
+}
+
+/// Sure: test/controllers/loans_controller_test.rb: "a variable loan's edit form enables the rate-change section server-side"
+#[tokio::test]
+async fn a_variable_loan_s_edit_form_enables_the_rate_change_section_server_side() {
+    let app = SignedIn::admin().await;
+    let account = loan_account();
+    variable_loan_with_one_change(&app.db, account).await;
+
+    let html = body(app.get(&format!("/loans/{account}/edit")).await).await;
+
+    assert_eq!(
+        count(&html, "[data-loan-rate-changes-target=section][hidden]"),
+        0
+    );
+    assert_eq!(
+        count(
+            &html,
+            "[data-loan-rate-changes-target=rows] input[disabled]"
+        ),
+        0
+    );
+    assert_eq!(
+        count(
+            &html,
+            "[data-loan-rate-changes-target=section] input[name='account[accountable_attributes][rate_changes][]']:not([disabled])"
+        ),
+        1
+    );
+}
+
+/// Sure: test/controllers/loans_controller_test.rb: "the rate changes sit in a collapsed disclosure and the loan fields are spaced"
+#[tokio::test]
+async fn the_rate_changes_sit_in_a_collapsed_disclosure_and_the_loan_fields_are_spaced() {
+    let app = SignedIn::admin().await;
+    let account = loan_account();
+    variable_loan_with_one_change(&app.db, account).await;
+
+    let html = body(app.get(&format!("/loans/{account}/edit")).await).await;
+
+    let summary = "[data-loan-rate-changes-target=section] details:not([open]) > summary";
+    let label = ui::i18n::t("loans.form.rate_changes");
+    assert!(
+        texts(&html, summary)
+            .iter()
+            .any(|text| text.contains(label.as_str())),
+        "the rate changes open from a collapsed disclosure"
+    );
+    assert_eq!(
+        count(
+            &html,
+            "[data-loan-rate-changes-target=section] details [data-loan-rate-changes-target=rows] input[name$='[rate]'][value='7.25']"
+        ),
+        1
+    );
+    assert_eq!(
+        count(&html, "[data-controller='loan-rate-changes'].space-y-2"),
+        1
+    );
+}
+
+/// Sure: test/controllers/loans_controller_test.rb: "the subtype sits under the balance, above the loan's terms"
+#[tokio::test]
+async fn the_subtype_sits_under_the_balance_above_the_loan_s_terms() {
+    let app = SignedIn::admin().await;
+    let account = loan_account();
+
+    let html = body(app.get(&format!("/loans/{account}/edit")).await).await;
+
+    let (Some(balance), Some(subtype), Some(terms)) = (
+        html.find("name=\"account[balance]\""),
+        html.find("name=\"account[accountable_attributes][subtype]\""),
+        html.find("name=\"account[accountable_attributes][initial_balance]\""),
+    ) else {
+        panic!("the balance, subtype and original balance fields must all render");
+    };
+    assert!(balance < subtype, "the subtype comes after the balance");
+    assert!(subtype < terms, "the subtype comes before the loan's terms");
+}
+
+/// Sure: test/controllers/loans_controller_test.rb: "a half-filled rate change on create re-renders the form instead of the error page"
+#[tokio::test]
+async fn a_half_filled_rate_change_on_create_re_renders_the_form_instead_of_the_error_page() {
+    let app = SignedIn::admin().await;
+    let accounts_before = row_count(&app.db, "accounts").await;
+    let loans_before = row_count(&app.db, "loans").await;
+
+    let response = app
+        .post(
+            "/loans",
+            &form(&[
+                ("account[name]", "Bad Loan"),
+                ("account[balance]", "50000"),
+                ("account[currency]", "USD"),
+                ("account[accountable_type]", "Loan"),
+                ("account[accountable_attributes][rate_type]", "variable"),
+                ("account[accountable_attributes][interest_rate]", "6"),
+                ("account[accountable_attributes][term_months]", "12"),
+                ("account[accountable_attributes][initial_balance]", "50000"),
+                ("account[accountable_attributes][rate_changes][]", ""),
+                (
+                    "account[accountable_attributes][rate_changes][][effective_date]",
+                    "",
+                ),
+                ("account[accountable_attributes][rate_changes][][rate]", "9"),
+            ]),
+        )
+        .await;
+
+    assert_eq!(
+        row_count(&app.db, "accounts").await,
+        accounts_before,
+        "Account.count"
+    );
+    assert_eq!(
+        row_count(&app.db, "loans").await,
+        loans_before,
+        "Loan.count"
+    );
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body(response).await;
+    assert_eq!(
+        count(&html, "form[action='/loans']"),
+        1,
+        "the new-loan form comes back"
+    );
+    assert_eq!(
+        count(
+            &html,
+            "input[name='account[accountable_attributes][rate_changes][][rate]'][value='9']"
+        ),
+        1
+    );
+    assert!(
+        html.contains("effective date and a rate"),
+        "the rate change error is shown"
+    );
+}
+
+/// Sure: test/controllers/loans_controller_test.rb: "a rejected update does not persist the balance change submitted with it"
+#[tokio::test]
+async fn a_rejected_update_does_not_persist_the_balance_change_submitted_with_it() {
+    let app = SignedIn::admin().await;
+    let account = loan_account();
+    variable_loan_with_one_change(&app.db, account).await;
+    let balance_before = balance_of(&app.db, account).await;
+    let entries_before = row_count(&app.db, "entries").await;
+    let loan_id = stored_loan(&app.db, account).await.id;
+    let snapshot = stored_snapshot(&app.db, account).await;
+
+    let response = app
+        .patch(
+            &format!("/loans/{account}"),
+            &form(&[
+                (
+                    "account[balance]",
+                    (balance_before - dec("10000")).to_string().as_str(),
+                ),
+                (
+                    "account[accountable_attributes][id]",
+                    loan_id.to_string().as_str(),
+                ),
+                ("account[accountable_attributes][rate_type]", "variable"),
+                (
+                    "account[accountable_attributes][rate_schedule_snapshot]",
+                    snapshot.as_str(),
+                ),
+                ("account[accountable_attributes][rate_changes][]", ""),
+                (
+                    "account[accountable_attributes][rate_changes][][effective_date]",
+                    "2026-04-01",
+                ),
+                (
+                    "account[accountable_attributes][rate_changes][][rate]",
+                    "7.25",
+                ),
+                (
+                    "account[accountable_attributes][rate_changes][][effective_date]",
+                    "",
+                ),
+                ("account[accountable_attributes][rate_changes][][rate]", "9"),
+            ]),
+        )
+        .await;
+
+    assert_eq!(
+        row_count(&app.db, "entries").await,
+        entries_before,
+        "Entry.count"
+    );
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        balance_of(&app.db, account).await,
+        balance_before,
+        "the balance half of a rejected form must not commit"
+    );
+}
+
+/// Sure: test/controllers/loans_controller_test.rb: "a successful balance update saves the other submitted values"
+#[tokio::test]
+async fn a_successful_balance_update_saves_the_other_submitted_values() {
+    let app = SignedIn::admin().await;
+    let account = loan_account();
+    let balance_before = balance_of(&app.db, account).await;
+    let updated_balance = balance_before - dec("10000");
+    let loan_id = stored_loan(&app.db, account).await.id;
+
+    let response = app
+        .patch(
+            &format!("/loans/{account}"),
+            &form(&[
+                ("account[name]", "Updated loan name"),
+                ("account[balance]", updated_balance.to_string().as_str()),
+                (
+                    "account[accountable_attributes][id]",
+                    loan_id.to_string().as_str(),
+                ),
+                ("account[accountable_attributes][interest_rate]", "7.25"),
+            ]),
+        )
+        .await;
+
+    assert_eq!(
+        location(&response),
+        format!("/accounts/{account}"),
+        "assert_redirected_to account_path(@account)"
+    );
+    assert_eq!(balance_of(&app.db, account).await, updated_balance);
+    assert_eq!(name_of(&app.db, account).await, "Updated loan name");
+    assert_eq!(
+        stored_loan(&app.db, account).await.interest_rate,
+        Some(dec("7.25"))
+    );
+}
+
+/// Sure: test/controllers/loans_controller_test.rb: "a rejected create with the method-select step still renders"
+#[tokio::test]
+async fn a_rejected_create_with_the_method_select_step_still_renders() {
+    let app = SignedIn::admin().await;
+
+    let response = app
+        .post(
+            "/loans?step=method_select",
+            &form(&[
+                ("account[name]", "Bad Loan"),
+                ("account[balance]", "50000"),
+                ("account[currency]", "USD"),
+                ("account[accountable_type]", "Loan"),
+                ("account[accountable_attributes][rate_type]", "variable"),
+                ("account[accountable_attributes][interest_rate]", "6"),
+                ("account[accountable_attributes][term_months]", "12"),
+                ("account[accountable_attributes][initial_balance]", "50000"),
+                ("account[accountable_attributes][rate_changes][]", ""),
+                (
+                    "account[accountable_attributes][rate_changes][][effective_date]",
+                    "",
+                ),
+                ("account[accountable_attributes][rate_changes][][rate]", "9"),
+            ]),
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+/// Sure: test/controllers/loans_controller_test.rb: "the rate-change controls are design-system buttons"
+#[tokio::test]
+async fn the_rate_change_controls_are_design_system_buttons() {
+    let app = SignedIn::admin().await;
+    let account = loan_account();
+    variable_loan_with_one_change(&app.db, account).await;
+
+    let html = body(app.get(&format!("/loans/{account}/edit")).await).await;
+
+    assert!(
+        has_text(
+            &html,
+            "button[data-action='loan-rate-changes#add'] span",
+            &ui::i18n::t("loans.form.rate_change_add"),
+        ),
+        "the add control is a design-system button with its label"
+    );
+    assert!(
+        has_text(
+            &html,
+            "[data-rate-change-row] button[data-action='loan-rate-changes#remove'] span",
+            &ui::i18n::t("loans.form.rate_change_remove"),
+        ),
+        "the remove control is a design-system button with its label"
+    );
+}
+
+/// Sure: test/controllers/loans_controller_test.rb: "each rate-change input is a labelled form field without an id"
+#[tokio::test]
+async fn each_rate_change_input_is_a_labelled_form_field_without_an_id() {
+    let app = SignedIn::admin().await;
+    let account = loan_account();
+    variable_loan_with_one_change(&app.db, account).await;
+
+    let response = app.get(&format!("/loans/{account}/edit")).await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body(response).await;
+    let rows = "[data-loan-rate-changes-target=rows] [data-rate-change-row]";
+    assert_eq!(count(&html, &format!("{rows} .form-field label")), 2);
+    assert_eq!(
+        count(
+            &html,
+            &format!("{rows} .form-field label input[type=date][value='2026-04-01']")
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &html,
+            &format!("{rows} .form-field label input[type=number][value='7.25']")
+        ),
+        1
+    );
+    assert!(has_text(
+        &html,
+        &format!("{rows} .form-field__label"),
+        &ui::i18n::t("loans.form.rate_change_effective_date"),
+    ));
+    assert!(has_text(
+        &html,
+        &format!("{rows} .form-field__label"),
+        &ui::i18n::t("loans.form.rate_change_rate"),
+    ));
+    // Unscoped on purpose: the <template> copy is the one every added row clones.
+    assert_eq!(count(&html, "[data-rate-change-row] input[id]"), 0);
 }
