@@ -1087,12 +1087,9 @@ name = "feat-loans"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "askama",
  "axum",
  "axum-extra",
  "chrono",
- "engine-balances",
- "feat-accounts",
  "feat-entries",
  "feat-transfers",
  "insta",
@@ -1107,7 +1104,6 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
- "ui",
  "uuid",
 ]
 

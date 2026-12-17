@@ -6,13 +6,15 @@
 //! the tests run without a database. Anything that reads the ledger lives in the engine modules
 //! that need it and takes a database handle.
 
-use chrono::NaiveDate;
+use chrono::{Datelike, Months, NaiveDate};
 use kernel::money::Money;
 use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::engine::amortization_schedule::AmortizationSchedule;
+use crate::engine::amortization_schedule::{AmortizationSchedule, Payment};
+use crate::engine::insurance::Insurance;
 use crate::engine::rate_resolver::RateResolver;
 
 /// Sure's `Loan::FIXED_RATE_TYPE`.
@@ -238,4 +240,252 @@ impl Loan {
         self.amortization_schedule()
             .map(|schedule| schedule.periodic_payment())
     }
+
+    /// Sure's `Loan#insurance`: the policy charged alongside the instalments, `None` when no premium
+    /// is recorded.
+    pub fn insurance(&self) -> Option<Insurance> {
+        Insurance::for_loan(self)
+    }
+
+    /// Sure's `Loan#total_insurance`: the policy's total, or a zero of the loan's currency.
+    pub fn total_insurance(&self) -> Money {
+        match self.insurance() {
+            Some(insurance) => insurance.total(),
+            None => Money::new(
+                Decimal::ZERO,
+                self.currency()
+                    .expect("a loan with a premium has an account"),
+            ),
+        }
+    }
+
+    /// Sure's `Loan#total_cost`: what the schedule has the borrower repay, plus the premium charged
+    /// beside it. `None` without a schedule, since a cost without interest would understate the loan.
+    pub fn total_cost(&self) -> Option<Money> {
+        let schedule = self.amortization_schedule()?;
+        Some(schedule.total_paid() + self.total_insurance())
+    }
+
+    /// Sure's `Loan#months_elapsed`. A month counts once it has been served in full, so a loan
+    /// originated on the 15th is one month in on the 15th of the next month. Clamped to the term.
+    pub fn months_elapsed(&self, as_of: NaiveDate) -> i32 {
+        let (Some(origin), Some(term)) = (self.origination_date(), self.term_months) else {
+            return 0;
+        };
+        if as_of < origin {
+            return 0;
+        }
+
+        let mut months = (as_of.year() * 12 + as_of.month() as i32)
+            - (origin.year() * 12 + origin.month() as i32);
+        let served_to = origin.checked_add_months(Months::new(months as u32));
+        if served_to.is_some_and(|served_to| served_to > as_of) {
+            months -= 1;
+        }
+        months.clamp(0, term.max(0))
+    }
+
+    /// Sure's `Loan#remaining_months`. `None` without a term.
+    pub fn remaining_months(&self, as_of: NaiveDate) -> Option<i32> {
+        let term = self.term_months?;
+        Some((term - self.months_elapsed(as_of)).max(0))
+    }
+
+    /// Sure's `Loan#finished?`. `None` without a term.
+    pub fn is_finished(&self, as_of: NaiveDate) -> Option<bool> {
+        let term = self.term_months?;
+        Some(self.months_elapsed(as_of) >= term)
+    }
+
+    /// Sure's `Loan#remaining_balance_at`, read off the schedule. `payment_number` is 1-based.
+    pub fn remaining_balance_at(&self, payment_number: usize) -> Option<Money> {
+        if payment_number == 0 {
+            return None;
+        }
+        self.amortization_schedule()?
+            .payments()
+            .get(payment_number - 1)
+            .map(|payment| payment.ending_balance)
+    }
+
+    /// Sure's `Loan#payment_breakdown`: one instalment split into what it repays, what it costs and
+    /// what it insures. Without a `payment_number` it is the instalment the loan is on at `as_of`.
+    ///
+    /// The ratios are floats summing to 1 for a progress bar; a zero payment gives zeroes.
+    pub fn payment_breakdown(
+        &self,
+        payment_number: Option<usize>,
+        as_of: NaiveDate,
+    ) -> Option<PaymentBreakdown> {
+        let schedule = self.amortization_schedule()?;
+        let payments = schedule.payments();
+
+        let number = match payment_number {
+            Some(number) => number,
+            None => {
+                // A finished loan is on no instalment, and neither is one whose schedule rounding
+                // cleared before the term ended: the clamp below would answer with the final, paid one.
+                let elapsed = self.months_elapsed(as_of);
+                let term = self.term_months?;
+                if elapsed >= term || elapsed as usize >= payments.len() {
+                    return None;
+                }
+                elapsed as usize + 1
+            }
+        };
+        if payments.is_empty() {
+            return None;
+        }
+
+        let payment = &payments[number.clamp(1, payments.len()) - 1];
+        let premium = self
+            .insurance()
+            .and_then(|insurance| insurance.premium_for(payment.number).map(|p| p.amount))
+            .unwrap_or_else(|| {
+                Money::new(
+                    Decimal::ZERO,
+                    self.currency().expect("an amortised loan has an account"),
+                )
+            });
+        let total = payment.principal + payment.interest + premium;
+
+        Some(PaymentBreakdown {
+            number: payment.number,
+            date: payment.date,
+            principal: payment.principal,
+            interest: payment.interest,
+            insurance: premium,
+            total,
+            ratios: payment_ratios(payment, premium, total),
+        })
+    }
+
+    /// Sure's `Loan#balance_paid_ratio`: how much of what was borrowed has been repaid, measured
+    /// against the account's balance rather than the schedule. Clamped to 0..=1, so a balance above
+    /// what was borrowed is no progress rather than negative progress.
+    pub fn balance_paid_ratio(&self) -> Option<f64> {
+        let borrowed = self.original_balance()?.amount();
+        if borrowed <= Decimal::ZERO {
+            return None;
+        }
+        let balance = self.account.as_ref()?.balance?;
+        Some((1.0 - to_f64(balance.abs()) / to_f64(borrowed)).clamp(0.0, 1.0))
+    }
+
+    /// Sure's `Loan#to_donut_segments`: the repayment ring's segments. `None` when the paydown cannot
+    /// be computed, which is the cue to leave the ring out.
+    pub fn to_donut_segments(&self) -> Option<Vec<DonutSegment>> {
+        let ratio = self.balance_paid_ratio()?;
+        Some(vec![
+            DonutSegment {
+                color: "var(--color-warning)",
+                amount: ratio,
+                id: "paid",
+            },
+            DonutSegment {
+                color: "var(--budget-unused-fill)",
+                amount: 1.0 - ratio,
+                id: "unused",
+            },
+        ])
+    }
+
+    /// Sure's `Loan#to_donut_segments_json`. Keys keep Sure's order (`color`, `amount`, `id`), which
+    /// `serde_json`'s default map would sort, so the JSON is written out directly.
+    pub fn to_donut_segments_json(&self) -> Option<String> {
+        let segments = self.to_donut_segments()?;
+        let entries: Vec<String> = segments
+            .iter()
+            .map(|segment| {
+                format!(
+                    r#"{{"color":"{}","amount":{:?},"id":"{}"}}"#,
+                    segment.color, segment.amount, segment.id
+                )
+            })
+            .collect();
+        Some(format!("[{}]", entries.join(",")))
+    }
+
+    /// Sure's `Loan#initial_leverage_ratio`: how much was borrowed for each unit of deposit. `None`
+    /// without a deposit, or with no positive amount borrowed.
+    pub fn initial_leverage_ratio(&self) -> Option<f64> {
+        let down_payment = self.down_payment.filter(|amount| *amount > Decimal::ZERO)?;
+        let borrowed = self.original_balance()?.amount();
+        if borrowed <= Decimal::ZERO {
+            return None;
+        }
+        Some(to_f64(borrowed) / to_f64(down_payment))
+    }
+
+    /// Sure's `Loan#leverage_band`: the first band whose inclusive range holds the ratio.
+    pub fn leverage_band(&self) -> Option<LeverageBand> {
+        let ratio = self.initial_leverage_ratio()?;
+        LEVERAGE_BANDS
+            .iter()
+            .find(|(_, low, high)| (*low..=*high).contains(&ratio))
+            .map(|(band, _, _)| *band)
+    }
+}
+
+/// Sure's `Loan::LEVERAGE_BANDS` bands, from the ratio of borrowed to deposit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeverageBand {
+    Conservative,
+    Moderate,
+    High,
+}
+
+/// Inclusive ranges, checked in order, as Sure's `LEVERAGE_BANDS.find` does. `High` is open-ended.
+const LEVERAGE_BANDS: [(LeverageBand, f64, f64); 3] = [
+    (LeverageBand::Conservative, 0.0, 4.0),
+    (LeverageBand::Moderate, 4.0, 8.0),
+    (LeverageBand::High, 8.0, f64::INFINITY),
+];
+
+/// Sure's `Loan#payment_breakdown` hash, as a struct.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PaymentBreakdown {
+    pub number: usize,
+    pub date: NaiveDate,
+    pub principal: Money,
+    pub interest: Money,
+    pub insurance: Money,
+    pub total: Money,
+    pub ratios: PaymentRatios,
+}
+
+/// The share of one instalment that each part takes, as floats.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PaymentRatios {
+    pub principal: f64,
+    pub interest: f64,
+    pub insurance: f64,
+}
+
+/// One segment of the repayment ring, in the shape the donut-chart controller reads.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DonutSegment {
+    pub color: &'static str,
+    pub amount: f64,
+    pub id: &'static str,
+}
+
+fn payment_ratios(payment: &Payment, premium: Money, total: Money) -> PaymentRatios {
+    if total.amount() <= Decimal::ZERO {
+        return PaymentRatios {
+            principal: 0.0,
+            interest: 0.0,
+            insurance: 0.0,
+        };
+    }
+    let whole = to_f64(total.amount());
+    PaymentRatios {
+        principal: to_f64(payment.principal.amount()) / whole,
+        interest: to_f64(payment.interest.amount()) / whole,
+        insurance: to_f64(premium.amount()) / whole,
+    }
+}
+
+fn to_f64(value: Decimal) -> f64 {
+    value.to_f64().expect("a decimal converts to a float")
 }

@@ -1,5 +1,5 @@
 //! Sure: test/models/loan/day_count_convention_test.rb (the tests that need only
-//! `AmortizationMath`, `Simulator` and the schedule; the record and insurance tests are deferred).
+//! `AmortizationMath`, `Simulator`, the schedule and the premium; the column-validation test is deferred).
 //!
 //! A lender accrues interest on a stated basis, and `actual/365` -- standard for UK and Australian
 //! mortgages -- charges by the length of the month. The load-bearing test is not any of the
@@ -10,7 +10,10 @@
 mod common;
 
 use chrono::{Months, NaiveDate};
-use common::{LoanAttrs, create_loan_account_with, date, dec, dylan_family, fixture_db, load_loan};
+use common::{
+    LoanAttrs, create_loan_account_with, date, dec, dylan_family, fixture_db, load_loan,
+    memory_loan,
+};
 use feat_loans::engine::amortization_math::{
     AccrualFactorArgs, ArgumentError, DayCountConvention, LevelPaymentArgs, accrual_factor,
     level_payment,
@@ -18,7 +21,7 @@ use feat_loans::engine::amortization_math::{
 use feat_loans::engine::amortization_schedule::{AmortizationSchedule, NewSchedule};
 use feat_loans::engine::simulation_result::{PaymentRow, SimulationResult};
 use feat_loans::engine::simulator::{PaymentAmount, Simulator, SimulatorParams};
-use feat_loans::loan::Loan;
+use feat_loans::loan::{DEFAULT_DAY_COUNT_CONVENTION, Loan};
 use kernel::db::Db;
 use kernel::money::round;
 use kernel::test_support::identify;
@@ -762,4 +765,50 @@ fn first_interest(loan: &Loan) -> Decimal {
         .amortization_schedule()
         .expect("the loan is amortizable");
     schedule.payments()[0].interest.amount()
+}
+
+/// Sure's `insured_loan(convention)`: the 300,000 loan at 6% over 360 months, with a decreasing premium of
+/// 1.2% a year, on the given convention.
+fn insured_loan(convention: &str) -> Loan {
+    memory_loan(
+        "USD",
+        dec(BALANCE),
+        &LoanAttrs {
+            subtype: Some("mortgage".to_string()),
+            interest_rate: Some(dec(RATE)),
+            term_months: Some(360),
+            rate_type: Some("fixed".to_string()),
+            start_date: Some(date(2026, 1, 1)),
+            insurance_rate: Some(dec("1.2")),
+            insurance_rate_type: Some("decreasing_life".to_string()),
+            day_count_convention: convention.to_string(),
+            ..LoanAttrs::default()
+        },
+    )
+}
+
+/// Sure: test/models/loan/day_count_convention_test.rb: "changing the convention restates a decreasing premium without a reload"
+#[test]
+fn changing_the_convention_restates_a_decreasing_premium_without_a_reload() {
+    let mut loan = insured_loan("actual_365");
+    let on_actual = loan.total_insurance();
+
+    loan.day_count_convention = "thirty_360".to_string();
+
+    assert_eq!(
+        insured_loan("thirty_360").total_insurance(),
+        loan.total_insurance()
+    );
+    assert_ne!(
+        on_actual,
+        loan.total_insurance(),
+        "the two conventions should charge different premiums on this loan"
+    );
+}
+
+/// Sure: test/models/loan/day_count_convention_test.rb: "a loan defaults to the convention that preserves today's arithmetic"
+#[test]
+fn a_loan_defaults_to_the_convention_that_preserves_today_s_arithmetic() {
+    assert_eq!(Loan::default().day_count_convention, "thirty_360");
+    assert_eq!(DEFAULT_DAY_COUNT_CONVENTION, "thirty_360");
 }
