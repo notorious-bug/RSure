@@ -1,6 +1,6 @@
 //! Reads a [`Loan`] and the account facts the engine needs from the database.
 
-use chrono::NaiveDate;
+use chrono::{NaiveDate, NaiveDateTime};
 use kernel::db::Db;
 use rust_decimal::Decimal;
 use sqlx::{Postgres, Transaction};
@@ -123,6 +123,44 @@ pub async fn begin_schedule_write(
         .execute(&mut *tx)
         .await?;
     Ok(tx)
+}
+
+/// Writes the loan's own columns of the `loans` row `loan_id`: the terms the form submits and the rate
+/// schedule, so one submission lands whole. `executor` is the database or the schedule-lock
+/// transaction.
+pub async fn write_loan<'c, E>(
+    executor: E,
+    loan_id: Uuid,
+    loan: &Loan,
+    now: NaiveDateTime,
+) -> sqlx::Result<()>
+where
+    E: sqlx::Executor<'c, Database = Postgres>,
+{
+    sqlx::query(
+        "UPDATE loans SET subtype = $1, rate_type = $2, interest_rate = $3, term_months = $4, \
+             initial_balance = $5, start_date = $6, down_payment = $7, insurance_rate = $8, \
+             insurance_rate_type = $9, day_count_convention = $10, \
+             principal_only_transfers = $11, variable_rate_schedule = $12, updated_at = $13 \
+          WHERE id = $14",
+    )
+    .bind(&loan.subtype)
+    .bind(&loan.rate_type)
+    .bind(loan.interest_rate)
+    .bind(loan.term_months)
+    .bind(loan.initial_balance)
+    .bind(loan.start_date)
+    .bind(loan.down_payment)
+    .bind(loan.insurance_rate)
+    .bind(&loan.insurance_rate_type)
+    .bind(&loan.day_count_convention)
+    .bind(loan.principal_only_transfers)
+    .bind(&loan.variable_rate_schedule)
+    .bind(now)
+    .bind(loan_id)
+    .execute(executor)
+    .await?;
+    Ok(())
 }
 
 /// Writes a loan's rate schedule (`variable_rate_schedule`), the column `Loan#save` writes for the
