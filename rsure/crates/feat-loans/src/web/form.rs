@@ -5,6 +5,7 @@
 
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
+use ui::ds::button::Button;
 use ui::ds::disclosure::Disclosure;
 use ui::forms::{Field, FormBuilder};
 use ui::html::{Html, escape};
@@ -198,18 +199,25 @@ fn rate_changes(form: &RateChangeForm, disabled: bool) -> String {
         })
         .collect();
     let empty_hidden = if rows.is_empty() { "" } else { " hidden" };
+    let mut add_button = Button::new()
+        .text(&t("loans.form.rate_change_add"))
+        .icon("plus")
+        .variant("ghost")
+        .data("action", "loan-rate-changes#add");
+    if disabled {
+        add_button = add_button.flag("disabled");
+    }
     let content = format!(
         "<p class=\"text-xs text-secondary\">{}</p>\
          <input type=\"hidden\" name=\"account[accountable_attributes][rate_changes][]\" value=\"\"{disabled_attr}>\
          <div data-loan-rate-changes-target=\"rows\" class=\"space-y-2\">{row_html}</div>\
          <p data-loan-rate-changes-target=\"empty\" class=\"text-xs text-subdued\"{empty_hidden}>{}</p>\
          <template data-loan-rate-changes-target=\"template\">{}</template>\
-         <button type=\"button\" class=\"text-sm text-secondary hover:text-primary\" \
-                 data-action=\"loan-rate-changes#add\"{disabled_attr}>{}</button>",
+         {}",
         escape(&t("loans.form.rate_changes_hint")),
         escape(&t("loans.form.rate_changes_empty")),
         rate_change_row(None, None, false),
-        escape(&t("loans.form.rate_change_add")),
+        add_button.render().0,
     );
     let summary = format!(
         "<span class=\"text-sm text-secondary hover:text-primary flex items-center gap-1 py-2\">{}</span>",
@@ -230,7 +238,6 @@ fn rate_changes(form: &RateChangeForm, disabled: bool) -> String {
 /// One rate-change row: its effective date, its rate and the remove control. A fixed loan's row is
 /// disabled, so it is not submitted.
 fn rate_change_row(effective_date: Option<&str>, rate: Option<&str>, disabled: bool) -> String {
-    let disabled_attr = if disabled { " disabled" } else { "" };
     let date = rate_change_field(
         &t("loans.form.rate_change_effective_date"),
         "date",
@@ -247,12 +254,18 @@ fn rate_change_row(effective_date: Option<&str>, rate: Option<&str>, disabled: b
         disabled,
         " step=\"0.005\" min=\"0\" max=\"100\"",
     );
+    let mut remove_button = Button::new()
+        .text(&t("loans.form.rate_change_remove"))
+        .variant("ghost")
+        .class("shrink-0")
+        .data("action", "loan-rate-changes#remove");
+    if disabled {
+        remove_button = remove_button.flag("disabled");
+    }
     format!(
-        "<div class=\"flex items-center gap-2\" data-rate-change-row>{date}{rate_field}\
-           <button type=\"button\" class=\"shrink-0 text-sm text-secondary hover:text-primary\" \
-                   data-action=\"loan-rate-changes#remove\"{disabled_attr}>{}</button>\
+        "<div class=\"flex items-center gap-2\" data-rate-change-row>{date}{rate_field}{}\
          </div>",
-        escape(&t("loans.form.rate_change_remove"))
+        remove_button.render().0
     )
 }
 
