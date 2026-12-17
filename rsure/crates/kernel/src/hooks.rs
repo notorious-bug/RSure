@@ -81,6 +81,8 @@ pub struct LayoutContext {
 }
 
 type Renderer<C> = Arc<dyn Fn(AppState, C) -> BoxFuture<anyhow::Result<String>> + Send + Sync>;
+type Visibility =
+    Arc<dyn Fn(AppState, AccountContext) -> BoxFuture<anyhow::Result<bool>> + Send + Sync>;
 
 /// A tab of the account page.
 #[derive(Clone)]
@@ -92,6 +94,7 @@ pub struct AccountTab {
     /// Tabs show in ascending order.
     pub order: i32,
     render: Renderer<AccountContext>,
+    visible: Option<Visibility>,
 }
 
 impl AccountTab {
@@ -105,6 +108,28 @@ impl AccountTab {
             label_key: label_key.to_string(),
             order,
             render: Arc::new(move |state, context| Box::pin(render(state, context))),
+            visible: None,
+        }
+    }
+
+    /// Shows the tab only while `visible` answers true (Sure's `tabs` conditions, such as a loan's
+    /// schedule tab existing only for an amortizable loan). A failing check hides the tab.
+    pub fn visible_when<F, Fut>(mut self, visible: F) -> Self
+    where
+        F: Fn(AppState, AccountContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = anyhow::Result<bool>> + Send + 'static,
+    {
+        self.visible = Some(Arc::new(move |state, context| {
+            Box::pin(visible(state, context))
+        }));
+        self
+    }
+
+    /// Whether the tab is listed for this account. A tab without a condition is always listed.
+    pub async fn is_visible(&self, state: AppState, context: AccountContext) -> anyhow::Result<bool> {
+        match &self.visible {
+            Some(visible) => visible(state, context).await,
+            None => Ok(true),
         }
     }
 
@@ -113,6 +138,31 @@ impl AccountTab {
         (self.render)(state, context).await
     }
 }
+
+/// What the account page's balance chart card is built for.
+#[derive(Debug, Clone)]
+pub struct AccountChartContext {
+    pub family_id: Uuid,
+    pub account_id: Uuid,
+    /// The period the page asked for, before an all-time range is clamped to the account's history.
+    pub period: crate::period::Period,
+    /// The family's date, which the chart's projections are read against.
+    pub today: NaiveDate,
+}
+
+/// A chart card's own figure and body, which replace the time-series chart: the title above the
+/// figure, and the markup below the trend line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountChartBody {
+    pub title: String,
+    pub html: String,
+}
+
+type ChartBodyRenderer = Arc<
+    dyn Fn(AppState, AccountChartContext) -> BoxFuture<anyhow::Result<Option<AccountChartBody>>>
+        + Send
+        + Sync,
+>;
 
 /// Which account the holdings are wanted for, and from when.
 #[derive(Debug, Clone)]
@@ -153,6 +203,7 @@ pub struct Hooks {
     sync_complete_streams: Vec<Renderer<FamilyContext>>,
     holdings_materializer: Option<Materializer>,
     activity_rows: HashMap<String, Renderer<ActivityRowContext>>,
+    account_chart_bodies: HashMap<AccountableType, ChartBodyRenderer>,
 }
 
 fn handler<E, F, Fut>(f: F) -> Handler<E>
@@ -371,6 +422,39 @@ impl Hooks {
             "the holdings materializer is already registered"
         );
         self.holdings_materializer = Some(Arc::new(move |s, r| Box::pin(materialize(s, r))));
+    }
+
+    /// Fills the balance chart card's body for an accountable type (WS-25's loan balance chart). A
+    /// renderer returns `None` to leave the card as every account has it, the time-series chart.
+    ///
+    /// # Panics
+    /// If a renderer is already registered for the type.
+    pub fn set_account_chart_body<F, Fut>(&mut self, kind: AccountableType, render: F)
+    where
+        F: Fn(AppState, AccountChartContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = anyhow::Result<Option<AccountChartBody>>> + Send + 'static,
+    {
+        assert!(
+            !self.account_chart_bodies.contains_key(&kind),
+            "the account chart body for {kind:?} is already filled"
+        );
+        self.account_chart_bodies.insert(
+            kind,
+            Arc::new(move |s, c| Box::pin(render(s, c))),
+        );
+    }
+
+    /// The chart body of an accountable type's account, or `None` when no renderer owns the card.
+    pub async fn render_account_chart_body(
+        &self,
+        state: AppState,
+        kind: AccountableType,
+        context: AccountChartContext,
+    ) -> anyhow::Result<Option<AccountChartBody>> {
+        match self.account_chart_bodies.get(&kind) {
+            Some(render) => render(state, context).await,
+            None => Ok(None),
+        }
     }
 
     /// The holdings values, or `None` when no materializer is registered (the non-cash part is 0).

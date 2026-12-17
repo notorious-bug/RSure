@@ -10,6 +10,7 @@ use chrono::NaiveDate;
 use engine_balances::chartable;
 use engine_balances::normalizer::View;
 use kernel::db::Db;
+use kernel::hooks::AccountChartBody;
 use kernel::money::{FormatOptions, Money};
 use kernel::period::{Period, Series};
 use rust_decimal::{Decimal, RoundingStrategy};
@@ -125,6 +126,9 @@ pub struct Chart {
     converted: Option<Money>,
     filters: ActivityFilters,
     today: NaiveDate,
+    /// A feature crate's own chart (the loan balance chart): its title and body replace the
+    /// time-series chart and its title.
+    body: Option<AccountChartBody>,
 }
 
 /// Sure's `Account#history_start_date` for an account that is not linked to a provider: the
@@ -267,6 +271,7 @@ pub async fn build(db: &Db, request: Request<'_>) -> Result<Chart, kernel::AppEr
         converted,
         filters: request.filters,
         today: request.today,
+        body: None,
     })
 }
 
@@ -468,12 +473,21 @@ impl Chart {
             .render()
     }
 
+    /// Replaces the time-series chart (and its title) with a feature crate's own chart body.
+    pub fn with_body(mut self, body: Option<AccountChartBody>) -> Self {
+        self.body = body;
+        self
+    }
+
     /// The card: its figures and controls, then the Turbo frame with the trend and the chart.
     pub fn render(&self) -> Html {
         let id = self.account_id;
-        let title = title_key(&self.accountable_type, &self.view)
-            .map(t)
-            .unwrap_or_default();
+        let title = match &self.body {
+            Some(body) => body.title.clone(),
+            None => title_key(&self.accountable_type, &self.view)
+                .map(t)
+                .unwrap_or_default(),
+        };
         let tooltip = if self.supports_trades {
             self.investment_tooltip().0
         } else if self.has_scheduled() {
@@ -529,6 +543,10 @@ impl Chart {
                 escape(&self.series.as_json().to_string()),
             )
         };
+        let frame_chart = match &self.body {
+            Some(body) => body.html.clone(),
+            None => format!("<div class=\"h-64 pb-4\">{chart}</div>"),
+        };
         Html(format!(
             "<div id=\"chart_account_{id}\" class=\"bg-container shadow-border-xs rounded-xl space-y-2\">\
              <div class=\"flex justify-between flex-col-reverse lg:flex-row gap-2 px-4 pt-4 mb-2\">\
@@ -544,7 +562,7 @@ impl Chart {
              </div>\
              <turbo-frame id=\"chart_details_account_{id}\">\
              {trend}\
-             <div class=\"h-64 pb-4\">{chart}</div>\
+             {frame_chart}\
              </turbo-frame>\
              </div>",
             title = escape(&title),
