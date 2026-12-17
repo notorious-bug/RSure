@@ -319,3 +319,121 @@ async fn export_transactions_keeps_only_the_selected_tags_and_excludes_tax_advan
         );
     }
 }
+
+const DISPOSAL_PERIOD: &str =
+    "/reports?period_type=custom&start_date=2021-03-01&end_date=2021-03-31";
+
+impl ReportSession {
+    async fn sale(&self, price_currency: &str) {
+        sqlx::query("WITH brokerage AS (
+            INSERT INTO investments(subtype,created_at,updated_at)
+            VALUES ('brokerage',now(),now()) RETURNING id
+        ), account AS (
+            INSERT INTO accounts(family_id,name,accountable_type,accountable_id,currency,balance,
+                                 cash_balance,status,created_at,updated_at)
+            SELECT $1,'Foreign brokerage','Investment',id,'JPY',750000,0,'active',now(),now()
+            FROM brokerage RETURNING id
+        ), security AS (
+            INSERT INTO securities(ticker,name,created_at,updated_at)
+            VALUES ('FOREIGN21','Foreign stock',now(),now()) RETURNING id
+        ), position AS (
+            INSERT INTO holdings(account_id,security_id,date,currency,qty,price,amount,cost_basis,created_at,updated_at)
+            SELECT account.id,security.id,'2021-03-15','JPY',5,150000,750000,100000,now(),now()
+            FROM account,security
+        ), sale AS (
+            INSERT INTO trades(security_id,qty,price,currency,created_at,updated_at)
+            SELECT id,-2,150000,$2,now(),now() FROM security RETURNING id
+        )
+        INSERT INTO entries(account_id,name,entryable_type,entryable_id,amount,date,currency,created_at,updated_at)
+        SELECT account.id,'Foreign sale','Trade',sale.id,-300000,'2021-03-15',$2,now(),now() FROM account,sale")
+        .bind(identify("dylan_family")).bind(price_currency).execute(&*self.db).await.unwrap();
+        sqlx::query(
+            "DELETE FROM exchange_rates WHERE from_currency='JPY' AND to_currency='USD'
+                       OR from_currency='EUR' AND to_currency='JPY'",
+        )
+        .execute(&*self.db)
+        .await
+        .unwrap();
+    }
+
+    async fn disposal_page(&self) -> Html {
+        let response = self.get(DISPOSAL_PERIOD).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        Html::parse_document(&body(response).await)
+    }
+}
+
+fn gain_text(page: &Html, selector: &str) -> String {
+    page.select(&Selector::parse(selector).unwrap())
+        .map(|node| node.text().collect::<String>())
+        .find(|line| line.contains("FOREIGN21"))
+        .expect("foreign holding or sale")
+}
+
+const SALE_LINE: &str = "[data-testid='realized-gain-line']";
+const HOLDING_LINE: &str =
+    "[data-section-key='investment_performance'] div.pl-2:not([data-testid])";
+
+#[tokio::test]
+async fn unconverted_gains_show_missing_rates_then_convert_per_holding_and_sale() {
+    let s = ReportSession::signed_in().await;
+    s.sale("JPY").await;
+    let page = s.disposal_page().await;
+    for selector in [SALE_LINE, HOLDING_LINE] {
+        let line = gain_text(&page, selector);
+        assert!(line.contains('-') && !line.contains('$'), "{line}");
+    }
+    let notice = Selector::parse("[data-testid='unconverted-gains-note']").unwrap();
+    assert!(page.select(&notice).any(|n| {
+        n.text()
+            .collect::<String>()
+            .contains("no exchange rate to USD")
+    }));
+    let warning = Selector::parse("[data-testid='missing-exchange-rates']").unwrap();
+    assert!(
+        page.select(&warning)
+            .any(|n| n.text().collect::<String>().contains("JPY"))
+    );
+    sqlx::query(
+        "INSERT INTO exchange_rates(from_currency,to_currency,date,rate,created_at,updated_at)
+         VALUES ('JPY','USD','2021-03-15',0.0067,now(),now())",
+    )
+    .execute(&*s.db)
+    .await
+    .unwrap();
+    let page = s.disposal_page().await;
+    assert!(gain_text(&page, HOLDING_LINE).contains("$1,675.00"));
+    assert!(gain_text(&page, SALE_LINE).contains("$670.00"));
+}
+
+#[tokio::test]
+async fn sale_proceeds_require_the_exact_rate_into_the_positions_currency() {
+    let s = ReportSession::signed_in().await;
+    s.sale("EUR").await;
+    sqlx::query(
+        "INSERT INTO exchange_rates(from_currency,to_currency,date,rate,created_at,updated_at)
+        VALUES ('JPY','USD','2021-03-15',0.0067,now(),now()),
+               ('EUR','JPY','2021-03-14',1,now(),now())",
+    )
+    .execute(&*s.db)
+    .await
+    .unwrap();
+    let page = s.disposal_page().await;
+    assert!(!gain_text(&page, SALE_LINE).contains('$'));
+    assert!(
+        page.select(&Selector::parse("[data-testid='unconverted-gains-note']").unwrap())
+            .any(|n| n
+                .text()
+                .collect::<String>()
+                .contains("1 gain is not included"))
+    );
+    sqlx::query(
+        "INSERT INTO exchange_rates(from_currency,to_currency,date,rate,created_at,updated_at)
+        VALUES ('EUR','JPY','2021-03-15',0.8,now(),now())",
+    )
+    .execute(&*s.db)
+    .await
+    .unwrap();
+    let page = s.disposal_page().await;
+    assert!(gain_text(&page, SALE_LINE).contains("$268.00"));
+}
