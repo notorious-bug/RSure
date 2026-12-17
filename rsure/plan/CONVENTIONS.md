@@ -79,7 +79,7 @@ feat-investments ─► feat-entries (activity feed rows), feat-accounts (accoun
 feat-loans ─► feat-accounts (account page shell)
 feat-budgets ─► feat-recurring (open bills due for a line's reserved bills), feat-taxonomy (category display names)
 feat-recurring ─► feat-entries (transaction row partials), feat-taxonomy (category badge); dev only: feat-transfers (confirming and unlinking transfers in tests)
-parity (tool) ─► feat-recurring (ws23 check: Schedule, Matcher::explain, Identifier), feat-investments (ws24 check: the forward calculator)
+parity (tool) ─► feat-recurring (ws23 check: Schedule, Matcher::explain, Identifier), feat-investments (ws24 check: the forward calculator), feat-budgets (ws22 check: the rollover calculator)
 analytics, engine-balances ─► kernel
 ui ─► kernel
 ```

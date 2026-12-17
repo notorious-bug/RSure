@@ -1,7 +1,6 @@
 //! Port of Sure's `test/views/budgets/budget_donut_view_test.rb`, class `BudgetDonutViewTest`.
 
 mod common;
-#[allow(dead_code)]
 mod web_support;
 
 use feat_budgets::budget::{Budget, beginning_of_month};

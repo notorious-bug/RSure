@@ -2031,6 +2031,7 @@ dependencies = [
  "chrono",
  "clap",
  "engine-balances",
+ "feat-budgets",
  "feat-investments",
  "feat-recurring",
  "kernel",

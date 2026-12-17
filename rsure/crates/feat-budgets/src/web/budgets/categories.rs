@@ -37,10 +37,9 @@ pub async fn load_medians(budget: &Budget) -> sqlx::Result<Medians> {
 
 /// `budgets/_budget_tabs`: the All, Over Budget and On Track filter.
 pub fn budget_tabs(params_filter: Option<&str>) -> Html {
-    let current_filter = match params_filter {
-        Some(filter @ ("all" | "over_budget" | "on_track")) => filter,
-        _ => "all",
-    };
+    let current_filter = params_filter
+        .filter(|filter| matches!(*filter, "all" | "over_budget" | "on_track"))
+        .unwrap_or("all");
     let segment = |label_key: &str, value: &str| {
         let mut segment = Segment::new(&t(label_key))
             .data("action", "click->budget-filter#setFilter")
