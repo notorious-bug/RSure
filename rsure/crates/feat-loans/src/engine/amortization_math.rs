@@ -219,8 +219,11 @@ pub fn level_payment(args: LevelPaymentArgs) -> Decimal {
         } else if monthly_rate.is_zero() {
             Decimal::from(later as u64)
         } else {
-            let later_growth = pow(Decimal::ONE + monthly_rate, later);
-            (later_growth - Decimal::ONE) / (monthly_rate * later_growth)
+            match pow(Decimal::ONE + monthly_rate, later) {
+                Some(later_growth) => (later_growth - Decimal::ONE) / (monthly_rate * later_growth),
+                // Growth beyond Decimal's range: (g - 1) / (r * g) is 1 / r to well under a cent.
+                None => Decimal::ONE / monthly_rate,
+            }
         };
         return round(
             (balance + first_period_interest) / (Decimal::ONE + annuity),
@@ -235,7 +238,11 @@ pub fn level_payment(args: LevelPaymentArgs) -> Decimal {
         );
     }
 
-    let growth = pow(Decimal::ONE + monthly_rate, remaining_payments);
+    let Some(growth) = pow(Decimal::ONE + monthly_rate, remaining_payments) else {
+        // Growth beyond Decimal's range: g / (g - 1) is 1 to well under a cent, so the payment is
+        // the interest alone.
+        return round(balance * monthly_rate, currency_precision);
+    };
     round(
         (balance * monthly_rate * growth) / (growth - Decimal::ONE),
         currency_precision,
@@ -286,27 +293,22 @@ fn round(value: Decimal, decimal_places: u32) -> Decimal {
     kernel::money::round(value, decimal_places)
 }
 
-/// `base ** exponent` for a whole exponent, by repeated squaring. rust_decimal's `maths` feature is
-/// not enabled in this workspace.
-fn pow(base: Decimal, exponent: usize) -> Decimal {
+/// `base ** exponent` for a whole exponent, by repeated squaring (rust_decimal's `maths` feature
+/// is not enabled in this workspace). `None` when the result does not fit a `Decimal`.
+fn pow(base: Decimal, exponent: usize) -> Option<Decimal> {
     let mut result = Decimal::ONE;
     let mut square = base;
     let mut remaining = exponent;
     while remaining > 0 {
         if remaining & 1 == 1 {
-            result = checked_mul(result, square);
+            result = result.checked_mul(square)?;
         }
         remaining >>= 1;
         if remaining > 0 {
-            square = checked_mul(square, square);
+            square = square.checked_mul(square)?;
         }
     }
-    result
-}
-
-fn checked_mul(left: Decimal, right: Decimal) -> Decimal {
-    left.checked_mul(right)
-        .expect("the compound growth of a loan fits a Decimal")
+    Some(result)
 }
 
 fn is_leap_year(year: i32) -> bool {
