@@ -1,12 +1,15 @@
-//! Port of the new, create, edit and update part of `test/controllers/loans_controller_test.rb`
-//! (Sure's lines 1 to 547). Each test names the Sure test it follows. Not ported here:
+//! Port of `test/controllers/loans_controller_test.rb` for the new, create, edit and update of a loan
+//! account and its form markup (Sure's lines 1 to 1585). Each test names the Sure test it follows.
+//! Not ported here:
 //!
-//! Deferred to the account page task (W9): the four overview tests (leverage and insurance cards, the
-//! total cost agreement, a recorded insurance rate with no premium, the negative opening balance card).
-//! Left out until the provider writers (`enrich_attributes`, `DataEnrichment`) are ported: "old forms
+//! Left for the account page task (W9): every test that reads the show page (the overview, schedule
+//! and extra repayments tabs, the chart and its frames, the payoff cards, the extra repayment params).
+//! Left until the provider writers (`enrich_attributes`, `DataEnrichment`) are ported: "old forms
 //! without a schedule snapshot...", "a stale form preserves provider dates...", the two "a stale form
 //! ... a rendered row..." cases, "an unchanged form row...", "rows shown after a validation error...".
-//! Skipped: "a failed balance update..." stubs `Account#set_current_balance` with Mocha.
+//! Skipped (Mocha stubs of `Account` and `Account::OpeningBalanceManager` methods): "a failed balance
+//! update...", "an update whose attribute lock fails...", "a create that fails on the opening
+//! valuation...", "a late create failure...".
 //!
 //! One ported test is `#[ignore]`d: the shared account update always requests a sync, where Sure
 //! queues none for an unrelated field (feat-accounts' `update_account`).
@@ -1321,13 +1324,13 @@ async fn the_subtype_sits_under_the_balance_above_the_loan_s_terms() {
 
     let html = body(app.get(&format!("/loans/{account}/edit")).await).await;
 
-    let (Some(balance), Some(subtype), Some(terms)) = (
-        html.find("name=\"account[balance]\""),
-        html.find("name=\"account[accountable_attributes][subtype]\""),
-        html.find("name=\"account[accountable_attributes][initial_balance]\""),
-    ) else {
-        panic!("the balance, subtype and original balance fields must all render");
-    };
+    let balance = html.find("name=\"account[balance]\"");
+    let subtype = html.find("name=\"account[accountable_attributes][subtype]\"");
+    let terms = html.find("name=\"account[accountable_attributes][initial_balance]\"");
+    assert!(
+        balance.is_some() && subtype.is_some() && terms.is_some(),
+        "the balance, subtype and original balance fields must all render"
+    );
     assert!(balance < subtype, "the subtype comes after the balance");
     assert!(subtype < terms, "the subtype comes before the loan's terms");
 }
