@@ -12,6 +12,9 @@ use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::engine::amortization_schedule::AmortizationSchedule;
+use crate::engine::rate_resolver::RateResolver;
+
 /// Sure's `Loan::FIXED_RATE_TYPE`.
 pub const FIXED_RATE_TYPE: &str = "fixed";
 
@@ -206,5 +209,33 @@ impl Loan {
             && self
                 .original_balance()
                 .is_some_and(|balance| balance.amount() > Decimal::ZERO)
+    }
+
+    /// Sure's `Loan#current_variable_rate(as_of)`: the rate in force on `as_of`, from the same lookup
+    /// the schedule uses.
+    pub fn current_variable_rate(&self, as_of: NaiveDate) -> Option<Decimal> {
+        RateResolver::for_loan(self).accrual_rate_for(as_of)
+    }
+
+    /// Sure's `Loan#amortization_schedule`. Not memoised: the schedule is a pure function of the loan,
+    /// so each call builds a fresh value.
+    pub fn amortization_schedule(&self) -> Option<AmortizationSchedule> {
+        AmortizationSchedule::for_loan(self)
+    }
+
+    /// Sure's `Loan#monthly_payment`: the contracted repayment of a fixed loan. `None` for a variable
+    /// loan, whose repayment is re-sized at each recorded change and so has no single figure to quote.
+    pub fn monthly_payment(&self) -> Option<Money> {
+        let term_months = self.term_months?;
+        if self.interest_rate.is_none() || self.rate_type.as_deref() != Some(FIXED_RATE_TYPE) {
+            return None;
+        }
+        let currency = self.currency()?;
+        let balance = self.original_balance()?;
+        if balance.amount() <= Decimal::ZERO || term_months <= 0 {
+            return Some(Money::new(Decimal::ZERO, currency));
+        }
+        self.amortization_schedule()
+            .map(|schedule| schedule.periodic_payment())
     }
 }

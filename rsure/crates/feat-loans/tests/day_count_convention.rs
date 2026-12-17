@@ -1,5 +1,5 @@
 //! Sure: test/models/loan/day_count_convention_test.rb (the tests that need only
-//! `AmortizationMath` and `Simulator`; the record, schedule and insurance tests are deferred).
+//! `AmortizationMath`, `Simulator` and the schedule; the record and insurance tests are deferred).
 //!
 //! A lender accrues interest on a stated basis, and `actual/365` -- standard for UK and Australian
 //! mortgages -- charges by the length of the month. The load-bearing test is not any of the
@@ -10,15 +10,20 @@
 mod common;
 
 use chrono::{Months, NaiveDate};
-use common::{date, dec};
+use common::{LoanAttrs, create_loan_account_with, date, dec, dylan_family, fixture_db, load_loan};
 use feat_loans::engine::amortization_math::{
     AccrualFactorArgs, ArgumentError, DayCountConvention, LevelPaymentArgs, accrual_factor,
     level_payment,
 };
+use feat_loans::engine::amortization_schedule::{AmortizationSchedule, NewSchedule};
 use feat_loans::engine::simulation_result::{PaymentRow, SimulationResult};
 use feat_loans::engine::simulator::{PaymentAmount, Simulator, SimulatorParams};
+use feat_loans::loan::Loan;
+use kernel::db::Db;
 use kernel::money::round;
+use kernel::test_support::identify;
 use rust_decimal::Decimal;
+use uuid::Uuid;
 
 /// `BALANCE = 300_000`.
 const BALANCE: &str = "300000";
@@ -616,4 +621,145 @@ fn scheduled_pays_what_it_is_asked_each_period_while_actual_365_varies_the_charg
         "a period paid something other than what the callable asked"
     );
     assert_day_counted(&rows);
+}
+
+/// Sure: test/models/loan/day_count_convention_test.rb: "a loan's stored convention reaches the schedule it produces"
+///
+/// The column is worthless if it does not reach the engine. This walks the whole path a real loan
+/// takes, from the stored row through the loan to its schedule.
+#[tokio::test]
+async fn a_loan_s_stored_convention_reaches_the_schedule_it_produces() {
+    let db = fixture_db().await;
+    store_account_currency(&db, identify("loan"), "USD").await;
+    let loan = load_loan(&db, dylan_family(), identify("loan")).await;
+
+    store_day_count_convention(&db, loan.id, "thirty_360").await;
+    let default_first = first_interest(&load_loan(&db, dylan_family(), identify("loan")).await);
+
+    store_day_count_convention(&db, loan.id, "actual_365").await;
+    let actual_first = first_interest(&load_loan(&db, dylan_family(), identify("loan")).await);
+
+    assert_ne!(
+        default_first, actual_first,
+        "changing the loan's convention did not change its schedule"
+    );
+}
+
+/// Sure: test/models/loan/day_count_convention_test.rb: "a loan stored on actual/actual is scheduled on actual/actual"
+///
+/// The stored-loan test above walks actual/365 only, which would pass if the column reached the engine
+/// as "any actual convention". A leap January is where the two actual conventions part.
+#[tokio::test]
+async fn a_loan_stored_on_actual_actual_is_scheduled_on_actual_actual() {
+    let db = fixture_db().await;
+    let account_id = create_loan_account_with(
+        &db,
+        dylan_family(),
+        "Actual/actual",
+        "USD",
+        dec(BALANCE),
+        &LoanAttrs {
+            subtype: Some("mortgage".to_string()),
+            interest_rate: Some(dec(RATE)),
+            term_months: Some(12),
+            rate_type: Some("fixed".to_string()),
+            start_date: Some(date(2024, 1, 1)),
+            initial_balance: Some(dec(BALANCE)),
+            day_count_convention: "actual_actual".to_string(),
+            ..LoanAttrs::default()
+        },
+    )
+    .await;
+    let stored = load_loan(&db, dylan_family(), account_id).await;
+
+    let first = first_interest(&stored);
+
+    assert_eq!(stored.day_count_convention, "actual_actual");
+    assert_eq!(
+        first,
+        dec("1524.59"),
+        "January 2024 is 31 days over 366: 18000 x 31/366"
+    );
+    assert_ne!(
+        first,
+        dec("1528.77"),
+        "31/365 would mean the loan ran on actual/365"
+    );
+    assert_ne!(
+        first,
+        dec("1500"),
+        "a flat twelfth would mean the convention never arrived"
+    );
+}
+
+/// Sure: test/models/loan/day_count_convention_test.rb: "a schedule from the last day of January charges each month's own days"
+///
+/// The schedule steps every date from the start, so a loan written on 31 January pays on each month's
+/// last day. Under an actual convention those clamped dates are the charge.
+#[test]
+fn a_schedule_from_the_last_day_of_january_charges_each_month_s_own_days() {
+    let schedule = AmortizationSchedule::new(NewSchedule {
+        principal: dec(BALANCE),
+        annual_rate: dec(RATE),
+        term_months: 4,
+        start_date: date(2028, 1, 31),
+        currency: "USD",
+        rate_resolver: None,
+        day_count_convention: Some("actual_365"),
+    })
+    .expect("the schedule builds");
+    let rows = schedule.payments();
+
+    assert_eq!(
+        rows.iter().map(|row| row.date).collect::<Vec<NaiveDate>>(),
+        vec![
+            date(2028, 2, 29),
+            date(2028, 3, 31),
+            date(2028, 4, 30),
+            date(2028, 5, 31),
+        ]
+    );
+
+    let mut opening = dec(BALANCE);
+    for (days, row) in [29_i64, 31, 30, 31].into_iter().zip(rows) {
+        assert_eq!(
+            round(
+                opening * dec(RATE) / dec("100") * Decimal::from(days) / dec("365"),
+                2
+            ),
+            row.interest.amount(),
+            "the period ending {} should charge {} days over 365",
+            row.date,
+            days
+        );
+        opening = row.ending_balance.amount();
+    }
+}
+
+/// Stores a loan's day-count convention, as Sure's `loan.update!(day_count_convention:)` does.
+async fn store_day_count_convention(db: &Db, loan_id: Uuid, convention: &str) {
+    sqlx::query("UPDATE loans SET day_count_convention = $1 WHERE id = $2")
+        .bind(convention)
+        .bind(loan_id)
+        .execute(db)
+        .await
+        .expect("the convention is stored");
+}
+
+/// `account.update!(currency:)`.
+async fn store_account_currency(db: &Db, account_id: Uuid, currency: &str) {
+    sqlx::query("UPDATE accounts SET currency = $1 WHERE id = $2")
+        .bind(currency)
+        .bind(account_id)
+        .execute(db)
+        .await
+        .expect("the currency is stored");
+}
+
+/// The first scheduled interest charge of a stored loan.
+fn first_interest(loan: &Loan) -> Decimal {
+    let schedule = loan
+        .amortization_schedule()
+        .expect("the loan is amortizable");
+    schedule.payments()[0].interest.amount()
 }
