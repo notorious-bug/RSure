@@ -18,13 +18,43 @@ fn mask_current_month(html: &str) -> String {
     let month = today.format("%B").to_string();
     let abbr = today.format("%b").to_string();
     let year = today.year().to_string();
-    mask_random_ids(&redact_volatile(html), &["popover-", "tabs-"])
-        .replace(&month, "MONTH")
-        .replace(&abbr, "MON")
-        .replace(&year, "YEAR")
+    mask_uuids(&mask_random_ids(
+        &redact_volatile(html),
+        &["popover-", "tabs-"],
+    ))
+    .replace(&month, "MONTH")
+    .replace(&abbr, "MON")
+    .replace(&year, "YEAR")
 }
 
-/// Replaces the eight characters after each `prefix` when they are hex digits.
+/// Every UUID: sessions, donut segments and budget lines are created anew on each run.
+fn mask_uuids(html: &str) -> String {
+    let is_uuid = |text: &str| {
+        text.len() == 36
+            && text.char_indices().all(|(at, c)| match at {
+                8 | 13 | 18 | 23 => c == '-',
+                _ => c.is_ascii_hexdigit(),
+            })
+    };
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while !rest.is_empty() {
+        match rest.get(..36) {
+            Some(head) if is_uuid(head) => {
+                out.push_str("UUID");
+                rest = &rest[36..];
+            }
+            _ => {
+                let mut chars = rest.chars();
+                out.extend(chars.next());
+                rest = chars.as_str();
+            }
+        }
+    }
+    out
+}
+
+/// Replaces the run of hex digits after each `prefix`; its length varies from run to run.
 fn mask_random_ids(html: &str, prefixes: &[&str]) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
@@ -36,10 +66,12 @@ fn mask_random_ids(html: &str, prefixes: &[&str]) -> String {
         let cut = at + prefix.len();
         out.push_str(&rest[..cut]);
         rest = &rest[cut..];
-        let hex = rest.chars().take(8).all(|c| c.is_ascii_hexdigit());
-        if hex && rest.len() >= 8 {
-            out.push_str("HEX8");
-            rest = &rest[8..];
+        let len = rest
+            .find(|c: char| !c.is_ascii_hexdigit())
+            .unwrap_or(rest.len());
+        if len > 0 {
+            out.push_str("HEX");
+            rest = &rest[len..];
         }
     }
     out.push_str(rest);
