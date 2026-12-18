@@ -7,8 +7,8 @@ against a separate disposable copy. The tools take their PostgreSQL URLs from
 
 ## Provision the databases
 
-Keep Sure pinned to the reference version (`6cc5d94`, migration
-`20261205005000`) or an older release until the copy is complete. Stop RSure and
+Keep Sure pinned to the reference version (`fcdf6bb7c`, migration
+`20261209100000`) or an older release until the copy is complete. Stop RSure and
 disconnect other clients from the target. Pause writes to Sure while running the
 copy and parity in succession if you want their results to describe the same
 state. The copy's inspection and dump share one read-only database snapshot.
@@ -217,8 +217,8 @@ check or usage error and `3` when balances pass and holdings are pending.
 
 `test-safety.sh` exercises the target guards and transaction rollback against a
 synthetic PostgreSQL 18 source plus two disposable databases. Provision the
-source from `schema/sure_6cc5d94.sql` and set `schema_migrations` to
-`20261205005000`. Run it from an
+source from `schema/sure_fcdf6bb.sql` and set `schema_migrations` to
+`20261209100000`. Run it from an
 environment with `psql`, `pg_dump`, `pg_restore`, and a built `sure-copy` on
 `PATH`. The script accepts only database names beginning `ws02_` or ending in `_ws02`
 or `_unrelated`; it refuses other names. The target starts empty or as a previous successful copy. The

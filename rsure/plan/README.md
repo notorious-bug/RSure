@@ -38,7 +38,7 @@ Change a decision here first, then tell every running agent.
 | Front end | Sure's Tailwind CSS, Stimulus controllers, Turbo and D3 code copied unchanged, served through an import map | The UI stays identical and the JS needs no porting |
 | CSS build | Tailwind standalone CLI at build time | No Node at runtime |
 | Database | PostgreSQL 18, as in Sure's `compose.example.yml`, via sqlx with compile-time checked queries (`.sqlx` offline data committed) | Sure's SQL, exact decimals and advisory locks carry over unchanged |
-| Schema | Sure's schema at `6cc5d94`, all 167 tables, unchanged. RSure only adds `rsure_*` tables and indexes; it never alters or drops Sure's. | A copy of your Sure database works as is, parity checks compare like with like, and you can point Sure back at the database |
+| Schema | Sure's schema at `fcdf6bb7c` (baseline `sure_fcdf6bb.sql`), all 172 tables, unchanged. RSure only adds `rsure_*` tables and indexes; it never alters or drops Sure's. | A copy of your Sure database works as is, parity checks compare like with like, and you can point Sure back at the database |
 | Money | Sure's `NUMERIC` columns read as `rust_decimal::Decimal`, never `f64` | Exact, with Sure's rounding. See CONVENTIONS.md. |
 | IDs | Sure's `uuid` columns as `uuid::Uuid` | Rows keep Sure's ids, so they stay comparable during parity checks |
 | Background work | An `rsure_jobs` table claimed with `FOR UPDATE SKIP LOCKED`, tokio workers and a cron list in code | Replaces Sidekiq and Redis |
