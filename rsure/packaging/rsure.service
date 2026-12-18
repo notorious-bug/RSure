@@ -1,0 +1,23 @@
+[Unit]
+Description=RSure web server and workers
+After=network.target postgresql.service
+
+[Service]
+DynamicUser=yes
+StateDirectory=rsure
+StateDirectoryMode=0700
+Environment=RSURE_DATA_DIR=/var/lib/rsure
+Environment=RSURE_LOCALES_DIR=/opt/rsure/locales
+Environment=RSURE_BIND=127.0.0.1:3000
+LoadCredential=rsure.toml:/etc/rsure/rsure.toml
+ExecStart=/opt/rsure/rsure --config %d/rsure.toml serve
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

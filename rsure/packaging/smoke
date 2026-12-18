@@ -1,0 +1,41 @@
+#!/bin/bash
+# Exercise the packaged image with a disposable DB, no published ports or checkout.
+set -euo pipefail
+cd "$(dirname "$0")"
+pod=$(podman pod create --network none)
+trap 'podman pod rm -f "$pod" >/dev/null' EXIT
+random_hex() { od -An -N32 -tx1 /dev/urandom | tr -d ' \n'; }
+export POSTGRES_PASSWORD RSURE_DB_PASSWORD SECRET_KEY_BASE
+POSTGRES_PASSWORD=$(random_hex)
+RSURE_DB_PASSWORD=$(random_hex)
+export DATABASE_URL="postgres://rsure:$RSURE_DB_PASSWORD@127.0.0.1/rsure"
+SECRET_KEY_BASE=$(random_hex)
+db=$(podman run -d --pod "$pod" -e POSTGRES_PASSWORD -e RSURE_DB_PASSWORD \
+    --tmpfs /var/lib/postgresql -v "$PWD/init.sql:/docker-entrypoint-initdb.d/rsure.sql:ro,Z" \
+    docker.io/library/postgres:18 postgres -c shared_buffers=32MB -c max_connections=20 -c work_mem=2MB)
+wait_ready() {
+    for attempt in {1..60}; do
+        if "$@" >/dev/null 2>&1; then return; fi
+        sleep 1
+    done
+    echo "$1 $2 timed out waiting for $3" >&2
+    return 1
+}
+wait_ready podman exec "$db" pg_isready -h 127.0.0.1 -U postgres
+app=$(podman run -d --pod "$pod" -e DATABASE_URL -e SECRET_KEY_BASE localhost/rsure:local)
+wait_ready podman exec "$app" wget -qO- http://127.0.0.1:3000/up
+podman exec "$app" sh -ec '
+    test "$(id -u)" != 0
+    test -w "$RSURE_DATA_DIR"
+    pg_dump --version | grep "PostgreSQL) 18\."
+    pg_restore --version | grep "PostgreSQL) 18\."
+    wget -qO /tmp/login http://127.0.0.1:3000/sessions/new
+    grep -q "Email address" /tmp/login
+    css=$(grep -oE "/assets/[^\" ]+\.css" /tmp/login | head -1)
+    test -n "$css"
+    wget -qO /tmp/style "http://127.0.0.1:3000$css"
+    test -s /tmp/style
+'
+podman stop "$app" >/dev/null
+test "$(podman inspect -f '{{.State.ExitCode}}' "$app")" = 0
+echo 'Package smoke test passed'
