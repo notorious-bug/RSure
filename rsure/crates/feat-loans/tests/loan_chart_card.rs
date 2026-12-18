@@ -263,6 +263,8 @@ async fn the_projection_cards_state_the_basis_of_their_comparison() {
 async fn a_loan_s_period_picker_offers_a_subset_of_the_shared_periods() {
     let app = SignedIn::account_page().await;
     let account = loan_account();
+    // The fixture must have a schedule, or this test asserts nothing.
+    loan_payload(&app.db, account).await;
 
     let html = account_page_html(&app, account, "?period=last_5_years").await;
     let card = chart_card_html(&html, account);
@@ -307,6 +309,8 @@ async fn a_loan_s_period_picker_offers_a_subset_of_the_shared_periods() {
 async fn a_loan_s_change_line_compares_with_the_original_loan_amount() {
     let app = SignedIn::account_page().await;
     let account = loan_account();
+    // The fixture must have a schedule, or this test asserts nothing.
+    loan_payload(&app.db, account).await;
 
     let html = account_page_html(&app, account, "?period=last_5_years").await;
     let card = chart_card_html(&html, account);
