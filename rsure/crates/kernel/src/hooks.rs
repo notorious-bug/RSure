@@ -126,7 +126,11 @@ impl AccountTab {
     }
 
     /// Whether the tab is listed for this account. A tab without a condition is always listed.
-    pub async fn is_visible(&self, state: AppState, context: AccountContext) -> anyhow::Result<bool> {
+    pub async fn is_visible(
+        &self,
+        state: AppState,
+        context: AccountContext,
+    ) -> anyhow::Result<bool> {
         match &self.visible {
             Some(visible) => visible(state, context).await,
             None => Ok(true),
@@ -449,10 +453,8 @@ impl Hooks {
             !self.account_chart_bodies.contains_key(&kind),
             "the account chart body for {kind:?} is already filled"
         );
-        self.account_chart_bodies.insert(
-            kind,
-            Arc::new(move |s, c| Box::pin(render(s, c))),
-        );
+        self.account_chart_bodies
+            .insert(kind, Arc::new(move |s, c| Box::pin(render(s, c))));
     }
 
     /// The chart body of an accountable type's account, or `None` when no renderer owns the card.
