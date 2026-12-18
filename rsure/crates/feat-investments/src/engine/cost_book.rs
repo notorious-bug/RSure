@@ -18,7 +18,7 @@ use super::holding_data::{HoldingData, Ratio};
 use super::lot_book::{Disposal, Lot, LotBook, LotRank};
 use super::portfolio_cache::{AccountCtx, EntryTrade, PortfolioCache};
 use super::trade_helpers::{
-    self, ManualCostBasis, ManualCostBases, ManualLotCosts, load_manual_cost_bases_in,
+    self, ManualCostBases, ManualCostBasis, ManualLotCosts, load_manual_cost_bases_in,
     load_manual_lot_costs_in,
 };
 

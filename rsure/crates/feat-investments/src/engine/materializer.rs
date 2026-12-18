@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use kernel::db::Db;
 use kernel::fx;
 use kernel::hooks::HoldingsValues;
@@ -23,7 +23,7 @@ use super::cost_book::{CalcInputs, CalculationResult, CostBook, load_inputs_in, 
 use super::forward_calculator::ForwardCalculator;
 use super::holding_data::HoldingData;
 use super::holding_lots::{self, DisposalRow, LotRow};
-use super::lot_book::{CostBasisMethod, LotBook};
+use super::lot_book::{CostBasisMethod, Lot, LotBook};
 use super::portfolio_snapshot::PortfolioSnapshot;
 use super::reverse_calculator::ReverseCalculator;
 use super::split::{Ratio, unscale};
@@ -351,6 +351,8 @@ struct HoldingUpsert {
     amount: Decimal,
     price_at_parity: bool,
     cost: Option<(Option<Decimal>, Option<String>)>,
+    /// `(cost_basis_locked, cost_basis_carried)`, written with the cost columns by a lock-state row.
+    lock: Option<(bool, bool)>,
 }
 
 /// An existing holding row, as the reconciler and the cost basis rules read it.
@@ -359,6 +361,173 @@ struct Existing {
     cost_basis: Option<Decimal>,
     cost_basis_source: Option<String>,
     cost_basis_locked: bool,
+    cost_basis_carried: bool,
+    cost_basis_locked_qty: Option<Decimal>,
+    cost_basis_locked_unit_cost: Option<Decimal>,
+    cost_basis_locked_at: Option<NaiveDateTime>,
+}
+
+/// A row the user locked, which later rows of the position can carry the figure of.
+struct Anchor {
+    date: NaiveDate,
+    qty: Decimal,
+    cost_basis: Option<Decimal>,
+    locked_qty: Option<Decimal>,
+    locked_unit_cost: Option<Decimal>,
+    locked_at: Option<NaiveDateTime>,
+    security_id: Uuid,
+}
+
+/// What the lock rules read besides the row being written: the user's locks by position, the
+/// trades' dates and entry times by security, and the units this run calculated per row.
+struct LockContext {
+    /// The user's own locks, oldest first, by (security, currency). A lock carries only within
+    /// its own currency.
+    anchors: HashMap<(Uuid, String), Vec<Anchor>>,
+    /// Each security's trade dates, sorted. A qty 0 trade moves no units, so it ends no carry.
+    trade_dates: HashMap<Uuid, Vec<NaiveDate>>,
+    /// Each security's (date, created_at) of its units-moving trades.
+    trades_entered: HashMap<Uuid, Vec<(NaiveDate, NaiveDateTime)>>,
+    /// The units this run calculated for each row.
+    calculated_qty: HashMap<(Uuid, NaiveDate, String), Decimal>,
+}
+
+impl LockContext {
+    async fn load(
+        conn: &mut PgConnection,
+        account_id: Uuid,
+        holdings: &[HoldingData],
+    ) -> sqlx::Result<Self> {
+        type AnchorRow = (
+            Uuid,
+            String,
+            NaiveDate,
+            Decimal,
+            Option<Decimal>,
+            Option<Decimal>,
+            Option<Decimal>,
+            Option<NaiveDateTime>,
+        );
+        let rows: Vec<AnchorRow> = sqlx::query_as(
+            "SELECT security_id, currency, date, qty, cost_basis, cost_basis_locked_qty, \
+               cost_basis_locked_unit_cost, cost_basis_locked_at FROM holdings \
+             WHERE account_id = $1 AND cost_basis_locked AND NOT cost_basis_carried \
+               AND COALESCE(cost_basis_locked_unit_cost, cost_basis) IS NOT NULL \
+             ORDER BY date",
+        )
+        .bind(account_id)
+        .fetch_all(&mut *conn)
+        .await?;
+        let mut anchors: HashMap<(Uuid, String), Vec<Anchor>> = HashMap::new();
+        for (
+            security_id,
+            currency,
+            date,
+            qty,
+            cost_basis,
+            locked_qty,
+            locked_unit_cost,
+            locked_at,
+        ) in rows
+        {
+            anchors
+                .entry((security_id, currency))
+                .or_default()
+                .push(Anchor {
+                    date,
+                    qty,
+                    cost_basis,
+                    locked_qty,
+                    locked_unit_cost,
+                    locked_at,
+                    security_id,
+                });
+        }
+
+        let trade_rows: Vec<(Uuid, NaiveDate, NaiveDateTime)> = sqlx::query_as(
+            "SELECT t.security_id, e.date, e.created_at FROM entries e \
+             JOIN trades t ON t.id = e.entryable_id \
+             WHERE e.account_id = $1 AND e.entryable_type = 'Trade' AND t.qty <> 0 \
+             ORDER BY e.date",
+        )
+        .bind(account_id)
+        .fetch_all(&mut *conn)
+        .await?;
+        let mut trade_dates: HashMap<Uuid, Vec<NaiveDate>> = HashMap::new();
+        let mut trades_entered: HashMap<Uuid, Vec<(NaiveDate, NaiveDateTime)>> = HashMap::new();
+        for (security_id, date, created_at) in trade_rows {
+            trade_dates.entry(security_id).or_default().push(date);
+            trades_entered
+                .entry(security_id)
+                .or_default()
+                .push((date, created_at));
+        }
+
+        let calculated_qty = holdings
+            .iter()
+            .map(|h| ((h.security_id, h.date, h.currency.clone()), h.qty))
+            .collect();
+        Ok(LockContext {
+            anchors,
+            trade_dates,
+            trades_entered,
+            calculated_qty,
+        })
+    }
+
+    /// `entered_since_lock?`: whether a trade entered after the user set this lock is dated on or
+    /// before its date. Equal quantities then hide that some held units are not the ones the
+    /// figure was set for, so the calculators' figure is the row's.
+    fn entered_since_lock(
+        &self,
+        security_id: Uuid,
+        lock_date: NaiveDate,
+        locked_at: Option<NaiveDateTime>,
+    ) -> bool {
+        let Some(locked_at) = locked_at else {
+            return false;
+        };
+        self.trades_entered
+            .get(&security_id)
+            .into_iter()
+            .flatten()
+            .any(|(date, created_at)| *date <= lock_date && *created_at > locked_at)
+    }
+
+    /// `anchor_qty`: the units held on the lock's date as this run works them out, since a trade
+    /// entered on or before that date changes them from the stored row.
+    fn anchor_qty(&self, anchor: &Anchor, currency: &str) -> Decimal {
+        self.calculated_qty
+            .get(&(anchor.security_id, anchor.date, currency.to_owned()))
+            .copied()
+            .unwrap_or(anchor.qty)
+    }
+
+    /// `carried_manual_cost_basis`: the figure of the latest earlier row the user locked for this
+    /// position, while the row holds the same units with no trade since.
+    fn carried_manual_cost_basis(&self, holding: &HoldingData) -> Option<Decimal> {
+        let anchors = self
+            .anchors
+            .get(&(holding.security_id, holding.currency.clone()))?;
+        let anchor = anchors.iter().rev().find(|row| row.date < holding.date)?;
+        let anchor_qty = self.anchor_qty(anchor, &holding.currency);
+        if anchor_qty != holding.qty {
+            return None;
+        }
+        // Units beyond those the figure was set for keep their own cost.
+        if anchor.locked_qty.is_some_and(|locked| anchor_qty > locked) {
+            return None;
+        }
+        if self.entered_since_lock(anchor.security_id, anchor.date, anchor.locked_at) {
+            return None;
+        }
+        let dates = self.trade_dates.get(&holding.security_id);
+        let next_trade = dates.and_then(|dates| dates.iter().find(|date| **date > anchor.date));
+        if next_trade.is_some_and(|date| *date <= holding.date) {
+            return None;
+        }
+        anchor.locked_unit_cost.or(anchor.cost_basis)
+    }
 }
 
 impl Existing {
@@ -395,8 +564,10 @@ impl Persist<'_> {
         let account_id = self.inputs.account.id;
         let existing = load_existing_holdings(conn, account_id).await?;
 
+        let locks = LockContext::load(conn, account_id, holdings).await?;
         let mut with_cost = Vec::new();
         let mut without_cost = Vec::new();
+        let mut lock_state = Vec::new();
         for holding in holdings {
             let key = (holding.security_id, holding.date, holding.currency.clone());
             let existing = existing.get(&key);
@@ -421,11 +592,55 @@ impl Persist<'_> {
                 amount: holding.amount,
                 price_at_parity: holding.price_at_parity,
                 cost,
+                lock: None,
+            };
+            let lock_row = |cost_basis: Option<Decimal>, source: Option<&str>, locked, carried| {
+                HoldingUpsert {
+                    cost: Some((cost_basis, source.map(str::to_owned))),
+                    lock: Some((locked, carried)),
+                    ..upsert(None)
+                }
+            };
+            let calculated = || {
+                if holding.cost_basis_unknown {
+                    None
+                } else {
+                    holding.cost_basis
+                }
             };
 
-            if existing.is_some_and(|row| row.cost_basis_locked) {
-                // A locked row keeps every cost basis field.
+            if let Some(row) = existing.filter(|row| {
+                row.cost_basis_locked
+                    && !row.cost_basis_carried
+                    && row.cost_basis_locked_unit_cost.is_some()
+            }) {
+                // A row the user locked shows their figure while it covers every unit held. Once
+                // a trade entered later adds units, it shows the blend the calculators roll
+                // forward, and stays locked to the user's figure.
+                lock_state.push(lock_row(
+                    locked_row_cost_basis(&locks, row, holding),
+                    Some("manual"),
+                    true,
+                    false,
+                ));
+            } else if existing.is_some_and(|row| row.cost_basis_locked && !row.cost_basis_carried) {
+                // A lock with no stated figure apart from cost_basis keeps every cost basis
+                // field as it is.
                 without_cost.push(upsert(None));
+            } else if let Some(carried) = locks.carried_manual_cost_basis(holding) {
+                // The user's figure still describes this row: nothing has traded since, so it is
+                // the same units at the same cost. Marked carried, it is re-derived on every run.
+                lock_state.push(lock_row(Some(carried), Some("manual"), true, true));
+            } else if existing.is_some_and(|row| row.cost_basis_carried) {
+                // A carry no longer holds (a trade landed since the user's figure), so the row is
+                // the calculation's again.
+                let calculated = calculated();
+                lock_state.push(lock_row(
+                    calculated,
+                    calculated.map(|_| "calculated"),
+                    false,
+                    false,
+                ));
             } else if holding.cost_basis_unknown && clearable_calculated_basis(existing) {
                 // The position took in a transfer, so it has no cost basis this app can know. A
                 // figure worked out earlier is cleared, so the read path answers "unknown" rather
@@ -471,7 +686,8 @@ impl Persist<'_> {
         }
 
         write_holding_upserts(conn, account_id, &with_cost).await?;
-        write_holding_upserts(conn, account_id, &without_cost).await
+        write_holding_upserts(conn, account_id, &without_cost).await?;
+        write_holding_upserts(conn, account_id, &lock_state).await
     }
 
     /// `persist_lots`: the account's lots from the lot books, and the clamp rows; a position no
@@ -481,7 +697,7 @@ impl Persist<'_> {
         let mut rows = Vec::new();
         for (security_id, lots) in &self.result.lots_by_security {
             let explained = lots.iter().any(|lot| lot.source_id.is_some());
-            for lot in lots {
+            for lot in stored_lots(lots) {
                 let (unit_cost, currency) = if lot.source_id.is_some() || explained {
                     (lot.unit_cost, account.currency.clone())
                 } else {
@@ -632,11 +848,17 @@ async fn load_existing_holdings(
         Option<Decimal>,
         Option<String>,
         bool,
+        bool,
+        Option<Decimal>,
+        Option<Decimal>,
+        Option<NaiveDateTime>,
     );
     let rows: Vec<ExistingRow> = sqlx::query_as(
         "SELECT security_id, date, currency, account_provider_id, cost_basis, \
-           cost_basis_source, cost_basis_locked FROM holdings \
-         WHERE account_id = $1 AND (cost_basis_locked OR cost_basis_source IS NOT NULL \
+           cost_basis_source, cost_basis_locked, cost_basis_carried, cost_basis_locked_qty, \
+           cost_basis_locked_unit_cost, cost_basis_locked_at FROM holdings \
+         WHERE account_id = $1 AND (cost_basis_locked OR cost_basis_carried \
+           OR cost_basis_source IS NOT NULL \
            OR account_provider_id IS NOT NULL OR cost_basis IS NOT NULL)",
     )
     .bind(account_id)
@@ -645,7 +867,19 @@ async fn load_existing_holdings(
     Ok(rows
         .into_iter()
         .map(
-            |(security_id, date, currency, account_provider_id, cost_basis, source, locked)| {
+            |(
+                security_id,
+                date,
+                currency,
+                account_provider_id,
+                cost_basis,
+                source,
+                locked,
+                carried,
+                locked_qty,
+                locked_unit_cost,
+                locked_at,
+            )| {
                 (
                     (security_id, date, currency),
                     Existing {
@@ -653,6 +887,10 @@ async fn load_existing_holdings(
                         cost_basis,
                         cost_basis_source: source,
                         cost_basis_locked: locked,
+                        cost_basis_carried: carried,
+                        cost_basis_locked_qty: locked_qty,
+                        cost_basis_locked_unit_cost: locked_unit_cost,
+                        cost_basis_locked_at: locked_at,
                     },
                 )
             },
@@ -660,7 +898,77 @@ async fn load_existing_holdings(
         .collect())
 }
 
-/// `clearable_calculated_basis?`: nothing to clear, or a figure this app worked out itself.
+/// `stored_lots`: one stored lot per acquisition (and one opening lot per position). A user's
+/// figure can split an acquisition into the units it covers and the units it does not, each at its
+/// own cost; they are stored together at their quantity-weighted cost, unknown if either piece's is.
+fn stored_lots(lots: &[Lot]) -> Vec<Lot> {
+    let mut order: Vec<Option<Uuid>> = Vec::new();
+    let mut groups: HashMap<Option<Uuid>, Vec<&Lot>> = HashMap::new();
+    for lot in lots {
+        groups
+            .entry(lot.source_id)
+            .or_insert_with(|| {
+                order.push(lot.source_id);
+                Vec::new()
+            })
+            .push(lot);
+    }
+    order
+        .into_iter()
+        .map(|source_id| {
+            let pieces = &groups[&source_id];
+            let held: Vec<&Lot> = pieces
+                .iter()
+                .copied()
+                .filter(|piece| piece.qty > Decimal::ZERO)
+                .collect();
+            if held.len() <= 1 {
+                return *held.first().copied().unwrap_or(pieces[0]);
+            }
+            let qty: Decimal = held.iter().map(|piece| piece.qty).sum();
+            let unit_cost = held
+                .iter()
+                .map(|piece| piece.unit_cost.map(|cost| piece.qty * cost))
+                .sum::<Option<Decimal>>()
+                .map(|total| total / qty);
+            Lot {
+                qty,
+                unit_cost,
+                ..*held[0]
+            }
+        })
+        .collect()
+}
+
+/// `locked_row_cost_basis`: the user's figure while it covers every unit held and no trade
+/// entered since adds units; otherwise the blend the calculators rolled forward.
+fn locked_row_cost_basis(
+    locks: &LockContext,
+    existing: &Existing,
+    holding: &HoldingData,
+) -> Option<Decimal> {
+    let covered = existing
+        .cost_basis_locked_qty
+        .is_none_or(|locked| holding.qty <= locked);
+    if covered
+        && !locks.entered_since_lock(
+            holding.security_id,
+            holding.date,
+            existing.cost_basis_locked_at,
+        )
+    {
+        return existing.cost_basis_locked_unit_cost;
+    }
+    if holding.cost_basis_unknown {
+        None
+    } else {
+        holding.cost_basis
+    }
+}
+
+/// `clearable_calculated_basis?`: clearable unless there is nothing to clear or somebody still
+/// asserts the figure: a provider's, or a manual one the user keeps locked. A manual figure on a
+/// row the user has unlocked is clearable.
 fn clearable_calculated_basis(existing: Option<&Existing>) -> bool {
     let Some(row) = existing else {
         return false;
@@ -668,7 +976,11 @@ fn clearable_calculated_basis(existing: Option<&Existing>) -> bool {
     if row.cost_basis.is_none() {
         return false;
     }
-    matches!(row.cost_basis_source.as_deref(), None | Some("calculated"))
+    match row.cost_basis_source.as_deref() {
+        None | Some("calculated") => true,
+        Some("manual") => !row.cost_basis_locked,
+        _ => false,
+    }
 }
 
 /// Upserts holding rows in batches, on the (account, security, date, currency) key. A row without
@@ -680,7 +992,12 @@ async fn write_holding_upserts(
 ) -> sqlx::Result<()> {
     for batch in rows.chunks(PERSIST_BATCH_SIZE) {
         let with_cost = batch.first().is_some_and(|row| row.cost.is_some());
-        let mut builder: QueryBuilder<Postgres> = QueryBuilder::new(if with_cost {
+        let with_lock = batch.first().is_some_and(|row| row.lock.is_some());
+        let mut builder: QueryBuilder<Postgres> = QueryBuilder::new(if with_lock {
+            "INSERT INTO holdings (account_id, security_id, date, currency, qty, price, amount, \
+               price_at_parity, cost_basis, cost_basis_source, cost_basis_locked, \
+               cost_basis_carried, created_at, updated_at) "
+        } else if with_cost {
             "INSERT INTO holdings (account_id, security_id, date, currency, qty, price, amount, \
                price_at_parity, cost_basis, cost_basis_source, created_at, updated_at) "
         } else {
@@ -699,6 +1016,9 @@ async fn write_holding_upserts(
             if let Some((cost_basis, source)) = &row.cost {
                 b.push_bind(*cost_basis).push_bind(source.clone());
             }
+            if let Some((locked, carried)) = row.lock {
+                b.push_bind(locked).push_bind(carried);
+            }
             b.push("now()").push("now()");
         });
         builder.push(
@@ -709,6 +1029,12 @@ async fn write_holding_upserts(
         if with_cost {
             builder.push(
                 "cost_basis = EXCLUDED.cost_basis, cost_basis_source = EXCLUDED.cost_basis_source, ",
+            );
+        }
+        if with_lock {
+            builder.push(
+                "cost_basis_locked = EXCLUDED.cost_basis_locked, \
+                 cost_basis_carried = EXCLUDED.cost_basis_carried, ",
             );
         }
         builder.push("updated_at = now()");
