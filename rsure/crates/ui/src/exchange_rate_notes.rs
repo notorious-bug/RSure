@@ -1,12 +1,19 @@
-use chrono::NaiveDate;
-use kernel::{db::Db, fx, i18n::l_date, models::Family};
-use ui::{
+//! Exchange-rate notes shared by financial pages.
+
+use crate::{
     ds::alert::Alert,
     html::{Attrs, Html, content_tag},
     i18n::{t, t_with},
 };
+use chrono::NaiveDate;
+use kernel::{db::Db, fx, i18n::l_date, models::Family};
 
-pub(crate) async fn render(db: &Db, family: &Family, today: NaiveDate) -> sqlx::Result<Html> {
+/// Render the missing and stale exchange-rate notes for active family accounts.
+///
+/// # Errors
+///
+/// Returns a database error if account currencies or rate dates cannot be queried.
+pub async fn render(db: &Db, family: &Family, today: NaiveDate) -> sqlx::Result<Html> {
     let target = family.currency.as_deref().unwrap_or("USD");
     let currencies: Vec<(String, bool)> = sqlx::query_as(
         "WITH visible_accounts AS (

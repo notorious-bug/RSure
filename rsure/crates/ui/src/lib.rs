@@ -5,6 +5,7 @@ pub mod combobox;
 pub mod context;
 pub mod design;
 pub mod ds;
+pub mod exchange_rate_notes;
 pub mod forms;
 pub mod helpers;
 pub mod html;

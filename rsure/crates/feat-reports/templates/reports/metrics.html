@@ -1,0 +1,27 @@
+<div class="grid grid-cols-1 @lg:grid-cols-2 @6xl:grid-cols-4 gap-4">
+  {% for card in cards %}
+    <div class="bg-container rounded-xl shadow-border-xs p-6">
+      <div class="flex items-start justify-between mb-3">
+        <div class="flex items-center gap-2">
+          {{ card.icon }}<h3 class="text-sm font-medium text-secondary">{{ card.metric.label }}</h3>
+        </div>
+      </div>
+      <div class="space-y-2">
+        {% if loop.index0 == 3 && card.metric.description.is_none() %}
+          <p class="text-base text-subdued">{{ card.metric.value }}</p>
+        {% else %}
+          <p class="text-2xl font-semibold whitespace-nowrap privacy-sensitive {{ card.metric.tone }}">{{ card.metric.value }}</p>
+        {% endif %}
+        {% if let Some(change) = card.metric.change %}
+          <div class="flex items-center gap-1.5 privacy-sensitive">
+            {{ card.change_icon }}<span class="text-sm font-medium {{ card.metric.tone }}">{{ change }}</span>
+            {% if let Some(description) = card.metric.description %}<span class="text-sm text-subdued">{{ description }}</span>{% endif %}
+          </div>
+        {% else %}
+          {{ card.budget_bar }}
+          {% if let Some(description) = card.metric.description %}<p class="text-sm text-subdued">{{ description }}</p>{% endif %}
+        {% endif %}
+      </div>
+    </div>
+  {% endfor %}
+</div>

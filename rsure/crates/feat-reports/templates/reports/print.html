@@ -1,0 +1,13 @@
+<div class="tufte-report">
+  <header class="tufte-header">
+    <h1 class="tufte-title">{{ title }}</h1>
+    <span class="tufte-period">{{ period }}</span>
+    <p class="tufte-meta">{{ report.family_name }} · {{ generated }}</p>
+  </header>
+    <section class="tufte-section">
+      <h2 class="tufte-section-title">{{ summary_title }}</h2>
+      {{ summary }}
+    </section>
+    {{ sections }}
+  <footer class="tufte-footer">{{ footer }}</footer>
+</div>

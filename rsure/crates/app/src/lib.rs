@@ -79,7 +79,9 @@ pub fn app(state: AppState) -> Router {
     );
     let features = kernel::auth::protect(ui::context::layer(feature_routes(), &state), &state)
         .merge(ui::context::layer(
-            ui::routes().merge(public_settings),
+            ui::routes()
+                .merge(public_settings)
+                .merge(feat_reports::public_routes()),
             &state,
         ))
         .layer(axum::middleware::from_fn_with_state(

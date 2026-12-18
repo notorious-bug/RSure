@@ -1,0 +1,14 @@
+<turbo-frame id="reports_picker">
+  <div class="p-3 space-y-2">
+    {% if !label.is_empty() %}
+      <div class="flex items-center gap-2 justify-between mb-2">
+        {{ previous }}
+        <span class="w-40 text-center px-3 py-2">{{ label }}</span>
+        {{ next }}
+      </div>
+      <div class="grid {{ grid_columns }} gap-2 text-sm text-center font-medium">
+        {% for option in options %}{{ option }}{% endfor %}
+      </div>
+    {% endif %}
+  </div>
+</turbo-frame>
