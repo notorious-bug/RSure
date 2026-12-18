@@ -234,12 +234,14 @@ impl ImportAdapter {
         }
 
         // `enrich_attribute(:name, ...)`: a locked name keeps its value, and a changed one is
-        // logged as a provider enrichment once the entry is stored.
+        // logged as a provider enrichment once the entry is stored. Sure logs only for an entry
+        // that already existed, never for one this import creates.
         let name_enriched = !is_locked(work.entry.locked_attributes.as_ref(), "name")
             && work.entry.name != args.name;
         if name_enriched {
             work.entry.name = args.name.clone();
         }
+        let log_name = name_enriched && !is_new;
 
         if let Some(extra) = apply_provider_extra(
             &work.transaction.extra,
@@ -312,13 +314,7 @@ impl ImportAdapter {
             work.transaction.category_id = Some(category_id);
         }
 
-        save(
-            conn,
-            work,
-            name_enriched.then_some(args.source.as_str()),
-            now,
-        )
-        .await
+        save(conn, work, log_name.then_some(args.source.as_str()), now).await
     }
 
     /// The protected path: an entry the user or an import lock protects is recorded as skipped and

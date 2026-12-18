@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use chrono::{NaiveDateTime, SecondsFormat};
 use serde_json::{Map, Value, json};
-use sqlx::PgConnection;
+use sqlx::{Connection, PgConnection};
 use uuid::Uuid;
 
 /// The stats one collector returns, as Sure's collectors return their hashes.
@@ -418,7 +418,21 @@ async fn merge_sync_stats(
     now: NaiveDateTime,
     new_stats: &Stats,
 ) {
-    if let Err(error) = try_merge_sync_stats(conn, sync_id, now, new_stats).await {
+    // A savepoint keeps a failed merge from aborting the caller's transaction, since the error
+    // is logged and dropped.
+    let result = match conn.begin().await {
+        Ok(mut savepoint) => {
+            match try_merge_sync_stats(&mut savepoint, sync_id, now, new_stats).await {
+                Ok(()) => savepoint.commit().await.map_err(SyncStatsError::from),
+                Err(error) => {
+                    let _ = savepoint.rollback().await;
+                    Err(error)
+                }
+            }
+        }
+        Err(error) => Err(error.into()),
+    };
+    if let Err(error) = result {
         tracing::warn!(%sync_id, %error, "SyncStats::Collector: merging sync stats failed");
     }
 }

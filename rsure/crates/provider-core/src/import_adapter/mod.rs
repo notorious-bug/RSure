@@ -10,9 +10,9 @@ mod holding;
 mod trade;
 mod transaction;
 
-pub use holding::ImportHolding;
+pub use holding::{FutureHoldings, ImportHolding};
 pub use trade::ImportTrade;
-pub use transaction::ImportTransaction;
+pub use transaction::{HeuristicMatching, ImportTransaction};
 
 use kernel::models::{Account, Entry};
 use uuid::Uuid;

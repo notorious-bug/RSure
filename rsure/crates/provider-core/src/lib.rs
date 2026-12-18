@@ -1,11 +1,11 @@
 //! WS-31 Phase A: the plumbing every provider sync shares. Built only as far as Interactive
 //! Brokers needs it, so the next provider extends it rather than replacing it.
 //!
-//! - [`debug_log`]: `DebugLogEntry.capture`
-//! - [`encrypted`]: Rails-encrypted provider columns (credentials and raw payloads)
-//! - [`account_provider`]: linking provider accounts to accounts, and unlinking them
-//! - [`sync_stats`]: `SyncStats::Collector`, the figures a provider sync records on its sync row
-//! - [`import_adapter`]: `Account::ProviderImportAdapter`
+//! - [`debug_log`](crate::debug_log): `DebugLogEntry.capture`
+//! - [`encrypted`](crate::encrypted): Rails-encrypted provider columns (credentials and raw payloads)
+//! - [`account_provider`](crate::account_provider): linking provider accounts to accounts, and unlinking them
+//! - [`sync_stats`](crate::sync_stats): `SyncStats::Collector`, the figures a provider sync records on its sync row
+//! - [`import_adapter`](crate::import_adapter): `Account::ProviderImportAdapter`
 
 pub mod account_provider;
 pub mod debug_log;

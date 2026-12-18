@@ -181,7 +181,8 @@ impl ImportAdapter {
         row.price = args.price.unwrap_or_default();
         row.amount = args.amount;
         row.account_provider_id = account_provider_id;
-        row.external_id = external_id.map(str::to_string);
+        // Stored as given, a blank id included, as Sure does; lookups treat blank as absent.
+        row.external_id = args.external_id.clone();
 
         match &corrections.security {
             Some(correction) => {
@@ -216,7 +217,10 @@ impl ImportAdapter {
         let holding = match &found {
             Some(existing) if *existing == row => row,
             _ => match save_in_savepoint(&mut *conn, &row, found.is_some(), now).await? {
-                Save::Written => row,
+                Save::Written => Holding {
+                    updated_at: now,
+                    ..row
+                },
                 Save::Collided(source_error) => {
                     resolve_collision(
                         &mut *conn,

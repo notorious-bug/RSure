@@ -1635,3 +1635,45 @@ async fn refreshing_a_protected_entry_leaves_user_owned_extra_keys_alone() {
         "the provider's own namespace should still refresh"
     );
 }
+
+/// `Enrichable#enrich_attributes` logs an enrichment only for an entry that already existed.
+async fn name_enrichments(
+    db: &kernel::db::Db,
+    entry_id: uuid::Uuid,
+) -> Vec<(String, serde_json::Value)> {
+    sqlx::query_as(
+        "SELECT source, value FROM data_enrichments \
+         WHERE enrichable_type = 'Entry' AND enrichable_id = $1 AND attribute_name = 'name'",
+    )
+    .bind(entry_id)
+    .fetch_all(db)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn logs_a_name_enrichment_only_when_an_existing_entry_is_renamed() {
+    let db = fixture_db().await;
+    let mut adapter = adapter(&db, "depository").await;
+    let args = |name: &str| {
+        ImportTransaction::new(
+            "plaid_enrich_test",
+            dec!(10.00),
+            "USD",
+            today(),
+            name,
+            "plaid",
+        )
+    };
+
+    let created = import(&db, &mut adapter, args("Original Name"))
+        .await
+        .unwrap();
+    assert!(name_enrichments(&db, created.id).await.is_empty());
+
+    import(&db, &mut adapter, args("Renamed")).await.unwrap();
+    assert_eq!(
+        vec![("plaid".to_string(), serde_json::json!("Renamed"))],
+        name_enrichments(&db, created.id).await
+    );
+}
