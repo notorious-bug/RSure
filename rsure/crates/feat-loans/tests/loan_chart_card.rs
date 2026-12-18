@@ -4,9 +4,6 @@
 //! Not a loan case: "a non-loan account mounts the time-series chart and no loan chart".
 //! Skipped (a Mocha expectation on `Account#balance_series`, with no seam in the Rust card): "the
 //! card builds its balance series once per render".
-//! Left for the card's period picker and trend line, which this port does not yet render for a loan:
-//! "a loan's period picker offers a subset of the shared periods", "a loan's change line compares
-//! with the original loan amount".
 
 mod common;
 mod web_support;
@@ -259,6 +256,81 @@ async fn the_projection_cards_state_the_basis_of_their_comparison() {
         )),
         "the basis is stated beside the figures it governs"
     );
+}
+
+/// Sure: test/components/UI/account/chart_test.rb: "a loan's period picker offers a subset of the shared periods"
+#[tokio::test]
+async fn a_loan_s_period_picker_offers_a_subset_of_the_shared_periods() {
+    let app = SignedIn::account_page().await;
+    let account = loan_account();
+
+    let html = account_page_html(&app, account, "?period=last_5_years").await;
+    let card = chart_card_html(&html, account);
+    for key in [
+        "current_month",
+        "last_90_days",
+        "current_year",
+        "last_365_days",
+        "last_5_years",
+        "last_10_years",
+        "all_time",
+    ] {
+        // The label's own span: the link also holds the menu's check-mark slot.
+        let label = kernel::period::Period::from_key(key, today())
+            .expect("a shared period")
+            .label_short();
+        assert!(
+            texts_of(&card, &format!("a[href*='period={key}'] span")).contains(&label),
+            "the picker offers {key} as {label}"
+        );
+    }
+    assert_eq!(count(&card, "a[href*='period=last_30_days']"), 0);
+    assert!(
+        texts_of(&card, "button")
+            .iter()
+            .any(|text| text.contains("5Y")),
+        "the picker reads 5Y for the chosen period"
+    );
+
+    let html = account_page_html(&app, account, "?period=last_30_days").await;
+    let card = chart_card_html(&html, account);
+    assert!(
+        texts_of(&card, "button")
+            .iter()
+            .any(|text| text.contains("All")),
+        "a period the loan chart does not offer reads All"
+    );
+}
+
+/// Sure: test/components/UI/account/chart_test.rb: "a loan's change line compares with the original loan amount"
+#[tokio::test]
+async fn a_loan_s_change_line_compares_with_the_original_loan_amount() {
+    let app = SignedIn::account_page().await;
+    let account = loan_account();
+
+    let html = account_page_html(&app, account, "?period=last_5_years").await;
+    let card = chart_card_html(&html, account);
+
+    kernel::i18n::ensure_loaded();
+    let since_start = kernel::i18n::t("UI.account.chart.loan.since_start");
+    assert!(
+        text_of(&card).contains(&since_start),
+        "the change line says since the start"
+    );
+    let period =
+        kernel::period::Period::from_key("last_5_years", today()).expect("a shared period");
+    assert!(
+        !text_of(&card).contains(&period.comparison_label()),
+        "the loan's change line is not measured over the window"
+    );
+}
+
+/// All the text of an HTML fragment, as Capybara's `assert_text` reads it.
+fn text_of(html: &str) -> String {
+    scraper::Html::parse_fragment(html)
+        .root_element()
+        .text()
+        .collect::<String>()
 }
 
 /// Sets the fixture loan's rate type (`loan.update!(rate_type:)`), leaving it without a schedule when blank.
