@@ -86,14 +86,14 @@ async fn activity_dates(db: &Db, account_ids: &[Uuid]) -> sqlx::Result<BTreeMap<
     Ok(rows.into_iter().collect())
 }
 
-/// The latest of the accounts' own supported-history start dates, or `None` when no account has
-/// any provider history.
-pub async fn common_supported_history_start_date(
+/// Every account's own supported-history start: where its provider history begins. An account
+/// with none is left out.
+async fn supported_history_start_by_account(
     db: &Db,
     account_ids: &[Uuid],
-) -> sqlx::Result<Option<NaiveDate>> {
+) -> sqlx::Result<BTreeMap<Uuid, NaiveDate>> {
     if account_ids.is_empty() {
-        return Ok(None);
+        return Ok(BTreeMap::new());
     }
     let activity = activity_dates(db, account_ids).await?;
     let snapshots = provider_snapshots(db, account_ids).await?;
@@ -101,12 +101,113 @@ pub async fn common_supported_history_start_date(
         .iter()
         .filter_map(|id| {
             let stable = snapshots.get(id).and_then(|s| stable_start(s));
-            [activity.get(id).copied(), stable]
+            let start = [activity.get(id).copied(), stable]
                 .into_iter()
                 .flatten()
-                .min()
+                .min()?;
+            Some((*id, start))
         })
-        .max())
+        .collect())
+}
+
+/// The latest of the accounts' own supported-history start dates, or `None` when no account has
+/// any provider history.
+pub async fn common_supported_history_start_date(
+    db: &Db,
+    account_ids: &[Uuid],
+) -> sqlx::Result<Option<NaiveDate>> {
+    Ok(supported_history_start_by_account(db, account_ids)
+        .await?
+        .values()
+        .max()
+        .copied())
+}
+
+/// Every account's own start: where its provider history begins, or, for an account with none (a
+/// manual one, or one whose provider sends only valuations), its first balance. Its balances are
+/// then its own history, not zeros before a broker's first snapshot, and trimming to a linked
+/// broker's start must not cut them out of a mixed series.
+async fn earliest_history_start_date(
+    db: &Db,
+    account_ids: &[Uuid],
+) -> sqlx::Result<Option<NaiveDate>> {
+    let supported = supported_history_start_by_account(db, account_ids).await?;
+    let own_history_ids: Vec<Uuid> = account_ids
+        .iter()
+        .filter(|id| !supported.contains_key(id))
+        .copied()
+        .collect();
+    let own_starts: Vec<NaiveDate> = if own_history_ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_scalar(
+            "SELECT MIN(date) FROM balances WHERE account_id = ANY($1) GROUP BY account_id",
+        )
+        .bind(&own_history_ids)
+        .fetch_all(db)
+        .await?
+    };
+    Ok(supported.values().copied().chain(own_starts).min())
+}
+
+/// Where [`trim_to_supported_history`] starts a series of several accounts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryStart {
+    /// Where every linked account has history.
+    Common,
+    /// Where any linked account does, so a broker's history survives a later broker being linked:
+    /// for a series whose accounts did not all exist at once, such as one that keeps disabled
+    /// accounts up to their cut-off.
+    Earliest,
+}
+
+/// `trim_to_supported_history`: drops the points before linked accounts in `account_ids` have real
+/// history, so a series built from balances alone does not chart flat zeros before a broker's
+/// first snapshot. A series the caller built itself (with cut-off dates, or from holdings or
+/// gains) gets the same trim as [`aggregate_account_ids`] applies to its own.
+pub async fn trim_to_supported_history(
+    db: &Db,
+    series: Series<Money>,
+    account_ids: &[Uuid],
+    history_start: HistoryStart,
+) -> sqlx::Result<Series<Money>> {
+    let start = match history_start {
+        HistoryStart::Common => common_supported_history_start_date(db, account_ids).await?,
+        HistoryStart::Earliest => earliest_history_start_date(db, account_ids).await?,
+    };
+    let Some(start) = start else {
+        return Ok(series);
+    };
+    let trimmed: Vec<SeriesValue<Money>> = series
+        .values()
+        .iter()
+        .filter(|v| v.date >= start)
+        .cloned()
+        .collect();
+    if trimmed.is_empty() || trimmed.len() == series.values().len() {
+        return Ok(series);
+    }
+    let direction = series.favorable_direction().to_string();
+    Ok(Series::new(
+        trimmed[0].date,
+        series.end_date(),
+        series.interval(),
+        flatten_first_trend(trimmed, &direction),
+        &direction,
+    ))
+}
+
+/// The first point of a series has nothing before it to compare against; the builders already
+/// emit it flat. After a trim the new first point still carries the change against the point that
+/// was just removed, so a tooltip would report a move out of history the chart no longer draws.
+fn flatten_first_trend(
+    mut values: Vec<SeriesValue<Money>>,
+    favorable_direction: &str,
+) -> Vec<SeriesValue<Money>> {
+    if let Some(first) = values.first_mut() {
+        first.trend = Trend::new(first.value, Some(first.value), Some(favorable_direction));
+    }
+    values
 }
 
 /// `LinkedInvestmentSeriesNormalizer.aggregate_account_ids`: the combined balance series, trimmed
@@ -124,25 +225,7 @@ pub async fn aggregate_account_ids(
         .interval(interval)
         .balance_series(db)
         .await?;
-    let Some(common_start) = common_supported_history_start_date(db, account_ids).await? else {
-        return Ok(series);
-    };
-    let trimmed: Vec<SeriesValue<Money>> = series
-        .values()
-        .iter()
-        .filter(|v| v.date >= common_start)
-        .cloned()
-        .collect();
-    if trimmed.is_empty() || trimmed.len() == series.values().len() {
-        return Ok(series);
-    }
-    Ok(Series::new(
-        trimmed[0].date,
-        series.end_date(),
-        series.interval(),
-        trimmed,
-        series.favorable_direction(),
-    ))
+    Ok(trim_to_supported_history(db, series, account_ids, HistoryStart::Common).await?)
 }
 
 struct AccountFacts {
@@ -179,6 +262,15 @@ pub async fn supported_history_start_date(
     account_id: Uuid,
 ) -> sqlx::Result<Option<NaiveDate>> {
     Ok(first_activity_and_stable(db, account_id).await?.0)
+}
+
+/// `resets_point_on?`: true when a point the balance query sampled on `date` is replaced by the
+/// balance before that day's activity: the date is where supported history starts and is the
+/// first provider activity date. The replacement can equal the day's close, so its value cannot
+/// tell it apart.
+pub async fn resets_point_on(db: &Db, account_id: Uuid, date: NaiveDate) -> sqlx::Result<bool> {
+    let (supported, activity) = first_activity_and_stable(db, account_id).await?;
+    Ok(supported == Some(date) && activity == Some(date))
 }
 
 /// `(supported start, first provider activity date)`.
