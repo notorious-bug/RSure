@@ -216,3 +216,78 @@ async fn the_server_answers_up_and_shuts_down_gracefully() {
         .unwrap()
         .unwrap();
 }
+
+#[test]
+fn the_command_line_parses_healthcheck_and_backup_list() {
+    let cli = Cli::parse_from(["rsure", "healthcheck"]);
+    assert!(matches!(cli.command, Command::Healthcheck));
+
+    let cli = Cli::parse_from(["rsure", "backup", "list"]);
+    assert!(matches!(
+        cli.command,
+        Command::Backup {
+            command: app::cli::BackupCommand::List
+        }
+    ));
+}
+
+#[test]
+fn a_wildcard_bind_is_probed_on_the_loopback_of_the_same_family() {
+    let probe = |bind: &str| app::cli::probe_address(bind.parse().unwrap()).to_string();
+
+    assert_eq!(probe("0.0.0.0:3000"), "127.0.0.1:3000");
+    assert_eq!(probe("[::]:3000"), "[::1]:3000");
+    assert_eq!(probe("192.168.1.5:80"), "192.168.1.5:80");
+    assert_eq!(probe("127.0.0.1:8080"), "127.0.0.1:8080");
+}
+
+/// Answers every connection on a local port with `response`, then closes it, or never answers.
+async fn canned_server(response: Option<&'static str>) -> std::net::SocketAddr {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                let mut request = [0; 512];
+                let read = stream.read(&mut request).await.unwrap();
+                assert!(request[..read].starts_with(b"GET /up HTTP/1.1\r\n"));
+                match response {
+                    Some(text) => {
+                        stream.write_all(text.as_bytes()).await.unwrap();
+                        // Keep the connection open: the check must not wait for it to close.
+                        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    }
+                    None => tokio::time::sleep(std::time::Duration::from_secs(30)).await,
+                }
+            });
+        }
+    });
+    addr
+}
+
+#[tokio::test]
+async fn the_probe_succeeds_only_on_a_200_answer() {
+    let ok = canned_server(Some("HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")).await;
+    let down = canned_server(Some("HTTP/1.1 503 Service Unavailable\r\n\r\n")).await;
+
+    assert!(app::cli::probe(ok).await.is_ok());
+    let error = app::cli::probe(down).await.unwrap_err();
+    assert!(error.to_string().contains("503"), "{error}");
+}
+
+#[tokio::test]
+async fn the_probe_gives_up_on_a_silent_server_and_a_closed_port() {
+    let silent = canned_server(None).await;
+    let closed = {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        listener.local_addr().unwrap()
+    };
+
+    let started = std::time::Instant::now();
+    assert!(app::cli::probe(silent).await.is_err());
+    assert!(started.elapsed() < std::time::Duration::from_secs(4));
+    assert!(app::cli::probe(closed).await.is_err());
+}
