@@ -19,6 +19,7 @@ enum Selection {
     Ws15,
     Ws22,
     Ws23,
+    Ws25,
 }
 
 #[derive(Parser)]
@@ -38,6 +39,10 @@ struct Args {
     /// File created by the Sure WS-15 Rails export.
     #[arg(long)]
     ws15_export: Option<PathBuf>,
+
+    /// File created by the Sure WS-25 Rails export.
+    #[arg(long)]
+    ws25_export: Option<PathBuf>,
 
     /// Confirm the exact dedicated, disposable database to recompute in.
     #[arg(long)]
@@ -103,6 +108,7 @@ async fn run(args: Args) -> Result<u8> {
         Selection::Ws15,
         Selection::Ws22,
         Selection::Ws23,
+        Selection::Ws25,
     ]
     .into_iter()
     .any(selected);
@@ -175,14 +181,22 @@ async fn run(args: Args) -> Result<u8> {
             let check = feature::Recurring(today);
             total += report(check.name(), check.run(&sure, &rs).await?);
         }
+        if selected(Selection::Ws25) {
+            let check = checks::ws25::LoanSchedules {
+                today,
+                export: args
+                    .ws25_export
+                    .as_deref()
+                    .context("provide --ws25-export for WS-25")?,
+            };
+            total += report(check.name(), check.run(&sure, &rs).await?);
+        }
         if let Some(target) = recompute_target {
             // Close the read-only pool before the exclusive copy check.
             rs.close().await;
             let write_pool = connect("RSURE_DATABASE_URL", false).await?;
             let check = recompute::Recompute { target, today };
             total += report(check.name(), check.run(&sure, &write_pool).await?);
-            println!("PENDING [WS-24] holdings were retained as input to the balance sync");
-            return Ok(if total > 0 { 1 } else { 3 });
         }
     }
     Ok(u8::from(total > 0))

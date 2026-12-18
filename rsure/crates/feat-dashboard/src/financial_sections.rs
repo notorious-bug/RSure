@@ -75,7 +75,7 @@ pub(crate) async fn build(
 
     if visible.contains(&"investment_summary") {
         let family = FamilyScope::load(&state.db, family_id, today).await?;
-        let statement = InvestmentStatement::new(state.db.clone(), family);
+        let statement = feat_investments::holding::investment_statement(state.db.clone(), family);
         if !statement.investment_accounts().await?.is_empty() {
             payloads.investment_summary = investments_payload(&statement, period).await?;
         }

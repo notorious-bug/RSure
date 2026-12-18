@@ -7,6 +7,8 @@ pub mod form;
 pub mod index;
 pub mod per_page;
 pub mod service;
+mod suggestions;
+mod tags;
 pub mod valuation;
 
 use axum::routing::{delete, get, post};
@@ -25,15 +27,32 @@ pub fn routes() -> axum::Router<AppState> {
         .route("/valuations/new", get(valuation::new))
         .route("/valuations", post(valuation::create))
         .route(
+            "/valuations/confirm_create",
+            post(valuation::confirm_create),
+        )
+        .route(
+            "/valuations/{id}/confirm_update",
+            post(valuation::confirm_update),
+        )
+        .route(
             "/valuations/{id}",
             get(valuation::show)
                 .patch(valuation::update)
                 .delete(valuation::destroy),
         )
         .route("/transactions", get(index::index).post(form::create))
+        .route("/transactions/clear_filter", delete(index::clear_filter))
+        .route("/transactions/filters", get(index::filter_menu))
+        .route("/transactions/merchant_filter", get(index::merchant_filter))
+        .route("/transactions/name_suggestions", get(suggestions::index))
         .route("/transactions/new", get(form::new))
         .route("/transactions/bulk_update", post(bulk::update))
+        .route("/transactions/bulk_update/new", get(bulk::new))
         .route("/transactions/bulk_deletion", post(bulk::destroy))
+        .route(
+            "/transactions/{id}/tags",
+            axum::routing::patch(tags::update),
+        )
         .route(
             "/transactions/{id}",
             get(form::edit).patch(form::update).delete(form::destroy),

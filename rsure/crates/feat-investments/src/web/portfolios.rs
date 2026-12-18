@@ -130,7 +130,7 @@ async fn show(
     let scope = FamilyScope::load(db, family_id, today)
         .await
         .map_err(internal)?;
-    let statement = InvestmentStatement::new(db.clone(), scope);
+    let statement = crate::holding::investment_statement(db.clone(), scope);
 
     // The holdings sort state, reduced to the statement's whitelists so nothing else reaches a link.
     let sort = params

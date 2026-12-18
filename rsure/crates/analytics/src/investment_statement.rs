@@ -5,9 +5,7 @@
 //! one statement (`Memo`), which is the guarantee Sure's request-level memoization gives. Single
 //! user: there is no `user` scope.
 //!
-//! Holdings are read from the `holdings` table. A holding's cost basis is the stored one
-//! (`Position::avg_cost`). The trade-history fallback Sure replays (`Holding#calculate_avg_cost`,
-//! owned by WS-24) is not ported yet, so a holding without a stored basis has no average cost here.
+//! The application supplies a batched trade-history fallback for holdings without a stored basis.
 //!
 //! The helpers the allocation and holdings-table parts share are `pub(crate)` on [`Ctx`], which
 //! holds one snapshot of the accounts, holdings and rates.
@@ -93,6 +91,7 @@ impl HeldSecurity {
 pub struct Position {
     pub holding: kernel::models::Holding,
     pub security: HeldSecurity,
+    replayed_cost: Option<Decimal>,
 }
 
 impl Position {
@@ -100,11 +99,14 @@ impl Position {
     /// trusted when it is locked, positive, or calculated (a zero lot the user says cost nothing).
     pub fn avg_cost(&self) -> Option<Decimal> {
         let holding = &self.holding;
-        let basis = holding.cost_basis?;
+        let Some(basis) = holding.cost_basis else {
+            return self.replayed_cost;
+        };
         (holding.cost_basis_locked
             || basis > Decimal::ZERO
             || holding.cost_basis_source.as_deref() == Some("calculated"))
         .then_some(basis)
+        .or(self.replayed_cost)
     }
 
     /// `Holding#amount_money`.
@@ -399,6 +401,13 @@ pub struct PriorSnapshot {
     pub currency: String,
 }
 
+type CostFallback = for<'a> fn(
+    &'a Db,
+    Vec<kernel::models::Holding>,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = sqlx::Result<HashMap<Uuid, Decimal>>> + Send + 'a>,
+>;
+
 /// `InvestmentStatement`.
 #[derive(Debug)]
 pub struct InvestmentStatement {
@@ -412,6 +421,7 @@ pub struct InvestmentStatement {
     /// Whether the family has a securities price provider configured. Without one, a security has
     /// no provider to be unhealthy, and its status is `NoProvider`.
     securities_provider_configured: bool,
+    cost_fallback: Option<CostFallback>,
 }
 
 impl InvestmentStatement {
@@ -425,7 +435,13 @@ impl InvestmentStatement {
             previous: Memo::default(),
             all_time: Memo::default(),
             securities_provider_configured: true,
+            cost_fallback: None,
         }
+    }
+
+    pub fn with_cost_fallback(mut self, fallback: CostFallback) -> Self {
+        self.cost_fallback = Some(fallback);
+        self
     }
 
     /// Sets whether a securities price provider is configured (default: yes).
@@ -559,13 +575,31 @@ impl InvestmentStatement {
                 .await?;
                 let by_id: HashMap<Uuid, HeldSecurity> =
                     securities.into_iter().map(|s| (s.id, s)).collect();
-                Ok(holdings
+                let mut positions: Vec<_> = holdings
                     .into_iter()
                     .filter_map(|holding| {
                         let security = by_id.get(&holding.security_id)?.clone();
-                        Some(Position { holding, security })
+                        Some(Position {
+                            holding,
+                            security,
+                            replayed_cost: None,
+                        })
                     })
-                    .collect())
+                    .collect();
+                if let Some(replay) = self.cost_fallback {
+                    let missing: Vec<_> = positions
+                        .iter()
+                        .filter(|position| position.avg_cost().is_none())
+                        .map(|position| position.holding.clone())
+                        .collect();
+                    if !missing.is_empty() {
+                        let costs = replay(&self.db, missing).await?;
+                        for position in &mut positions {
+                            position.replayed_cost = costs.get(&position.holding.id).copied();
+                        }
+                    }
+                }
+                Ok(positions)
             })
             .await
     }

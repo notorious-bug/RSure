@@ -1569,3 +1569,25 @@ async fn amount_in_currency(
 fn is_blank(text: &Option<String>) -> bool {
     text.as_deref().is_none_or(str::is_empty)
 }
+
+/// Builds an analytics statement with the same cost replay as the holdings page.
+pub fn investment_statement(
+    db: Db,
+    scope: analytics::scope::FamilyScope,
+) -> analytics::investment_statement::InvestmentStatement {
+    analytics::investment_statement::InvestmentStatement::new(db, scope).with_cost_fallback(
+        |db, rows| {
+            Box::pin(async move {
+                let mut holdings: Vec<_> = rows.into_iter().map(Holding::from_row).collect();
+                preload_avg_costs(db, &mut holdings).await?;
+                let mut costs = std::collections::HashMap::new();
+                for holding in &mut holdings {
+                    if let Some(cost) = holding.avg_cost(db).await? {
+                        costs.insert(holding.row.id, cost.amount());
+                    }
+                }
+                Ok(costs)
+            })
+        },
+    )
+}

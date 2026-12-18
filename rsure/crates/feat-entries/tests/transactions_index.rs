@@ -2,9 +2,9 @@
 
 mod common;
 
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use chrono::NaiveDate;
-use common::{SignedIn, body, family_id};
+use common::{SignedIn, body, family_id, location};
 use feat_entries::service::{Nature, NewTransaction, create_transaction};
 use kernel::models::TransactionKind;
 use kernel::test_support::identify;
@@ -416,8 +416,18 @@ async fn an_active_filter_shows_a_badge_and_a_clear_link() {
 
     assert!(html.contains("rounded-full"), "{html}");
     assert!(html.contains("Clear filters"), "{html}");
-    let unfiltered = body(app.get("/transactions").await).await;
+    let restored = app.get("/transactions").await;
+    assert_eq!(restored.status(), StatusCode::FOUND);
+    let restored = body(app.get(&location(&restored)).await).await;
+    assert!(!restored.contains("Paycheck"), "{restored}");
+
+    let cleared = app
+        .send(Method::DELETE, "/transactions/clear_filter", "")
+        .await;
+    assert_eq!(cleared.status(), StatusCode::SEE_OTHER);
+    let unfiltered = body(app.get(&location(&cleared)).await).await;
     assert!(!unfiltered.contains("Clear filters"), "{unfiltered}");
+    assert!(unfiltered.contains("Paycheck"), "{unfiltered}");
 }
 
 #[tokio::test]
@@ -474,9 +484,13 @@ async fn the_account_type_and_date_filters_sit_in_a_popover() {
 
     assert!(html.contains("<details"), "{html}");
     assert!(html.contains("<summary"), "{html}");
-    assert!(html.contains("name=\"q[accounts][]\""), "{html}");
-    assert!(html.contains("name=\"q[types][]\""), "{html}");
-    assert!(html.contains("name=\"q[start_date]\""), "{html}");
+    assert!(html.contains("src=\"/transactions/filters"), "{html}");
+    assert!(html.contains("loading=\"lazy\""), "{html}");
+    assert!(!html.contains("<select name=\"q[accounts][]\""), "{html}");
+    let menu = body(app.get("/transactions/filters").await).await;
+    assert!(menu.contains("name=\"q[accounts][]\""), "{menu}");
+    assert!(menu.contains("name=\"q[types][]\""), "{menu}");
+    assert!(menu.contains("name=\"q[start_date]\""), "{menu}");
 }
 
 #[tokio::test]
@@ -575,6 +589,54 @@ async fn the_merchant_filter_matches_a_named_merchant_or_no_merchant() {
     assert!(!named.contains("Coffee shop"), "{named}");
     assert!(none.contains("Coffee shop"), "{none}");
     assert!(!none.contains("Online order"), "{none}");
+
+    let picker = body(
+        app.get("/transactions/merchant_filter?merchants%5B%5D=Amazon")
+            .await,
+    )
+    .await;
+    assert!(picker.contains("id=\"merchant_filter_options\""));
+    assert!(picker.contains("value=\"Amazon\" checked"));
+    assert!(picker.contains("value=\"__no_merchant__\""));
+}
+
+#[tokio::test]
+async fn multiple_matching_tags_count_each_transaction_once() {
+    let app = SignedIn::new().await;
+    seed(&app).await;
+    sqlx::query(
+        "WITH added AS (
+             INSERT INTO tags (family_id, name, color, created_at, updated_at)
+             VALUES ($1, 'Morning', '#000000', now(), now()),
+                    ($1, 'Drinks', '#000000', now(), now())
+             RETURNING id
+         )
+         INSERT INTO taggings (tag_id, taggable_id, taggable_type, created_at, updated_at)
+         SELECT added.id, e.entryable_id, 'Transaction', now(), now()
+         FROM added CROSS JOIN entries e WHERE e.name = 'Coffee shop'",
+    )
+    .bind(family_id())
+    .execute(&*app.db)
+    .await
+    .unwrap();
+
+    let tagged = body(
+        app.get("/transactions?q%5Btags%5D%5B%5D=Morning&q%5Btags%5D%5B%5D=Drinks")
+            .await,
+    )
+    .await;
+    assert!(tagged.contains("Coffee shop"));
+    assert!(!tagged.contains("Paycheck"));
+    assert!(tagged.contains("$4.50"));
+    assert!(!tagged.contains("$9.00"));
+
+    let untagged = body(
+        app.get("/transactions?q%5Btags%5D%5B%5D=__untagged__")
+            .await,
+    )
+    .await;
+    assert!(untagged.contains("Paycheck"));
+    assert!(!untagged.contains("Coffee shop"));
 }
 
 #[tokio::test]

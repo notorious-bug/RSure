@@ -33,6 +33,51 @@ async fn the_new_form_lists_the_family_accounts() {
 }
 
 #[tokio::test]
+async fn previewing_a_balance_update_never_writes_and_confirming_moves_the_valuation() {
+    let app = SignedIn::new().await;
+    let account = identify("depository");
+    let first = format!("entry[account_id]={account}&entry[date]=2026-04-04&entry[amount]=55");
+    let preview = app
+        .send(Method::POST, "/valuations/confirm_create", &first)
+        .await;
+    assert_eq!(preview.status(), StatusCode::OK);
+    assert!(body(preview).await.contains("$55.00"));
+    assert_eq!(valuation_count(&app, "2026-04-04").await, 0);
+
+    let created = app.send(Method::POST, "/valuations", &first).await;
+    assert_eq!(created.status(), StatusCode::FOUND);
+    let id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM entries WHERE account_id = $1 AND date = '2026-04-04' AND entryable_type = 'Valuation'",
+    ).bind(account).fetch_one(&*app.db).await.unwrap();
+
+    let replacement = "entry[date]=2026-04-05&entry[amount]=65";
+    let preview = app
+        .send(
+            Method::POST,
+            &format!("/valuations/{id}/confirm_update"),
+            replacement,
+        )
+        .await;
+    assert_eq!(preview.status(), StatusCode::OK);
+    assert!(body(preview).await.contains("$65.00"));
+    assert_eq!(valuation_count(&app, "2026-04-04").await, 1);
+    assert_eq!(valuation_count(&app, "2026-04-05").await, 0);
+
+    let updated = app
+        .send(Method::PATCH, &format!("/valuations/{id}"), replacement)
+        .await;
+    assert_eq!(updated.status(), StatusCode::FOUND);
+    let (date, amount): (NaiveDate, Decimal) =
+        sqlx::query_as("SELECT date, amount FROM entries WHERE id = $1")
+            .bind(id)
+            .fetch_one(&*app.db)
+            .await
+            .unwrap();
+    assert_eq!(date, NaiveDate::from_ymd_opt(2026, 4, 5).unwrap());
+    assert_eq!(amount, Decimal::from(65));
+}
+
+#[tokio::test]
 async fn create_records_the_balance_and_returns_to_the_account() {
     let app = SignedIn::new().await;
     let account = identify("depository");

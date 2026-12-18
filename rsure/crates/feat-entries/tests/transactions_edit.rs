@@ -70,6 +70,35 @@ async fn the_edit_form_shows_the_stored_transaction() {
         "{html}"
     );
     assert!(html.contains("name=\"_method\" value=\"patch\""), "{html}");
+    assert!(html.contains(&format!(
+        "data-tag-select-update-url-value=\"/transactions/{id}/tags\""
+    )));
+}
+
+#[tokio::test]
+async fn inline_tag_edits_merge_changes_from_two_pickers() {
+    let app = SignedIn::new().await;
+    let entry = lunch(&app).await;
+    let add = identify("one");
+    let another = identify("two");
+    let path = format!("/transactions/{entry}/tags");
+    let response = app
+        .send(Method::PATCH, &path, &format!("toggle_tag_id={another}"))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let response = app
+        .patch_json(
+            &path,
+            serde_json::json!({ "tag_ids": [add], "previous_tag_ids": [] }),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut tags = vec![add, another];
+    tags.sort_unstable();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body(response).await).unwrap(),
+        serde_json::json!({ "tag_ids": tags })
+    );
 }
 
 #[tokio::test]

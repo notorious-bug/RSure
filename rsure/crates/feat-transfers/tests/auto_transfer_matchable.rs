@@ -1954,16 +1954,51 @@ async fn loan_payment_cash_to_loan_assigns_loan_payment_kind_to_outflow() {
 }
 
 #[tokio::test]
-#[ignore = "skipped: principal-only loan re-sync needs Loan#amortizable? and Loan::Simulator (WS-25)"]
-async fn auto_matching_a_principal_only_loan_payment_re_syncs_the_loan() {}
+async fn auto_matching_a_principal_only_loan_payment_re_syncs_the_loan() {
+    let db = fixture_db().await;
+    let a = accounts();
+    sqlx::query(
+        "UPDATE loans SET principal_only_transfers = TRUE, initial_balance = 5000,
+                 term_months = 12, rate_type = 'fixed', interest_rate = 5
+                 WHERE id = (SELECT accountable_id FROM accounts WHERE id = $1)",
+    )
+    .bind(a.loan)
+    .execute(&*db)
+    .await
+    .unwrap();
+    tx(&db, a.depository, today(), "500").await;
+    tx(&db, a.loan, today(), "-500").await;
+    assert_eq!(auto_match(&db, None).await.len(), 1);
+    let start: Option<chrono::NaiveDate> = sqlx::query_scalar(
+        "SELECT window_start_date FROM syncs WHERE syncable_type = 'Account' AND syncable_id = $1",
+    )
+    .bind(a.loan)
+    .fetch_one(&*db)
+    .await
+    .unwrap();
+    assert_eq!(start, Some(today()));
+}
 
 #[tokio::test]
 #[ignore = "skipped: needs the loan balance materializer (WS-12, WS-25)"]
 async fn auto_matching_a_principal_only_loan_payment_corrects_the_stored_balance() {}
 
 #[tokio::test]
-#[ignore = "skipped: the loan re-sync this checks the absence of is not ported (WS-25)"]
-async fn auto_matching_a_loan_payment_without_the_opt_in_does_not_re_sync_the_loan() {}
+async fn auto_matching_a_loan_payment_without_the_opt_in_does_not_re_sync_the_loan() {
+    let db = fixture_db().await;
+    let a = accounts();
+    tx(&db, a.depository, today(), "500").await;
+    tx(&db, a.loan, today(), "-500").await;
+    assert_eq!(auto_match(&db, None).await.len(), 1);
+    let synced: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM syncs WHERE syncable_type = 'Account' AND syncable_id = $1)",
+    )
+    .bind(a.loan)
+    .fetch_one(&*db)
+    .await
+    .unwrap();
+    assert!(!synced);
+}
 
 #[tokio::test]
 async fn loan_disbursement_loan_to_cash_assigns_funds_movement_kind_to_outflow() {

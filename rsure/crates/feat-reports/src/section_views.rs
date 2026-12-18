@@ -4,7 +4,6 @@ use analytics::{
         IncomeStatement,
         spending_comparison::{self, Row, SpendingComparison},
     },
-    investment_statement::InvestmentStatement,
     scope::FamilyScope,
 };
 use chrono::{DateTime, NaiveDate, Utc};
@@ -602,7 +601,7 @@ pub(crate) async fn investments(
         })
         .collect();
     if output == Output::Page {
-        let statement = InvestmentStatement::new(db.clone(), scope.clone());
+        let statement = feat_investments::holding::investment_statement(db.clone(), scope.clone());
         let accounts = statement.investment_accounts().await?;
         if !accounts.is_empty() {
             tables.push(TableView {

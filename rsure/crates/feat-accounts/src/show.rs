@@ -19,6 +19,7 @@ use ui::ds::controls::{Tabs, Tooltip};
 use ui::ds::link::Link;
 use ui::ds::overlays::{Menu, MenuItem, Trigger};
 use ui::ds::pill::Pill;
+use ui::helpers::CustomConfirm;
 use ui::html::{Attrs, Html, escape};
 use ui::i18n::{t, t_with};
 use ui::icons::{Icon, icon};
@@ -94,11 +95,7 @@ pub async fn show(
             .flatten();
     let today = kernel::period::today_in_at(timezone.as_deref().unwrap_or(""), now);
 
-    let linked: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM account_providers WHERE account_id = $1)")
-            .bind(id)
-            .fetch_one(&state.db)
-            .await?;
+    let linked = crate::deletion::is_linked(&state.db, id).await?;
     let reconciliation = if current.family.manual_reconciliation && !linked {
         reconciliation::statuses(&state.db, &[id])
             .await?
@@ -200,6 +197,7 @@ pub async fn show(
             draft_link: draft_link(&account),
             tax_treatment,
             bulk_reconcile,
+            can_delete: !linked && kind.is_some(),
         })
         .0,
         health: health::render(&issues).0,
@@ -278,6 +276,7 @@ struct HeaderParts<'a> {
     draft_link: Option<Html>,
     tax_treatment: Option<TaxTreatment>,
     bulk_reconcile: bool,
+    can_delete: bool,
 }
 
 /// Sure's `accounts/show/_header`: the logo with its reconciliation dot, the title, the tax
@@ -327,7 +326,7 @@ fn header(parts: &HeaderParts<'_>) -> Html {
         dot = reconciliation_dot(parts.reconciliation),
         title = escape(&account.name),
         badge = badge,
-        menu = menu_html(account, parts.bulk_reconcile),
+        menu = menu_html(account, parts.bulk_reconcile, parts.can_delete),
     ))
 }
 
@@ -473,9 +472,8 @@ async fn property_address(
     Ok((!text.is_empty()).then_some(text))
 }
 
-/// The account's menu (Sure's `accounts/show/_menu`): edit, exclude from reports. Delete and the
-/// sharing and statement entries come with their workstreams.
-fn menu_html(account: &AccountDetail, bulk_reconcile: bool) -> String {
+/// The account's menu (Sure's `accounts/show/_menu`).
+fn menu_html(account: &AccountDetail, bulk_reconcile: bool, can_delete: bool) -> String {
     let base = format!("/accounts/{}", account.id);
     let exclude_label = if account.exclude_from_reports {
         t("accounts.show.menu.include_in_reports")
@@ -523,6 +521,18 @@ fn menu_html(account: &AccountDetail, bulk_reconcile: bool) -> String {
                     )),
             );
         }
+    }
+    if can_delete {
+        let confirm = CustomConfirm::for_resource_deletion("account", true).to_data_attribute();
+        menu = menu.item(
+            MenuItem::new("button")
+                .text(&t("accounts.show.menu.delete_account"))
+                .icon("trash-2")
+                .href(&base)
+                .method("delete")
+                .frame("_top")
+                .confirm(&confirm.to_string()),
+        );
     }
     menu.render().0
 }

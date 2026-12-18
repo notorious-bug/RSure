@@ -120,7 +120,7 @@ pub(crate) async fn page(
     headers: &HeaderMap,
     path: &str,
     shell: Shell,
-    page: Page,
+    mut page: Page,
     status: StatusCode,
 ) -> Response {
     if ui::context::turbo_frame_request_id().is_some() {
@@ -134,7 +134,10 @@ pub(crate) async fn page(
         .flash(&notice);
     let html: Html = match shell {
         Shell::Application => layout.application(&page),
-        Shell::Settings => layout.settings(&page),
+        Shell::Settings => {
+            page.settings_nav = ui::layouts::settings_nav(path);
+            layout.settings(&page)
+        }
     };
     (jar, (status, HtmlResponse(html.0))).into_response()
 }

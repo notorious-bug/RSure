@@ -1,6 +1,5 @@
 //! Sure's `transactions#new` and `transactions#create`: the expense and income form. The fields
-//! keep Sure's names (`entry[name]`, `entry[amount]`, `entry[nature]`, …). Categories and
-//! merchants come from plain selects until WS-13's pickers merge; tags are not on the form yet.
+//! keep Sure's names (`entry[name]`, `entry[amount]`, `entry[nature]`, …).
 
 use askama::Template;
 use axum::extract::{Form, Path, State};
@@ -8,6 +7,8 @@ use axum::http::{StatusCode, header};
 use axum::response::{Html as HtmlResponse, IntoResponse, Response};
 use axum_extra::extract::cookie::SignedCookieJar;
 use chrono::NaiveDate;
+use feat_taxonomy::models::{category, merchant, tag};
+use feat_taxonomy::pickers::{CategorySelect, MerchantSelect, TagSelect};
 use kernel::AppState;
 use kernel::auth::CurrentUser;
 use kernel::auth::flash::{self, Flash};
@@ -15,6 +16,8 @@ use kernel::models::TransactionKind;
 use kernel::money::Money;
 use kernel::period::today_in;
 use rust_decimal::Decimal;
+use ui::combobox::Combobox;
+use ui::forms::FormBuilder;
 use ui::html::Html;
 use ui::i18n::t;
 use ui::layouts::{Layout, Page};
@@ -45,6 +48,7 @@ pub struct Draft {
     pub account_id: String,
     pub category_id: String,
     pub merchant_id: String,
+    pub tag_ids: Option<Vec<String>>,
     pub notes: String,
     pub excluded: bool,
 }
@@ -61,6 +65,7 @@ impl Draft {
             account_id: String::new(),
             category_id: String::new(),
             merchant_id: String::new(),
+            tag_ids: None,
             notes: String::new(),
             excluded: false,
         }
@@ -68,6 +73,12 @@ impl Draft {
 
     /// Reads `entry[...]` from the submitted fields. Missing values stay empty.
     pub fn from_fields(fields: &Fields) -> Self {
+        let tag_field = "entry[entryable_attributes][tag_ids][]";
+        let tag_ids = fields
+            .iter()
+            .filter(|(key, _)| key == tag_field)
+            .map(|(_, value)| value.trim().to_owned())
+            .collect::<Vec<_>>();
         Self {
             name: field(fields, "entry[name]").to_string(),
             date: field(fields, "entry[date]").to_string(),
@@ -81,6 +92,7 @@ impl Draft {
             account_id: field(fields, "entry[account_id]").to_string(),
             category_id: field(fields, "entry[entryable_attributes][category_id]").to_string(),
             merchant_id: field(fields, "entry[entryable_attributes][merchant_id]").to_string(),
+            tag_ids: (!tag_ids.is_empty()).then_some(tag_ids),
             notes: field(fields, "entry[notes]").to_string(),
             excluded: field(fields, "entry[excluded]") == "1",
         }
@@ -91,13 +103,18 @@ fn blank_message(label: &str) -> String {
     format!("{label} {}", t("errors.messages.blank"))
 }
 
+struct ValidatedTransaction {
+    input: NewTransaction,
+    tag_ids: Option<Vec<Uuid>>,
+}
+
 /// Checks the draft the way Sure's model validations do, and returns the input for the service.
 /// The inner `Err` carries the messages to show; the outer `Err` is a database failure.
 async fn validate(
     state: &AppState,
     family_id: Uuid,
     draft: &Draft,
-) -> anyhow::Result<Result<NewTransaction, Vec<String>>> {
+) -> anyhow::Result<Result<ValidatedTransaction, Vec<String>>> {
     let mut errors = Vec::new();
 
     let name = draft.name.trim().to_string();
@@ -156,21 +173,54 @@ async fn validate(
     )
     .await?;
 
+    let tag_ids = if let Some(values) = &draft.tag_ids {
+        let ids = values
+            .iter()
+            .filter(|value| !value.is_empty())
+            .map(|value| Uuid::parse_str(value))
+            .collect::<Result<std::collections::BTreeSet<_>, _>>();
+        match ids {
+            Ok(ids) => {
+                let ids: Vec<_> = ids.into_iter().collect();
+                let owned: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM tags WHERE family_id = $1 AND id = ANY($2)",
+                )
+                .bind(family_id)
+                .bind(&ids)
+                .fetch_one(&state.db)
+                .await?;
+                if owned != ids.len() as i64 {
+                    errors.push(blank_message(&t("transactions.form.tags_label")));
+                }
+                Some(ids)
+            }
+            Err(_) => {
+                errors.push(blank_message(&t("transactions.form.tags_label")));
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     if !errors.is_empty() {
         return Ok(Err(errors));
     }
-    Ok(Ok(NewTransaction {
-        account_id: account_id.expect("validated above"),
-        name,
-        date: date.expect("validated above"),
-        amount: amount.expect("validated above"),
-        nature: draft.nature,
-        currency,
-        kind: TransactionKind::Standard,
-        category_id,
-        merchant_id,
-        notes: Some(draft.notes.trim().to_string()).filter(|n| !n.is_empty()),
-        excluded: draft.excluded,
+    Ok(Ok(ValidatedTransaction {
+        input: NewTransaction {
+            account_id: account_id.expect("validated above"),
+            name,
+            date: date.expect("validated above"),
+            amount: amount.expect("validated above"),
+            nature: draft.nature,
+            currency,
+            kind: TransactionKind::Standard,
+            category_id,
+            merchant_id,
+            notes: Some(draft.notes.trim().to_string()).filter(|n| !n.is_empty()),
+            excluded: draft.excluded,
+        },
+        tag_ids,
     }))
 }
 
@@ -238,9 +288,15 @@ pub async fn create(
 ) -> Result<Response, kernel::AppError> {
     let draft = Draft::from_fields(&fields);
     match validate(&state, current.family.id, &draft).await? {
-        Ok(input) => {
+        Ok(ValidatedTransaction { input, tag_ids }) => {
             let account_id = input.account_id;
-            service::create_transaction(&state, current.family.id, input).await?;
+            service::create_transaction_with_tags(
+                &state,
+                current.family.id,
+                input,
+                tag_ids.as_deref().unwrap_or_default(),
+            )
+            .await?;
             let jar = flash::set(jar, &Flash::notice(t("transactions.create.created")));
             Ok((jar, redirect(&format!("/accounts/{account_id}"))).into_response())
         }
@@ -268,7 +324,11 @@ async fn load_draft(
 ) -> anyhow::Result<Option<(Uuid, Draft)>> {
     let row: Option<StoredRow> = sqlx::query_as(
         "SELECT e.account_id, e.name, e.date, e.amount, e.currency, e.notes, e.excluded, \
-           t.category_id, t.merchant_id \
+           t.category_id, t.merchant_id, ARRAY(
+               SELECT g.tag_id FROM taggings g JOIN tags ON tags.id = g.tag_id
+               WHERE g.taggable_type = 'Transaction' AND g.taggable_id = t.id
+                   AND tags.family_id = a.family_id ORDER BY g.tag_id
+           ) AS tag_ids \
          FROM entries e \
          JOIN accounts a ON a.id = e.account_id \
          JOIN transactions t ON t.id = e.entryable_id \
@@ -295,6 +355,7 @@ async fn load_draft(
         account_id: row.account_id.to_string(),
         category_id: row.category_id.map(|id| id.to_string()).unwrap_or_default(),
         merchant_id: row.merchant_id.map(|id| id.to_string()).unwrap_or_default(),
+        tag_ids: Some(row.tag_ids.iter().map(Uuid::to_string).collect()),
         notes: row.notes.unwrap_or_default(),
         excluded: row.excluded,
     };
@@ -312,6 +373,7 @@ struct StoredRow {
     excluded: bool,
     category_id: Option<Uuid>,
     merchant_id: Option<Uuid>,
+    tag_ids: Vec<Uuid>,
 }
 
 /// `GET /transactions/:id`: the form filled with the stored transaction.
@@ -353,8 +415,15 @@ pub async fn update(
     let draft = Draft::from_fields(&fields);
     let outcome = validate(&state, current.family.id, &draft).await?;
     let errors = match outcome {
-        Ok(input) if input.account_id == stored_account => {
-            service::update_transaction(&state, current.family.id, id, input).await?;
+        Ok(ValidatedTransaction { input, tag_ids }) if input.account_id == stored_account => {
+            service::update_transaction_with_tags(
+                &state,
+                current.family.id,
+                id,
+                input,
+                tag_ids.as_deref(),
+            )
+            .await?;
             let jar = flash::set(jar, &Flash::notice(t("transactions.update.updated")));
             return Ok((jar, redirect(&format!("/accounts/{stored_account}"))).into_response());
         }
@@ -405,27 +474,6 @@ struct SelectOption {
     selected: bool,
 }
 
-/// The family's rows for a select, with the selected one marked.
-async fn options(
-    state: &AppState,
-    list_sql: &'static str,
-    family_id: Uuid,
-    selected: &str,
-) -> anyhow::Result<Vec<SelectOption>> {
-    let rows: Vec<(Uuid, String)> = sqlx::query_as(list_sql)
-        .bind(family_id)
-        .fetch_all(&state.db)
-        .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(id, name)| SelectOption {
-            value: id.to_string(),
-            selected: id.to_string() == selected,
-            label: name,
-        })
-        .collect())
-}
-
 async fn render(
     state: &AppState,
     current: &CurrentUser,
@@ -464,6 +512,29 @@ async fn render(
         })
         .collect();
 
+    let form = FormBuilder::new("entry[entryable_attributes]");
+    let none = t("transactions.form.none");
+    let categories = category::list_by_hierarchy(&state.db, family_id)
+        .await
+        .map_err(anyhow::Error::from)?;
+    let merchants = merchant::list(&state.db, family_id)
+        .await
+        .map_err(anyhow::Error::from)?;
+    let tags = tag::list(&state.db, family_id)
+        .await
+        .map_err(anyhow::Error::from)?;
+    let selected_tags = draft
+        .tag_ids
+        .iter()
+        .flatten()
+        .filter_map(|id| id.parse().ok())
+        .collect();
+    let mut tag_picker = TagSelect::new(&form, tags, selected_tags);
+    if let Target::Edit(id) = target {
+        tag_picker = tag_picker
+            .auto_submit(true)
+            .update_url(&format!("/transactions/{id}/tags"));
+    }
     let view = NewView {
         title,
         action,
@@ -471,6 +542,21 @@ async fn render(
         csrf_token: ui::context::csrf_token().unwrap_or_default(),
         errors,
         name: draft.name.clone(),
+        name_suggestions: if !editing && draft.name.is_empty() {
+            Combobox::new(
+                &FormBuilder::new("entry"),
+                "name",
+                "/transactions/name_suggestions",
+            )
+            .label(&t("transactions.form.description"))
+            .placeholder(&t("transactions.form.description_placeholder"))
+            .required()
+            .name_when_new("entry[name]")
+            .render()
+            .0
+        } else {
+            String::new()
+        },
         date: draft.date.clone(),
         amount: draft.amount.clone(),
         currency: draft.currency.clone(),
@@ -479,20 +565,23 @@ async fn render(
         expense_selected: draft.nature == Nature::Outflow,
         income_selected: draft.nature == Nature::Inflow,
         accounts,
-        categories: options(
-            state,
-            "SELECT id, name FROM categories WHERE family_id = $1 ORDER BY name",
-            family_id,
-            &draft.category_id,
+        category: CategorySelect::new(&form, categories)
+            .selected_id(draft.category_id.parse().ok())
+            .blank_label(&none)
+            .locked(current.family.categories_locked)
+            .render()
+            .0,
+        merchant: MerchantSelect::new(
+            &form,
+            "merchant_id",
+            merchants,
+            draft.merchant_id.parse().ok(),
         )
-        .await?,
-        merchants: options(
-            state,
-            "SELECT id, name FROM merchants WHERE family_id = $1 ORDER BY name",
-            family_id,
-            &draft.merchant_id,
-        )
-        .await?,
+        .label(&t("transactions.form.merchant_label"))
+        .include_blank(&none)
+        .render()
+        .0,
+        tags: tag_picker.render().0,
         labels: Labels::load(),
     };
     let body = view.render().unwrap_or_default();
@@ -512,14 +601,11 @@ async fn render(
 struct Labels {
     account: String,
     amount: String,
-    category: String,
     date: String,
     description: String,
     expense: String,
     income: String,
-    merchant: String,
     notes: String,
-    none: String,
     submit: String,
     excluded: String,
     delete: String,
@@ -530,14 +616,11 @@ impl Labels {
         Self {
             account: t("transactions.form.account"),
             amount: t("transactions.form.amount"),
-            category: t("transactions.form.category_label"),
             date: t("transactions.form.date"),
             description: t("transactions.form.description"),
             expense: t("transactions.form.expense"),
             income: t("transactions.form.income"),
-            merchant: t("transactions.form.merchant_label"),
             notes: t("transactions.form.note_label"),
-            none: t("transactions.form.none"),
             submit: t("transactions.form.submit"),
             excluded: t("transactions.show.exclude"),
             delete: t("transactions.show.delete_title"),
@@ -554,6 +637,7 @@ struct NewView {
     csrf_token: String,
     errors: Vec<String>,
     name: String,
+    name_suggestions: String,
     date: String,
     amount: String,
     currency: String,
@@ -562,7 +646,8 @@ struct NewView {
     expense_selected: bool,
     income_selected: bool,
     accounts: Vec<SelectOption>,
-    categories: Vec<SelectOption>,
-    merchants: Vec<SelectOption>,
+    category: String,
+    merchant: String,
+    tags: String,
     labels: Labels,
 }

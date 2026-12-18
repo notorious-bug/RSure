@@ -421,3 +421,6 @@ impl Layout {
         crate::helpers::page_active(&self.current_path, path)
     }
 }
+
+mod settings_nav;
+pub use settings_nav::settings_nav;

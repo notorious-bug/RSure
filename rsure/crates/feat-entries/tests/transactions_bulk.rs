@@ -69,6 +69,42 @@ async fn reconciled_status_of(app: &SignedIn, id: Uuid) -> String {
 }
 
 #[tokio::test]
+async fn the_bulk_tag_drawer_updates_only_selected_transactions() {
+    let app = SignedIn::new().await;
+    add(&app, "First").await;
+    add(&app, "Second").await;
+    let first = entry_id(&app, "First").await;
+    let tag = identify("two");
+
+    let drawer = app.get("/transactions/bulk_update/new").await;
+    assert_eq!(drawer.status(), StatusCode::OK);
+    let html = body(drawer).await;
+    assert!(html.contains("bulk_transaction_edit_drawer"));
+    assert!(html.contains("bulk_update[tag_ids][]"));
+
+    let response = app
+        .send(
+            Method::POST,
+            "/transactions/bulk_update",
+            &format!(
+                "bulk_update%5Bentry_ids%5D%5B%5D={first}&bulk_update%5Btag_ids%5D%5B%5D={tag}"
+            ),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::FOUND);
+    let tagged: Vec<String> = sqlx::query_scalar(
+        "SELECT e.name FROM taggings g JOIN entries e
+           ON e.entryable_type = 'Transaction' AND e.entryable_id = g.taggable_id
+         WHERE g.taggable_type = 'Transaction' AND g.tag_id = $1 AND e.name IN ('First', 'Second')",
+    )
+    .bind(tag)
+    .fetch_all(&*app.db)
+    .await
+    .unwrap();
+    assert_eq!(tagged, ["First"]);
+}
+
+#[tokio::test]
 async fn bulk_update_sets_the_reconciled_status_on_manual_accounts() {
     let app = SignedIn::new().await;
     add(&app, "Manual row").await;

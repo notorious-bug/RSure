@@ -11,7 +11,7 @@
   </div>
   {% endif %}
 
-  <form method="post" action="/valuations" class="bg-container rounded-xl shadow-border-xs p-4 space-y-3" data-turbo-frame="_top">
+  <form method="post" action="/valuations/confirm_create" class="bg-container rounded-xl shadow-border-xs p-4 space-y-3" data-turbo-frame="_top">
     <input type="hidden" name="authenticity_token" value="{{ csrf_token }}">
     <label class="flex flex-col gap-1 text-sm text-secondary">
       <span>{{ account_label }}</span>
@@ -23,11 +23,11 @@
     </label>
     <label class="flex flex-col gap-1 text-sm text-secondary">
       <span>{{ date_label }}</span>
-      <input type="date" name="entry[date]" value="{{ date }}" class="input">
+      <input type="date" name="entry[date]" value="{{ date }}" class="input" required>
     </label>
     <label class="flex flex-col gap-1 text-sm text-secondary">
       <span>{{ amount_label }}</span>
-      <input type="number" name="entry[amount]" value="{{ amount }}" step="any" class="input">
+      <input type="number" name="entry[amount]" value="{{ amount }}" step="any" class="input" required>
     </label>
     <div class="flex justify-end">
       <button type="submit" class="btn btn--primary">{{ submit_label }}</button>

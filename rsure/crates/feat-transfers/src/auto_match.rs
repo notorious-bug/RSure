@@ -101,6 +101,29 @@ pub async fn auto_match_transfers(
         used.insert(candidate.outflow_transaction_id);
     }
 
+    for &transfer_id in &created {
+        let principal_only: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM transfers t
+                JOIN entries e ON e.entryable_type = 'Transaction'
+                    AND e.entryable_id IN (t.inflow_transaction_id, t.outflow_transaction_id)
+                JOIN accounts a ON a.id = e.account_id AND a.accountable_type = 'Loan'
+                JOIN loans l ON l.id = a.accountable_id
+                WHERE t.id = $1 AND l.principal_only_transfers
+                    AND NULLIF(l.rate_type, '') IS NOT NULL AND l.interest_rate IS NOT NULL
+                    AND l.term_months BETWEEN 1 AND 1200
+                    AND COALESCE(CASE WHEN l.initial_balance > 0 THEN l.initial_balance END,
+                         (SELECT v.amount FROM entries v WHERE v.account_id = a.id
+                            AND v.entryable_type = 'Valuation' ORDER BY v.date LIMIT 1)) > 0
+            )",
+        )
+        .bind(transfer_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if principal_only {
+            model::sync_accounts_later(&mut tx, transfer_id).await?;
+        }
+    }
     tx.commit().await?;
     Ok(created)
 }

@@ -10,6 +10,22 @@ use holding_support::*;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 
+#[tokio::test]
+async fn the_investment_statement_uses_replayed_cost_for_an_unpriced_basis() {
+    let s = setup().await;
+    let holding = opening_shares_holding(&s, 8).await;
+    let scope = analytics::scope::FamilyScope::load(&s.db, s.family, today())
+        .await
+        .unwrap();
+    let statement = feat_investments::holding::investment_statement((*s.db).clone(), scope);
+    let positions = statement.current_holdings().await.unwrap();
+    let position = positions
+        .iter()
+        .find(|position| position.holding.id == holding.row.id)
+        .unwrap();
+    assert_eq!(position.avg_cost(), Some(dec!(150)));
+}
+
 /// `opening_shares_holding(qty:)` of holding_test.rb: buy 10, move 5 in, sell 15, rebuy 8 at 150.
 /// A holding of `qty` today, with no basis.
 async fn opening_shares_holding(s: &Setup, qty: i64) -> Holding {

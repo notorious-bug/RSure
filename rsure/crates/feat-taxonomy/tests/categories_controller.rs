@@ -496,7 +496,6 @@ async fn bootstrap() {
     assert_eq!(location(&response), "/categories");
 }
 
-#[ignore = "settings nav: ui::layouts settings_nav slot has no settings nav partial in the workspace yet"]
 #[tokio::test]
 async fn merge_renders_in_the_settings_layout() {
     let app = SignedIn::admin().await;
@@ -505,7 +504,13 @@ async fn merge_renders_in_the_settings_layout() {
 
     assert_eq!(response.status(), StatusCode::OK);
     let html = document(&body(response).await);
-    assert_eq!(select_count(&html, "#mobile-settings-nav"), 1);
+    assert_eq!(
+        select_count(
+            &html,
+            r#"nav[aria-label="Settings"] a[href="/categories"][aria-current="page"]"#
+        ),
+        1
+    );
     assert_eq!(
         select_count(
             &html,

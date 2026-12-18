@@ -1,7 +1,7 @@
 //! Sure's `transactions#index` (the list): search, the filters of `Transaction::Search` and
 //! pagination. The filters travel in the query string, the way Sure's search form submits them
 //! (`q[search]`, `q[start_date]`, `q[end_date]`, `q[accounts][]`, `q[types][]`, `page`,
-//! `per_page`). Sure keeps them in the session as well; RSure has no session store for that yet.
+//! `per_page`). The session remembers them when the user returns without a query string.
 
 use askama::Template;
 use axum::extract::{Query, State};
@@ -14,6 +14,7 @@ use kernel::auth::CurrentUser;
 use kernel::auth::flash;
 use kernel::money::Money;
 use rust_decimal::Decimal;
+use serde_json::{Map, Value};
 use sqlx::{Postgres, QueryBuilder};
 use std::str::FromStr;
 use ui::html::Html;
@@ -70,6 +71,8 @@ pub struct Filters {
     pub categories: Vec<String>,
     /// Merchant names, plus `Merchant::NO_MERCHANT_FILTER_VALUE` for the No merchant bucket.
     pub merchants: Vec<String>,
+    /// Tag names, plus the synthetic Untagged choice.
+    pub tags: Vec<String>,
     /// Reconciliation statuses to keep. Only manual accounts have them, so synced accounts never
     /// match (Sure's `apply_reconcile_status_filter`).
     pub reconcile_statuses: Vec<String>,
@@ -150,6 +153,7 @@ impl Filters {
                     filters.categories.push(value.to_string())
                 }
                 "q[merchants][]" if !value.is_empty() => filters.merchants.push(value.to_string()),
+                "q[tags][]" if !value.is_empty() => filters.tags.push(value.to_string()),
                 "q[amount]" => amount_text_value = Some(value.to_string()),
                 "q[amount_operator]" => amount_operator_value = AmountOperator::parse(value),
                 "q[types][]" => {
@@ -198,6 +202,9 @@ impl Filters {
         }
         for merchant in &self.merchants {
             pairs.push(("q[merchants][]".into(), merchant.clone()));
+        }
+        for tag in &self.tags {
+            pairs.push(("q[tags][]".into(), tag.clone()));
         }
         for status in &self.reconcile_statuses {
             pairs.push(("q[reconcile_status][]".into(), status.clone()));
@@ -422,13 +429,91 @@ pub struct Badge {
 fn href_for(filters: &Filters) -> String {
     let pairs = filters.query_pairs();
     if pairs.is_empty() {
-        return "/transactions".to_string();
+        return "/transactions?filter_cleared=1".to_string();
     }
+    transaction_url(&pairs)
+}
+
+fn transaction_url(pairs: &[(String, String)]) -> String {
     let query: Vec<String> = pairs
         .iter()
         .map(|(key, value)| format!("{}={}", percent_encode(key), percent_encode(value)))
         .collect();
     format!("/transactions?{}", query.join("&"))
+}
+
+async fn remembered_filters(
+    state: &AppState,
+    session_id: Uuid,
+) -> sqlx::Result<Vec<(String, String)>> {
+    let stored: Option<Value> =
+        sqlx::query_scalar("SELECT prev_transaction_page_params FROM sessions WHERE id = $1")
+            .bind(session_id)
+            .fetch_optional(&state.db)
+            .await?
+            .flatten();
+    let Some(stored) = stored else {
+        return Ok(Vec::new());
+    };
+    let mut pairs = Vec::new();
+    if let Some(filters) = stored.get("q").and_then(Value::as_object) {
+        for (key, value) in filters {
+            if let Some(values) = value.as_array() {
+                for value in values.iter().filter_map(Value::as_str) {
+                    pairs.push((format!("q[{key}][]"), value.to_string()));
+                }
+            } else if let Some(value) = value.as_str() {
+                pairs.push((format!("q[{key}]"), value.to_string()));
+            } else if let Some(value) = value.as_bool() {
+                pairs.push((format!("q[{key}]"), value.to_string()));
+            }
+        }
+    }
+    if let Some(page) = stored.get("page").and_then(Value::as_str) {
+        pairs.push(("page".into(), page.into()));
+    }
+    if let Some(size) = stored.get("per_page").and_then(Value::as_str) {
+        pairs.push(("per_page".into(), size.into()));
+    }
+    if !pairs.is_empty() && account_search::value(&pairs, "page").is_none() {
+        pairs.insert(0, ("page".into(), "1".into()));
+    }
+    Ok(pairs)
+}
+
+async fn remember_filters(
+    state: &AppState,
+    session_id: Uuid,
+    filters: &Filters,
+    page: Option<&str>,
+) -> sqlx::Result<()> {
+    let mut search = Map::new();
+    for (field, value) in filters.query_pairs() {
+        let Some(field) = field.strip_prefix("q[") else {
+            continue;
+        };
+        if let Some(key) = field.strip_suffix("][]") {
+            if let Value::Array(values) = search
+                .entry(key)
+                .or_insert_with(|| Value::Array(Vec::new()))
+            {
+                values.push(Value::String(value));
+            }
+        } else if let Some(key) = field.strip_suffix(']') {
+            search.insert(key.into(), Value::String(value));
+        }
+    }
+    sqlx::query(
+        "UPDATE sessions SET prev_transaction_page_params =
+            COALESCE(prev_transaction_page_params, '{}'::jsonb) || jsonb_build_object('q', $2::jsonb, 'page', $3::text)
+         WHERE id = $1",
+    )
+    .bind(session_id)
+    .bind(Value::Object(search))
+    .bind(page)
+    .execute(&state.db)
+    .await?;
+    Ok(())
 }
 
 /// Percent-encodes everything but the RFC 3986 unreserved characters.
@@ -522,6 +607,18 @@ fn badges(filters: &Filters) -> Vec<Badge> {
         };
         badges.push(Badge {
             label,
+            href: href_for(&without),
+        });
+    }
+    for tag in &filters.tags {
+        let mut without = filters.clone();
+        without.tags.retain(|name| name != tag);
+        badges.push(Badge {
+            label: if tag == feat_taxonomy::models::tag::untagged_filter_value() {
+                feat_taxonomy::models::tag::untagged_name()
+            } else {
+                tag.clone()
+            },
             href: href_for(&without),
         });
     }
@@ -619,13 +716,15 @@ pub async fn index(
     jar: SignedCookieJar,
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Result<Response, kernel::AppError> {
-    // Sure's TransactionsController#store_params!: a visit with no query goes back to the page
-    // size the user last chose, here or on an account's activity.
-    if pairs.is_empty()
-        && let Some(stored) = per_page::remembered(&state, Some(current.session.id)).await?
-    {
-        let location = format!("/transactions?page=1&per_page={stored}");
-        return Ok((StatusCode::FOUND, [(header::LOCATION, location)]).into_response());
+    if pairs.is_empty() {
+        let stored = remembered_filters(&state, current.session.id).await?;
+        if !stored.is_empty() {
+            return Ok((
+                StatusCode::FOUND,
+                [(header::LOCATION, transaction_url(&stored))],
+            )
+                .into_response());
+        }
     }
     if account_search::value(&pairs, "per_page").is_some() {
         let (_, size) = paging(&pairs);
@@ -633,11 +732,19 @@ pub async fn index(
     }
     let (jar, flash) = flash::take(jar);
     let filters = Filters::from_pairs(&pairs);
+    if !pairs.is_empty() {
+        remember_filters(
+            &state,
+            current.session.id,
+            &filters,
+            account_search::value(&pairs, "page"),
+        )
+        .await?;
+    }
     let (page, per_page) = paging(&pairs);
     let family_id = current.family.id;
 
     let (count, rows) = list(&state, family_id, &filters, page, per_page).await?;
-    let accounts = account_names(&state, family_id).await?;
     let pagy = Pagy::new(count, page, per_page);
     let family_currency = current
         .family
@@ -666,6 +773,87 @@ pub async fn index(
     )
     .await?;
 
+    let view = IndexView {
+        title: t("transactions.index.title"),
+        csrf_token: ui::context::csrf_token().unwrap_or_default(),
+        categories,
+        merchants,
+        bulk_category_prompt: t("transactions.bulk_updates.new.category_prompt"),
+        bulk_merchant_prompt: t("transactions.bulk_updates.new.merchant_prompt"),
+        reconcile_options: reconcile_options(&filters),
+        bulk_reconcile_label: t("transactions.bulk_updates.new.reconciled_status_label"),
+        bulk_reconcile_prompt: t("transactions.bulk_updates.new.no_change"),
+        bulk_notes_placeholder: t("transactions.bulk_updates.new.notes_placeholder"),
+        bulk_name_label: t("transactions.bulk_updates.new.name_label"),
+        bulk_name_placeholder: t("transactions.bulk_updates.new.name_placeholder"),
+        bulk_date_label: t("transactions.bulk_updates.new.date_label"),
+        bulk_save_label: t("transactions.bulk_updates.new.save"),
+        bulk_tag_label: t("transactions.bulk_updates.new.tags_label"),
+        selected_label: t("transactions.selection_bar.selected"),
+        selection_singular_label: t("transactions.list.transaction"),
+        selection_plural_label: t("transactions.list.transactions"),
+        toggle_label: t("transactions.searches.form.toggle_selection_checkboxes"),
+        delete_label: t("transactions.show.delete_title"),
+        income_label: t("transactions.summary.income"),
+        expenses_label: t("transactions.summary.expenses"),
+        income_total: Money::new(summary.income, &family_currency).format(),
+        expense_total: Money::new(summary.expense, &family_currency).format(),
+        clear_label: t("transactions.searches.menu.clear_filters"),
+        badges: badges(&filters),
+        has_filters: !filters.query_pairs().is_empty(),
+        search_placeholder: t("transactions.searches.form.search_placeholder"),
+        filter_label: t("transactions.searches.form.filter"),
+        transaction_label: t("transactions.index.transaction"),
+        amount_label: t("transactions.show.amount"),
+        empty_label: t("entries.empty.title"),
+        rows,
+        count,
+        search: filters.search.clone(),
+        filter_url: transaction_url(&filters.query_pairs()).replacen(
+            "/transactions",
+            "/transactions/filters",
+            1,
+        ),
+        search_filters: filters
+            .query_pairs()
+            .into_iter()
+            .filter(|(key, _)| key != "q[search]")
+            .collect(),
+        per_page,
+        pagination: pagination.render(),
+    };
+    let body = view.render().unwrap_or_default();
+
+    let title = ui::i18n::t("transactions.index.title");
+    let layout = Layout::for_request(&state, &current)
+        .await
+        .path("/transactions")
+        .flash(&flash);
+    let page_view = Page::new(Html::raw(body))
+        .title(&title)
+        .breadcrumbs(&[("Home", Some("/")), (title.as_str(), None)]);
+    Ok((jar, HtmlResponse(layout.application(&page_view).0)).into_response())
+}
+
+fn reconcile_options(filters: &Filters) -> Vec<FilterOption> {
+    RECONCILE_STATUSES
+        .iter()
+        .map(|status| FilterOption {
+            value: status.to_string(),
+            label: t(&format!("transactions.reconcile.statuses.{status}")),
+            selected: filters.reconcile_statuses.iter().any(|s| s == status),
+        })
+        .collect()
+}
+
+pub async fn filter_menu(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Result<Response, kernel::AppError> {
+    let filters = Filters::from_pairs(&pairs);
+    let family_id = current.family.id;
+    let accounts = account_names(&state, family_id).await?;
     let category_options = filter_options(
         &state,
         "SELECT name FROM categories WHERE family_id = $1 ORDER BY name",
@@ -677,12 +865,15 @@ pub async fn index(
         ),
     )
     .await?;
-    let merchant_options = filter_options(
+    let tag_options = filter_options(
         &state,
-        "SELECT name FROM merchants WHERE family_id = $1 ORDER BY name",
+        "SELECT name FROM tags WHERE family_id = $1 AND name IS NOT NULL ORDER BY name",
         family_id,
-        &filters.merchants,
-        (NO_MERCHANT_FILTER_VALUE, t("models.merchant.no_merchant")),
+        &filters.tags,
+        (
+            feat_taxonomy::models::tag::untagged_filter_value(),
+            feat_taxonomy::models::tag::untagged_name(),
+        ),
     )
     .await?;
     let selected_operator = filters.amount.map(|(operator, _)| operator);
@@ -708,19 +899,9 @@ pub async fn index(
     })
     .collect();
 
-    let reconcile_options = RECONCILE_STATUSES
-        .iter()
-        .map(|status| FilterOption {
-            value: status.to_string(),
-            label: t(&format!("transactions.reconcile.statuses.{status}")),
-            selected: filters.reconcile_statuses.iter().any(|s| s == status),
-        })
-        .collect();
-
-    let view = IndexView {
-        title: t("transactions.index.title"),
+    let menu = FilterMenu {
         reconcile_label: t("transactions.searches.filters.reconcile_status"),
-        reconcile_options,
+        reconcile_options: reconcile_options(&filters),
         active_accounts_only: filters.active_accounts_only,
         amount_filter_label: t("transactions.searches.menu.amount_filter"),
         amount_value: filters
@@ -731,43 +912,23 @@ pub async fn index(
         category_label_filter: t("transactions.searches.menu.category_filter"),
         category_options,
         merchant_label_filter: t("transactions.searches.menu.merchant_filter"),
-        merchant_options,
-        csrf_token: ui::context::csrf_token().unwrap_or_default(),
-        categories,
-        merchants,
-        bulk_category_prompt: t("transactions.bulk_updates.new.category_prompt"),
-        bulk_merchant_prompt: t("transactions.bulk_updates.new.merchant_prompt"),
-        bulk_reconcile_label: t("transactions.bulk_updates.new.reconciled_status_label"),
-        bulk_reconcile_prompt: t("transactions.bulk_updates.new.no_change"),
-        bulk_notes_placeholder: t("transactions.bulk_updates.new.notes_placeholder"),
-        bulk_name_label: t("transactions.bulk_updates.new.name_label"),
-        bulk_name_placeholder: t("transactions.bulk_updates.new.name_placeholder"),
-        bulk_date_label: t("transactions.bulk_updates.new.date_label"),
-        bulk_save_label: t("transactions.bulk_updates.new.save"),
-        selected_label: t("transactions.selection_bar.selected"),
-        selection_singular_label: t("transactions.list.transaction"),
-        selection_plural_label: t("transactions.list.transactions"),
-        toggle_label: t("transactions.searches.form.toggle_selection_checkboxes"),
-        delete_label: t("transactions.show.delete_title"),
-        income_label: t("transactions.summary.income"),
-        expenses_label: t("transactions.summary.expenses"),
-        income_total: Money::new(summary.income, &family_currency).format(),
-        expense_total: Money::new(summary.expense, &family_currency).format(),
-        clear_label: t("transactions.searches.menu.clear_filters"),
-        badges: badges(&filters),
-        has_filters: !filters.query_pairs().is_empty(),
-        search_placeholder: t("transactions.searches.form.search_placeholder"),
+        merchant_url: format!(
+            "/transactions/merchant_filter?{}",
+            filters
+                .merchants
+                .iter()
+                .map(|name| format!("merchants%5B%5D={}", percent_encode(name)))
+                .collect::<Vec<_>>()
+                .join("&")
+        ),
+        selected_merchants: filters.merchants.clone(),
+        tag_label_filter: t("transactions.searches.menu.tag_filter"),
+        tag_options,
         start_date_label: t("transactions.searches.filters.date_filter.start_date"),
         end_date_label: t("transactions.searches.filters.date_filter.end_date"),
         accounts_label: t("transactions.searches.menu.account_filter"),
         types_label: t("transactions.searches.menu.type_filter"),
         apply_label: t("transactions.searches.menu.apply"),
-        filter_label: t("transactions.searches.form.filter"),
-        transaction_label: t("transactions.index.transaction"),
-        amount_label: t("transactions.show.amount"),
-        empty_label: t("entries.empty.title"),
-        rows,
-        count,
         accounts: accounts
             .into_iter()
             .map(|name| {
@@ -793,19 +954,116 @@ pub async fn index(
             selected: filters.types.contains(&kind),
         })
         .collect(),
-        pagination: pagination.render(),
+        per_page: per_page::remembered(&state, Some(current.session.id))
+            .await?
+            .unwrap_or_default(),
+        clear_label: t("transactions.searches.menu.clear_filters"),
+        has_filters: !filters.query_pairs().is_empty(),
     };
-    let body = view.render().unwrap_or_default();
+    Ok(HtmlResponse(menu.render().map_err(anyhow::Error::from)?).into_response())
+}
 
-    let title = ui::i18n::t("transactions.index.title");
-    let layout = Layout::for_request(&state, &current)
-        .await
-        .path("/transactions")
-        .flash(&flash);
-    let page_view = Page::new(Html::raw(body))
-        .title(&title)
-        .breadcrumbs(&[("Home", Some("/")), (title.as_str(), None)]);
-    Ok((jar, HtmlResponse(layout.application(&page_view).0)).into_response())
+#[derive(Template)]
+#[template(path = "transactions/filters.html")]
+struct FilterMenu {
+    reconcile_label: String,
+    reconcile_options: Vec<FilterOption>,
+    active_accounts_only: bool,
+    start_date_label: String,
+    end_date_label: String,
+    accounts_label: String,
+    types_label: String,
+    apply_label: String,
+    amount_filter_label: String,
+    amount_value: String,
+    amount_operators: Vec<FilterOption>,
+    category_label_filter: String,
+    category_options: Vec<FilterOption>,
+    merchant_label_filter: String,
+    merchant_url: String,
+    selected_merchants: Vec<String>,
+    tag_label_filter: String,
+    tag_options: Vec<FilterOption>,
+    accounts: Vec<AccountOption>,
+    search: String,
+    start_date: String,
+    end_date: String,
+    type_options: Vec<TypeOption>,
+    per_page: String,
+    clear_label: String,
+    has_filters: bool,
+}
+
+pub async fn merchant_filter(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Result<Response, kernel::AppError> {
+    let selected: Vec<_> = pairs
+        .into_iter()
+        .filter(|(key, _)| key == "merchants[]")
+        .map(|(_, value)| value)
+        .collect();
+    let options = filter_options(
+        &state,
+        "SELECT DISTINCT m.name FROM merchants m
+         JOIN transactions t ON t.merchant_id = m.id
+         JOIN entries e ON e.entryable_type = 'Transaction' AND e.entryable_id = t.id
+         JOIN accounts a ON a.id = e.account_id
+         WHERE a.family_id = $1 AND (m.family_id IS NULL OR m.family_id = $1)
+         ORDER BY m.name",
+        current.family.id,
+        &selected,
+        (NO_MERCHANT_FILTER_VALUE, t("models.merchant.no_merchant")),
+    )
+    .await?;
+    let body = MerchantFilter { options }
+        .render()
+        .map_err(anyhow::Error::from)?;
+    Ok(HtmlResponse(body).into_response())
+}
+
+#[derive(Template)]
+#[template(path = "transactions/merchant_filter.html")]
+struct MerchantFilter {
+    options: Vec<FilterOption>,
+}
+
+pub async fn clear_filter(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Result<Response, kernel::AppError> {
+    let key = account_search::value(&pairs, "param_key");
+    let selected = account_search::value(&pairs, "param_value");
+    let filters = if let Some(key) = key {
+        let scalar = format!("q[{key}]");
+        let array = format!("{scalar}[]");
+        let stored;
+        let search = if pairs.iter().any(|(key, _)| key.starts_with("q[")) {
+            &pairs
+        } else {
+            stored = remembered_filters(&state, current.session.id).await?;
+            &stored
+        };
+        let kept: Vec<_> = search
+            .iter()
+            .filter(|(field, value)| {
+                field != &scalar
+                    && (field != &array || selected.is_some_and(|selected| selected != value))
+            })
+            .cloned()
+            .collect();
+        Filters::from_pairs(&kept)
+    } else {
+        Filters::from_pairs(&[])
+    };
+    remember_filters(&state, current.session.id, &filters, None).await?;
+    Ok((
+        StatusCode::SEE_OTHER,
+        [(header::LOCATION, href_for(&filters))],
+    )
+        .into_response())
 }
 
 struct AccountOption {
@@ -823,9 +1081,7 @@ struct TypeOption {
 #[template(path = "transactions/index.html")]
 struct IndexView {
     title: String,
-    reconcile_label: String,
     reconcile_options: Vec<FilterOption>,
-    active_accounts_only: bool,
     income_label: String,
     expenses_label: String,
     income_total: String,
@@ -834,19 +1090,10 @@ struct IndexView {
     badges: Vec<Badge>,
     has_filters: bool,
     search_placeholder: String,
-    start_date_label: String,
-    end_date_label: String,
-    accounts_label: String,
-    types_label: String,
-    apply_label: String,
     filter_label: String,
-    amount_filter_label: String,
-    amount_value: String,
-    amount_operators: Vec<FilterOption>,
-    category_label_filter: String,
-    category_options: Vec<FilterOption>,
-    merchant_label_filter: String,
-    merchant_options: Vec<FilterOption>,
+    filter_url: String,
+    search_filters: Vec<(String, String)>,
+    per_page: u32,
     csrf_token: String,
     categories: Vec<Choice>,
     merchants: Vec<Choice>,
@@ -859,6 +1106,7 @@ struct IndexView {
     bulk_name_placeholder: String,
     bulk_date_label: String,
     bulk_save_label: String,
+    bulk_tag_label: String,
     selected_label: String,
     selection_singular_label: String,
     selection_plural_label: String,
@@ -869,11 +1117,7 @@ struct IndexView {
     empty_label: String,
     rows: Vec<TransactionRow>,
     count: u64,
-    accounts: Vec<AccountOption>,
     search: String,
-    start_date: String,
-    end_date: String,
-    type_options: Vec<TypeOption>,
     pagination: Html,
 }
 
@@ -1000,5 +1244,32 @@ pub(crate) fn push_filter_predicates(
         } else {
             qb.push(" AND m.name = ANY(").push_bind(names).push(")");
         }
+    }
+    if !filters.tags.is_empty() {
+        let untagged = feat_taxonomy::models::tag::untagged_filter_value();
+        let names: Vec<_> = filters
+            .tags
+            .iter()
+            .filter(|name| name.as_str() != untagged)
+            .cloned()
+            .collect();
+        // Keep one row per transaction even when it matches multiple selected tags.
+        qb.push(
+            " AND t.id IS NOT NULL AND (EXISTS (SELECT 1 FROM taggings tg
+                 JOIN tags tag ON tag.id = tg.tag_id
+                 WHERE tg.taggable_type = 'Transaction' AND tg.taggable_id = t.id
+                   AND tag.family_id = ",
+        )
+        .push_bind(family_id)
+        .push(" AND tag.name = ANY(")
+        .push_bind(names)
+        .push("))");
+        if filters.tags.iter().any(|name| name == untagged) {
+            qb.push(" OR NOT EXISTS (SELECT 1 FROM taggings tg JOIN tags tag ON tag.id = tg.tag_id
+                     WHERE tg.taggable_type = 'Transaction' AND tg.taggable_id = t.id AND tag.family_id = ")
+                .push_bind(family_id)
+                .push(")");
+        }
+        qb.push(")");
     }
 }

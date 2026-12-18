@@ -126,6 +126,22 @@ impl SignedIn {
             .await
             .unwrap()
     }
+
+    #[allow(dead_code)]
+    pub async fn patch_json(&self, path: &str, data: serde_json::Value) -> Response {
+        self.router
+            .clone()
+            .oneshot(
+                Request::patch(path)
+                    .header(header::COOKIE, &self.cookie)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("x-csrf-token", &self.token)
+                    .body(Body::from(data.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
 }
 
 pub async fn body(response: Response) -> String {

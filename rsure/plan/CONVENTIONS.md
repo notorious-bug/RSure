@@ -74,9 +74,11 @@ pub fn register_hooks(h: &mut kernel::hooks::Hooks) {}       // optional: react 
 ```
 app ─► every crate
 feat-* ─► kernel, ui, analytics, engine-balances (read API only)
-feat-entries ─► feat-transfers (transfer match partial, transfer hint candidates, destroying a deleted leg's transfer)
+feat-accounts ─► feat-transfers (release transfer legs when deleting an account)
+feat-entries ─► feat-transfers (transfer match partial, transfer hint candidates, destroying a deleted leg's transfer), feat-taxonomy (transaction form pickers)
 feat-investments ─► feat-entries (activity feed rows), feat-accounts (account page shell, shared account form), feat-transfers (a deposit or withdrawal trade creates its transfer); dev only: engine-balances
 feat-reports ─► feat-investments (cost basis and holding gains)
+feat-dashboard ─► feat-investments (investment statement with trade-history cost basis)
 feat-loans ─► feat-accounts (account page shell), engine-balances (read API: balance series, facts); dev-only: feat-transfers, feat-entries
 feat-budgets ─► feat-recurring (open bills due for a line's reserved bills), feat-taxonomy (category display names)
 feat-recurring ─► feat-entries (transaction row partials), feat-taxonomy (category badge); dev only: feat-transfers (confirming and unlinking transfers in tests)
