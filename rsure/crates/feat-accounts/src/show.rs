@@ -11,7 +11,7 @@ use chrono::{NaiveDate, Utc};
 use kernel::AppState;
 use kernel::auth::CurrentUser;
 use kernel::auth::flash;
-use kernel::hooks::{AccountContext, AccountTab};
+use kernel::hooks::{AccountChartContext, AccountContext, AccountTab};
 use kernel::models::AccountableType;
 use kernel::periodable::RequestPeriod;
 use ui::ds::alert::Alert;
@@ -50,9 +50,30 @@ pub async fn show(
     let kind = AccountableType::parse(&account.accountable_type);
     let tax_treatment =
         kind.and_then(|kind| accountable::tax_treatment(kind, account.subtype.as_deref()));
-    let tabs: Vec<&AccountTab> = kind
+    let tab_context = AccountContext {
+        family_id: current.family.id,
+        account_id: id,
+        query: params.clone(),
+        user_id: Some(current.user.id),
+        session_id: Some(current.session.id),
+    };
+    let mut tabs: Vec<&AccountTab> = Vec::new();
+    for tab in kind
         .map(|kind| state.hooks.account_tabs(kind))
-        .unwrap_or_default();
+        .unwrap_or_default()
+    {
+        // A failing condition hides the tab rather than failing the page, as a failing tab does.
+        let visible = match tab.is_visible(state.clone(), tab_context.clone()).await {
+            Ok(visible) => visible,
+            Err(error) => {
+                tracing::error!(%error, tab = %tab.key, "account tab visibility failed");
+                false
+            }
+        };
+        if visible {
+            tabs.push(tab);
+        }
+    }
     let requested = params
         .iter()
         .rev()
@@ -125,6 +146,31 @@ pub async fn show(
         .rev()
         .find(|(key, _)| key == "chart_view")
         .map_or("balance", |(_, value)| value.as_str());
+    // A feature crate's own chart body (the loan balance chart) replaces the time-series chart. A
+    // failing renderer leaves the time-series chart, so one feature cannot take the page down.
+    let loan_body = match kind {
+        Some(kind) => {
+            let context = AccountChartContext {
+                family_id: current.family.id,
+                account_id: id,
+                period: requested_period.clone(),
+                today,
+                query: params.clone(),
+            };
+            match state
+                .hooks
+                .render_account_chart_body(state.clone(), kind, context)
+                .await
+            {
+                Ok(body) => body,
+                Err(error) => {
+                    tracing::error!(%error, "account chart body failed");
+                    None
+                }
+            }
+        }
+        None => None,
+    };
     let chart = chart::build(
         &state.db,
         chart::Request {
@@ -137,7 +183,8 @@ pub async fn show(
             family_currency: current.family.currency.as_deref(),
         },
     )
-    .await?;
+    .await?
+    .with_body(loan_body);
 
     let view = ShowView {
         stream: kernel::events::turbo_stream_source(

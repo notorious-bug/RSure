@@ -2,10 +2,19 @@
 
 use kernel::AppState;
 
+pub mod engine;
+pub mod helpers;
+pub mod loan;
+pub mod rate_changes;
+pub mod store;
+pub mod web;
+
 pub fn routes() -> axum::Router<AppState> {
-    axum::Router::new()
+    web::routes()
 }
 
 pub fn register_jobs(_registry: &mut kernel::jobs::Registry) {}
 
-pub fn register_hooks(_hooks: &mut kernel::hooks::Hooks) {}
+pub fn register_hooks(hooks: &mut kernel::hooks::Hooks) {
+    web::register_hooks(hooks);
+}

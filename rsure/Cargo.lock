@@ -1087,9 +1087,30 @@ dependencies = [
 name = "feat-loans"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "axum",
+ "axum-extra",
+ "chrono",
+ "engine-balances",
+ "feat-accounts",
+ "feat-entries",
+ "feat-transfers",
+ "insta",
  "kernel",
+ "rust_decimal",
+ "rust_decimal_macros",
+ "scraper",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "sha2 0.11.3",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "tower",
+ "tracing",
  "ui",
+ "uuid",
 ]
 
 [[package]]

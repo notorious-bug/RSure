@@ -107,6 +107,7 @@ pub fn values_from(fields: &Fields) -> FormValues {
             .to_string(),
         // The investments crate sets its own fields on the values it re-renders.
         investment: None,
+        loan_section: None,
     }
 }
 
