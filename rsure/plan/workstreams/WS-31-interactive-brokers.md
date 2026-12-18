@@ -5,7 +5,7 @@
 | Wave | 4: first post-v1 integration after market data (planned only, not started) |
 | Hard deps | WS-30 (provider conventions, HTTP client, rate limits, cron, Hosting settings page, price importer), WS-24 (securities, holdings engine, trades), WS-12 (balance sync and `HoldingsMaterializer` hook), WS-10 (account creation and account page) |
 | Owns | `crates/provider-core/` (new, shared by every later provider), `crates/feat-ibkr/` (new), `locales/ibkr_items/`, `locales/providers/` (IBKR panel parts), `static/js/controllers/providers/`, `tools/parity/src/checks/ws31.rs`, migrations named `*_ws31_*` |
-| Status | Plan only. Based on Sure `6cc5d94` (the pinned reference) and upstream `fcdf6bb7c` (2026-12-18). |
+| Status | Phase A (`provider-core`) built: debug log, encrypted provider columns, account links and unlinking, sync stats, and the import adapter's `import_transaction`, `import_trade`, `import_holding` and `update_balance`. The Providers settings shell and the accounts-page card move to Phase B, which needs WS-30. Plan based on Sure `6cc5d94` and upstream `fcdf6bb7c` (2026-12-18). |
 
 ## Goal
 
