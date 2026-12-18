@@ -21,6 +21,8 @@ fn redacted() -> insta::Settings {
     settings.add_filter(r"dialog-title-[0-9a-f]+", "dialog-title-[id]");
     settings.add_filter(r"popover-[0-9a-f]+", "popover-[id]");
     settings.add_filter(r"tabs-\d+", "tabs-[id]");
+    // A picker's menu id ends in a process-wide counter, so it depends on which test renders first.
+    settings.add_filter(r"(tag_select_\w+?)__\d+", "${1}__[id]");
     settings
 }
 
