@@ -1,9 +1,9 @@
 //! `Holding::TradeCalculatorHelpers`: a trade's price and fee in the account's currency, and the
 //! manual lot costs the user set.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
-use chrono::NaiveDate;
+use chrono::{NaiveDate, NaiveDateTime};
 use kernel::db::Db;
 use kernel::models::Trade;
 use kernel::money::Money;
@@ -144,4 +144,82 @@ mod tests {
         assert!(!internal_movement(Some("Exchange")));
         assert!(!internal_movement(None));
     }
+}
+
+/// `ManualCostBasis`: a per-share figure the user locked, and the units it was set for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ManualCostBasis {
+    pub security_id: Uuid,
+    pub date: NaiveDate,
+    /// In the account's currency, as the lot books count.
+    pub cost: Decimal,
+    /// The units the figure was set for; `None` means every unit held.
+    pub qty: Option<Decimal>,
+    pub locked_at: Option<NaiveDateTime>,
+}
+
+/// The locked figures by security and date.
+pub type ManualCostBases = HashMap<Uuid, BTreeMap<NaiveDate, ManualCostBasis>>;
+
+/// `manual_cost_bases`: the per-share figures the user locked on this account's holdings, by
+/// security and date. Each is the basis of the units held at the end of its date, up to the
+/// quantity it was set for, so the calculators restate the position there and roll later trades
+/// forward from it. Rows a lock was only carried onto are not the user's statement and are left
+/// out. The figure is the one the user stated (`cost_basis_locked_unit_cost`), not the blend the
+/// lock row may show; a lock without one reads `cost_basis`. A figure with no rate for its day is
+/// left out, rather than read as the account's currency. Account-currency rows sort last, so on a
+/// date locked in two currencies they win.
+pub async fn load_manual_cost_bases_in(
+    conn: &mut PgConnection,
+    account: &AccountCtx,
+    rates: &RateBook,
+    security_ids: Option<&[Uuid]>,
+) -> sqlx::Result<ManualCostBases> {
+    type Row = (
+        Uuid,
+        NaiveDate,
+        Decimal,
+        String,
+        Option<Decimal>,
+        Option<NaiveDateTime>,
+    );
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT security_id, date, COALESCE(cost_basis_locked_unit_cost, cost_basis), currency, \
+           cost_basis_locked_qty, cost_basis_locked_at \
+         FROM holdings \
+         WHERE account_id = $1 AND cost_basis_locked AND NOT cost_basis_carried \
+           AND COALESCE(cost_basis_locked_unit_cost, cost_basis) IS NOT NULL \
+           AND ($3::uuid[] IS NULL OR security_id = ANY($3)) \
+         ORDER BY (currency = $2), date",
+    )
+    .bind(account.id)
+    .bind(&account.currency)
+    .bind(security_ids)
+    .fetch_all(conn)
+    .await?;
+
+    let mut bases = ManualCostBases::new();
+    for (security_id, date, cost, currency, qty, locked_at) in rows {
+        let converted = if currency == account.currency {
+            Some(cost)
+        } else {
+            rates
+                .exchange(Money::new(cost, &currency), &account.currency, date, None)
+                .ok()
+                .map(|money| money.amount())
+        };
+        if let Some(cost) = converted {
+            bases.entry(security_id).or_default().insert(
+                date,
+                ManualCostBasis {
+                    security_id,
+                    date,
+                    cost,
+                    qty,
+                    locked_at,
+                },
+            );
+        }
+    }
+    Ok(bases)
 }

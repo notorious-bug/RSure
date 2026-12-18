@@ -36,7 +36,7 @@ use uuid::Uuid;
 use crate::engine::split::{self, QTY_SCALE, Ratio};
 
 /// How late a lot was entered: higher is later, and no rank sorts first.
-pub type LotRank = dyn Fn(&Lot) -> Option<i64>;
+pub type LotRank<'a> = dyn Fn(&Lot) -> Option<i64> + 'a;
 
 /// The cost-basis method stored on `accounts.cost_basis_method`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -321,7 +321,7 @@ impl LotBook {
         unit_cost: Decimal,
         held_qty: Decimal,
         covered_qty: Option<Decimal>,
-        entered: Option<&LotRank>,
+        entered: Option<&LotRank<'_>>,
     ) {
         self.require_lots();
         let held = held_qty;

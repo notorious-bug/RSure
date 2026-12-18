@@ -78,6 +78,7 @@ where
             let trades = inputs.cache.get_trades(Some(date));
             let opening = self.apply_splits(&current, date);
             let next = self.apply_trades(&opening, &trades);
+            self.apply_manual_cost_bases(&next, date);
             holdings.extend(self.build_holdings(&next, date, observe));
             current = next;
             date = match date.succ_opt() {
@@ -185,6 +186,27 @@ where
         }
 
         portfolio
+    }
+
+    /// A figure the user locked for a date is the basis of the units held at the end of it,
+    /// including transferred-in units nothing else could cost. The position is unknown again
+    /// only while a lot of unknown cost that entered after the figure is still held.
+    fn apply_manual_cost_bases(&mut self, portfolio: &Portfolio, date: NaiveDate) {
+        let inputs = self.inputs;
+        for (security_id, by_date) in &inputs.manual_cost_bases {
+            let Some(lock) = by_date.get(&date) else {
+                continue;
+            };
+            let qty = quantity_of(portfolio, *security_id);
+            if qty <= ZERO {
+                continue;
+            }
+            let book = self.book(*security_id);
+            inputs.restate_at_manual_cost_basis(book, lock, qty);
+            if book.open_lots().iter().all(|lot| lot.unit_cost.is_some()) {
+                self.transferred.remove(security_id);
+            }
+        }
     }
 
     fn build_holdings(
