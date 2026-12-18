@@ -3,7 +3,7 @@
 A single-user rewrite of the parts of [Sure](https://github.com/we-promise/sure) you use, for a home server: one Rust binary on top of the PostgreSQL database Sure already uses.
 Same UI and design as Sure. **No AI anywhere.** Bank and market-data integrations come later.
 
-Source of truth for behaviour: the Ruby app at the root of this repository, which is Sure `main` at commit `6cc5d94` (2026-12-07). Every workstream file lists the exact Sure files and tests it ports. Those paths are relative to the repository root.
+Source of truth for behaviour: the Ruby app at the root of this repository, which is Sure `main` at commit `6cc5d94` (2026-12-07). The Rails reference at the repository root has since been mirrored to Sure `fcdf6bb7c` (2026-12-18). The Rust code still matches `6cc5d94` until the ports in [UPSTREAM-SYNC.md](UPSTREAM-SYNC.md) land; the pin above moves only when both sides match. Every workstream file lists the exact Sure files and tests it ports. Those paths are relative to the repository root.
 
 ## Read in this order
 
