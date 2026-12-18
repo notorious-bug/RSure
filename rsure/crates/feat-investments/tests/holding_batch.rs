@@ -521,9 +521,79 @@ async fn a_costed_lot_in_a_holding_of_another_currency_with_no_rate_for_its_day_
 
 /// Sure: test/models/holding_test.rb: "the batch answers a fifo holding from its open lots, in a fixed number of queries"
 #[tokio::test]
-#[ignore = "PENDING-MATERIALIZER: calls Holding::Materializer (W5, engine/materializer.rs) to store the holdings and lots"]
 async fn the_batch_answers_a_fifo_holding_from_its_open_lots_in_a_fixed_number_of_queries() {
-    todo!("PENDING-MATERIALIZER")
+    let s = setup().await;
+    set_cost_basis_method(&s.db, s.account, "fifo").await;
+
+    // The fallback is for a position with no stored cost, as a provider's often is; the
+    // materializer stores one, so take it away.
+    let queries_for = |count: usize| {
+        let s = &s;
+        async move {
+            let mut ids = Vec::new();
+            for i in 0..count {
+                let ticker = format!("FIFO{count}{i}");
+                let prices: Vec<_> = (0..=3).map(|d| (days_ago(d), dec!(30))).collect();
+                let security = create_priced_security(&s.db, &ticker, &prices).await;
+                trade(&s.db, s.account, security, 10, days_ago(3), "10").await;
+                trade(&s.db, s.account, security, 10, days_ago(2), "20").await;
+                trade(&s.db, s.account, security, -10, days_ago(1), "30").await;
+                feat_investments::engine::materializer::materialize_holdings(
+                    &s.db,
+                    s.account,
+                    feat_investments::engine::materializer::Strategy::Forward,
+                    today(),
+                    Some(&[security]),
+                )
+                .await
+                .unwrap();
+                let id: Uuid = sqlx::query_scalar(
+                    "SELECT id FROM holdings WHERE account_id = $1 AND security_id = $2 \
+                     ORDER BY date DESC LIMIT 1",
+                )
+                .bind(s.account)
+                .bind(security)
+                .fetch_one(&*s.db)
+                .await
+                .unwrap();
+                sqlx::query("UPDATE holdings SET cost_basis = NULL WHERE id = $1")
+                    .bind(id)
+                    .execute(&*s.db)
+                    .await
+                    .unwrap();
+                ids.push(id);
+            }
+            let mut batch = Vec::new();
+            for id in &ids {
+                batch.push(find(&s.db, *id).await);
+            }
+
+            let (result, statements) = queries(preload_avg_costs(&s.db, &mut batch)).await;
+            result.unwrap();
+            for (holding, id) in batch.iter_mut().zip(&ids) {
+                assert_eq!(
+                    Some(dec!(20)),
+                    holding.avg_cost(&s.db).await.unwrap().map(|m| m.amount()),
+                    "the batch's figure for {id}"
+                );
+                assert_eq!(
+                    Some(dec!(20)),
+                    find(&s.db, *id)
+                        .await
+                        .avg_cost(&s.db)
+                        .await
+                        .unwrap()
+                        .map(|m| m.amount()),
+                    "#avg_cost for {id}"
+                );
+            }
+            statements.len()
+        }
+    };
+
+    let one = queries_for(1).await;
+    let three = queries_for(3).await;
+    assert_eq!(one, three);
 }
 
 /// Sure: test/models/holding_test.rb: "the batch answers a fifo holding whose row predates its trades"
@@ -581,9 +651,47 @@ async fn the_batch_answers_a_fifo_holding_whose_row_predates_its_trades() {
 
 /// Sure: test/models/holding_test.rb: "a fifo holding gives no cost just before a sale"
 #[tokio::test]
-#[ignore = "PENDING-MATERIALIZER: calls Holding::Materializer (W5, engine/materializer.rs) to store the holding and its lots"]
 async fn a_fifo_holding_gives_no_cost_just_before_a_sale() {
-    todo!("PENDING-MATERIALIZER")
+    let s = setup().await;
+    set_cost_basis_method(&s.db, s.account, "fifo").await;
+    let security = create_priced_security(&s.db, "FIFOB", &[(today(), dec!(30))]).await;
+    trade(&s.db, s.account, security, 10, days_ago(3), "10").await;
+    trade(&s.db, s.account, security, 10, days_ago(2), "20").await;
+    let sale = trade(&s.db, s.account, security, -10, days_ago(1), "30").await;
+    feat_investments::engine::materializer::materialize_holdings(
+        &s.db,
+        s.account,
+        feat_investments::engine::materializer::Strategy::Forward,
+        today(),
+        None,
+    )
+    .await
+    .unwrap();
+    let id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM holdings WHERE account_id = $1 AND security_id = $2 \
+         ORDER BY date DESC LIMIT 1",
+    )
+    .bind(s.account)
+    .bind(security)
+    .fetch_one(&*s.db)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE holdings SET cost_basis = NULL WHERE id = $1")
+        .bind(id)
+        .execute(&*s.db)
+        .await
+        .unwrap();
+    let mut holding = find(&s.db, id).await;
+
+    assert_eq!(
+        Some(dec!(20)),
+        holding.avg_cost(&s.db).await.unwrap().map(|m| m.amount()),
+        "the open lots answer for the position as it stands"
+    );
+    assert_eq!(
+        None,
+        holding.avg_cost_before(&s.db, sale.entry_id).await.unwrap()
+    );
 }
 
 /// Sure: test/models/holding_test.rb: "the batch leaves a stored cost basis alone and does not query for it"

@@ -1,4 +1,4 @@
-﻿//! Port of test/models/holding_test.rb, first part: weights, the average-cost fallback from trades,
+//! Port of test/models/holding_test.rb, first part: weights, the average-cost fallback from trades,
 //! its currency rules, and the remembered answers. Each test keeps Sure's setup, values and
 //! assertions, in Sure's order.
 
@@ -433,9 +433,35 @@ async fn the_fallback_converts_a_purchase_at_the_rate_it_carries_when_the_table_
 
 /// Sure: test/models/holding_test.rb: "the fallback converts a purchase at a rate it carries as a string"
 #[tokio::test]
-#[ignore = "PENDING-TRADE: Sure asserts `entry.entryable.reload.valid?` first, which is Trade's validation; the Trade model is ported by another worker"]
 async fn the_fallback_converts_a_purchase_at_a_rate_it_carries_as_a_string() {
-    todo!("PENDING-TRADE: needs Trade#valid?")
+    // Trade#exchange_rate= stores a number, but a rate written to `extra` directly stays a string,
+    // and Trade and Money#exchange_to both accept it.
+    let mut s = setup().await;
+    let entry = trade_in(
+        &s.db,
+        s.account,
+        s.amzn.row.security_id,
+        10,
+        days_ago(1),
+        "212.00",
+        "CAD",
+        "0",
+    )
+    .await;
+    set_trade_extra_json(&s.db, entry.entry_id, r#"{"exchange_rate": "1.25"}"#).await;
+
+    let extra: serde_json::Value = sqlx::query_scalar(
+        "SELECT t.extra FROM trades t JOIN entries e ON e.entryable_id = t.id WHERE e.id = $1",
+    )
+    .bind(entry.entry_id)
+    .fetch_one(&*s.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        Ok(()),
+        feat_investments::trade::validate_exchange_rate(&extra)
+    );
+    assert_eq!(Some(usd("265")), s.amzn.avg_cost(&s.db).await.unwrap());
 }
 
 /// Sure: test/models/holding_test.rb: "the fallback carries a foreign-currency holding's cost in its own currency"
