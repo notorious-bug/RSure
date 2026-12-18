@@ -155,6 +155,7 @@ pub struct HoldingSpec {
     pub cost_basis: Option<Decimal>,
     pub cost_basis_source: Option<String>,
     pub cost_basis_locked: bool,
+    pub cost_basis_carried: bool,
     pub account_provider: Option<Uuid>,
 }
 
@@ -179,6 +180,7 @@ impl HoldingSpec {
             cost_basis: None,
             cost_basis_source: None,
             cost_basis_locked: false,
+            cost_basis_carried: false,
             account_provider: None,
         }
     }
@@ -193,14 +195,22 @@ impl HoldingSpec {
         self.cost_basis_locked = true;
         self
     }
+
+    /// A lock carried onto this row from an earlier one (`cost_basis_carried: true`).
+    pub fn carried(mut self) -> HoldingSpec {
+        self.cost_basis_locked = true;
+        self.cost_basis_carried = true;
+        self
+    }
 }
 
 /// `account.holdings.create!(...)`.
 pub async fn insert_holding(db: &Db, spec: &HoldingSpec) -> Uuid {
     sqlx::query_scalar(
         "INSERT INTO holdings (account_id, security_id, date, qty, price, amount, currency, \
-           cost_basis, cost_basis_source, cost_basis_locked, account_provider_id, created_at, updated_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now(), now()) RETURNING id",
+           cost_basis, cost_basis_source, cost_basis_locked, account_provider_id, cost_basis_carried, \
+           created_at, updated_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now(), now()) RETURNING id",
     )
     .bind(spec.account)
     .bind(spec.security)
@@ -213,6 +223,7 @@ pub async fn insert_holding(db: &Db, spec: &HoldingSpec) -> Uuid {
     .bind(&spec.cost_basis_source)
     .bind(spec.cost_basis_locked)
     .bind(spec.account_provider)
+    .bind(spec.cost_basis_carried)
     .fetch_one(db)
     .await
     .unwrap()

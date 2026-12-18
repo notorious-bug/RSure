@@ -7,9 +7,9 @@ use sqlx::postgres::PgPoolOptions;
 pub type Db = sqlx::PgPool;
 
 /// The `schema_migrations` version of Sure at the commit RSure's baseline was dumped from.
-pub const SURE_SCHEMA_VERSION: &str = "20261205005000";
+pub const SURE_SCHEMA_VERSION: &str = "20261209100000";
 
-const BASELINE: &str = include_str!("../../../schema/sure_6cc5d94.sql");
+const BASELINE: &str = include_str!("../../../schema/sure_fcdf6bb.sql");
 
 pub static MIGRATOR: Migrator = sqlx::migrate!("../../migrations");
 

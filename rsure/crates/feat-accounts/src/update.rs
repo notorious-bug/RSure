@@ -22,6 +22,9 @@ pub struct AccountEdit {
     pub balance: Option<Decimal>,
     pub subtype: Option<String>,
     pub notes: Option<String>,
+    /// The form did not submit `notes`, so the stored notes stay as they are (Sure's update assigns
+    /// only the attributes it receives).
+    pub keep_notes: bool,
     pub institution_name: Option<String>,
     pub institution_domain: Option<String>,
     pub exclude_from_reports: bool,
@@ -43,6 +46,40 @@ pub enum Outcome {
     NotFound,
     /// The purchase date was refused and nothing was written; the message is the reason.
     PurchaseDate(String),
+    /// The accountable's own write refused the edit and nothing was written; the message is the reason.
+    AccountableRefused(String),
+}
+
+/// What an accountable's own write decided inside the account edit's transaction.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AccountableOutcome {
+    /// Written. `sync` asks for an account sync even when the edit changed no balance.
+    Written { sync: bool },
+    /// Refused: the whole edit rolls back, and the message is the reason.
+    Refused(String),
+}
+
+/// An accountable's own columns, written in the same transaction as the account edit, after the
+/// account row is locked. Sure's loans hold one lock across the account and loan writes.
+pub trait AccountableWrite: Send {
+    fn write(
+        self,
+        conn: &mut PgConnection,
+        accountable_id: Uuid,
+    ) -> impl std::future::Future<Output = anyhow::Result<AccountableOutcome>> + Send;
+}
+
+/// The accountables whose columns the shared edit writes itself: every edit requests a sync.
+pub struct NoAccountableWrite;
+
+impl AccountableWrite for NoAccountableWrite {
+    async fn write(
+        self,
+        _conn: &mut PgConnection,
+        _accountable_id: Uuid,
+    ) -> anyhow::Result<AccountableOutcome> {
+        Ok(AccountableOutcome::Written { sync: true })
+    }
 }
 
 /// The columns of a property's own row (Sure's `properties` table).
@@ -175,6 +212,30 @@ pub async fn update_account(
     today: NaiveDate,
     edit: AccountEdit,
 ) -> anyhow::Result<Outcome> {
+    update_account_with(
+        state,
+        family_id,
+        account_id,
+        kind,
+        today,
+        edit,
+        NoAccountableWrite,
+    )
+    .await
+}
+
+/// [`update_account`] with the accountable's own write run in the same transaction, once the account
+/// row is locked, so one lock covers both writes. A sync is requested when the edit wrote a balance
+/// or the accountable asks for one.
+pub async fn update_account_with(
+    state: &AppState,
+    family_id: Uuid,
+    account_id: Uuid,
+    kind: AccountableType,
+    today: NaiveDate,
+    edit: AccountEdit,
+    accountable: impl AccountableWrite,
+) -> anyhow::Result<Outcome> {
     let now = Utc::now().naive_utc();
     let mut tx = state.db.begin().await?;
 
@@ -192,7 +253,7 @@ pub async fn update_account(
 
     sqlx::query(
         "UPDATE accounts \
-            SET name = $3, notes = $4, institution_name = $5, institution_domain = $6, \
+            SET name = $3, notes = CASE WHEN $10 THEN notes ELSE $4 END, institution_name = $5, institution_domain = $6, \
                 exclude_from_reports = $7, updated_at = $8, currency = COALESCE($9, currency) \
           WHERE family_id = $1 AND id = $2",
     )
@@ -205,6 +266,7 @@ pub async fn update_account(
     .bind(edit.exclude_from_reports)
     .bind(now)
     .bind(edit.currency.as_deref())
+    .bind(edit.keep_notes)
     .execute(&mut *tx)
     .await?;
 
@@ -217,6 +279,16 @@ pub async fn update_account(
     .bind(now)
     .execute(&mut *tx)
     .await?;
+
+    let sync = match accountable.write(&mut tx, accountable_id).await? {
+        AccountableOutcome::Written { sync } => sync,
+        AccountableOutcome::Refused(message) => {
+            // Rolled back now, not when the transaction is dropped, so the locks are free before the
+            // refusal's page is built.
+            tx.rollback().await?;
+            return Ok(Outcome::AccountableRefused(message));
+        }
+    };
 
     if let Some(columns) = &edit.property {
         write_property_columns(&mut tx, accountable_id, columns, now).await?;
@@ -258,7 +330,9 @@ pub async fn update_account(
         }
     }
 
-    kernel::sync::request_in(&mut tx, account_id, None, now).await?;
+    if sync || written.is_some() {
+        kernel::sync::request_in(&mut tx, account_id, None, now).await?;
+    }
     tx.commit().await?;
 
     if let Some(written) = written {

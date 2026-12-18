@@ -53,6 +53,8 @@ pub enum Invalid {
     StatementDay(String),
     /// A purchase date the account refuses, with the reason.
     PurchaseDate(String),
+    /// A reason the accountable's own write refused the edit.
+    Accountable(String),
 }
 
 /// Rails' full message for a failed validation: the attribute's name, then the message

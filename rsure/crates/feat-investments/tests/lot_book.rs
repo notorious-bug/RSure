@@ -4,8 +4,9 @@
 //! are not ported here (see the worker report, PENDING-CALCULATORS).
 
 use chrono::NaiveDate;
-use feat_investments::engine::lot_book::{CostBasisMethod, LotBook};
+use feat_investments::engine::lot_book::{CostBasisMethod, LotBook, OPENING_RESIDUAL_BOUND};
 use feat_investments::engine::split::{QTY_SCALE, Ratio, scale};
+use kernel::money::round;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use uuid::Uuid;
@@ -171,7 +172,15 @@ fn assert_average_matches_tracker(steps: &[Step]) {
         match reference.average_cost() {
             None => assert_eq!(book.average_cost(), None, "step {index} ({op})"),
             Some(expected) => {
-                assert_eq!(book.average_cost(), Some(expected), "step {index} ({op})")
+                // The tracker restates the cost at every sale, which drifts from the average
+                // beyond the 30th digit; the book keeps the average a sale leaves unchanged.
+                let actual = book
+                    .average_cost()
+                    .unwrap_or_else(|| panic!("step {index} ({op}): no average"));
+                assert!(
+                    (actual - expected).abs() <= dec!(0.000000000000000001),
+                    "step {index} ({op}): {actual} against {expected}"
+                );
             }
         }
     }
@@ -572,4 +581,304 @@ fn an_uncovered_sale_leaves_a_shortfall_that_the_next_acquisition_fills_before_a
         Some(dec!(12)),
         "the filled units carry the filling trade's cost"
     );
+}
+
+fn restated(book: &LotBook) -> Vec<(Option<Uuid>, Decimal, Option<Decimal>)> {
+    book.lots()
+        .iter()
+        .map(|lot| (lot.source_id, lot.qty, lot.unit_cost))
+        .collect()
+}
+
+/// Sure: test/models/holding/lot_book_test.rb: "a user's figure sets the cost of every open lot, a transfer lot included"
+#[test]
+fn a_user_s_figure_sets_the_cost_of_every_open_lot_a_transfer_lot_included() {
+    let mut book = LotBook::new(CostBasisMethod::Average);
+    book.apply(Some(dec!(100)), Some(dec!(1)), sid("buy"), None, None);
+    book.add_unknown(Some(dec!(1)), sid("transfer"), None);
+
+    book.restate(dec!(150), dec!(2), None, None);
+
+    assert_eq!(
+        vec![
+            (sid("buy"), dec!(1), Some(dec!(150))),
+            (sid("transfer"), dec!(1), Some(dec!(150)))
+        ],
+        restated(&book)
+    );
+    assert_eq!(Some(dec!(150)), book.average_cost());
+}
+
+/// Sure: test/models/holding/lot_book_test.rb: "units beyond a user's figure keep the cost of the latest entered lots"
+#[test]
+fn units_beyond_a_user_s_figure_keep_the_cost_of_the_latest_entered_lots() {
+    let mut book = LotBook::new(CostBasisMethod::Average);
+    book.apply(
+        Some(dec!(100)),
+        Some(dec!(1)),
+        sid("entered-later"),
+        None,
+        None,
+    );
+    book.apply(
+        Some(dec!(200)),
+        Some(dec!(1)),
+        sid("entered-first"),
+        None,
+        None,
+    );
+    let first = sid("entered-first");
+    let later = sid("entered-later");
+    let entered = move |lot: &feat_investments::engine::lot_book::Lot| {
+        if lot.source_id == first {
+            Some(0)
+        } else if lot.source_id == later {
+            Some(1)
+        } else {
+            None
+        }
+    };
+
+    book.restate(dec!(150), dec!(2), Some(dec!(1)), Some(&entered));
+
+    assert_eq!(
+        vec![
+            (sid("entered-later"), dec!(1), Some(dec!(100))),
+            (sid("entered-first"), dec!(1), Some(dec!(150)))
+        ],
+        restated(&book)
+    );
+    assert_eq!(
+        Some(dec!(125)),
+        book.average_cost(),
+        "(150 x 1 + 100 x 1) / 2"
+    );
+}
+
+/// Sure: test/models/holding/lot_book_test.rb: "a lot of unknown cost beyond a user's figure leaves the average unknown"
+#[test]
+fn a_lot_of_unknown_cost_beyond_a_user_s_figure_leaves_the_average_unknown() {
+    let mut book = LotBook::new(CostBasisMethod::Average);
+    book.apply(Some(dec!(200)), Some(dec!(1)), sid("buy"), None, None);
+    book.add_unknown(Some(dec!(1)), sid("transfer"), None);
+    let buy = sid("buy");
+    let transfer = sid("transfer");
+    let entered = move |lot: &feat_investments::engine::lot_book::Lot| {
+        if lot.source_id == buy {
+            Some(0)
+        } else if lot.source_id == transfer {
+            Some(1)
+        } else {
+            None
+        }
+    };
+
+    book.restate(dec!(150), dec!(2), Some(dec!(1)), Some(&entered));
+
+    assert_eq!(None, book.average_cost());
+}
+
+/// Sure: test/models/holding/lot_book_test.rb: "units beyond a user's figure come from the latest of equally ranked lots"
+#[test]
+fn units_beyond_a_user_s_figure_come_from_the_latest_of_equally_ranked_lots() {
+    let ranks = [1, 2, 1, 2, 2, 0, 1, 2, 2, 2, 1, 0, 0, 0, 1, 0, 2];
+    let mut book = LotBook::new(CostBasisMethod::Average);
+    for index in 0..ranks.len() {
+        book.apply(
+            Some(Decimal::from(index + 1)),
+            Some(dec!(1)),
+            sid(index),
+            None,
+            None,
+        );
+    }
+    let ids: Vec<Option<Uuid>> = (0..ranks.len()).map(sid).collect();
+    let entered = move |lot: &feat_investments::engine::lot_book::Lot| {
+        ids.iter()
+            .position(|id| *id == lot.source_id)
+            .map(|index| ranks[index])
+    };
+
+    book.restate(
+        dec!(100),
+        Decimal::from(ranks.len()),
+        Some(Decimal::from(ranks.len() - 1)),
+        Some(&entered),
+    );
+
+    let mut expected = vec![Some(dec!(100)); 16];
+    expected.push(Some(dec!(17)));
+    assert_eq!(
+        expected,
+        unit_costs(&book),
+        "the last rank-2 lot in the book keeps its cost"
+    );
+}
+
+/// Sure: test/models/holding/lot_book_test.rb: "a user's figure covers units held beyond the lots"
+#[test]
+fn a_user_s_figure_covers_units_held_beyond_the_lots() {
+    let mut book = LotBook::new(CostBasisMethod::Average);
+    book.apply(Some(dec!(200)), Some(dec!(1)), sid("buy"), None, None);
+
+    book.restate(dec!(150), dec!(3), None, None);
+    book.apply(Some(dec!(190)), Some(dec!(1)), sid("later"), None, None);
+
+    assert_eq!(
+        Some(dec!(160)),
+        book.average_cost(),
+        "(150 x 3 + 190 x 1) / 4"
+    );
+}
+
+/// Sure: test/models/holding/lot_book_test.rb: "a book without lots refuses to answer from lots"
+#[test]
+fn a_book_without_lots_refuses_to_answer_from_lots() {
+    let mut book = LotBook::without_lots();
+    book.apply(Some(dec!(10)), Some(dec!(10)), sid("buy"), None, None);
+    book.add_unknown(Some(dec!(5)), sid("transfer"), None);
+
+    let refuses = |action: &dyn Fn(&mut LotBook)| {
+        let mut probe = book.clone();
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| action(&mut probe))).is_err()
+    };
+    assert!(refuses(&|b| {
+        b.lots();
+    }));
+    assert!(refuses(&|b| {
+        let _ = b.ledger().count();
+    }));
+    assert!(refuses(&|b| {
+        b.unknown_cost();
+    }));
+    assert!(refuses(&|b| b.restate(dec!(12), dec!(15), None, None)));
+    assert!(refuses(
+        &|b| b.settle_opening(dec!(15), OPENING_RESIDUAL_BOUND)
+    ));
+    assert_eq!(dec!(15), book.open_qty());
+    assert_eq!(Some(dec!(10)), book.average_cost());
+}
+
+/// Sure: test/models/holding/lot_book_test.rb: "a sale leaves the average as it stood and the cost's precision bounded"
+#[test]
+fn a_sale_leaves_the_average_as_it_stood() {
+    let mut book = LotBook::without_lots();
+    book.apply(Some(dec!(10)), Some(dec!(3)), None, None, None);
+    book.apply(Some(dec!(11)), Some(dec!(4)), None, None, None);
+    let average = book.average_cost();
+
+    book.apply(None, Some(dec!(-1)), None, None, None);
+    book.apply(None, Some(dec!(-0.7)), None, None, None);
+    assert_eq!(average, book.average_cost());
+
+    for step in 0..2_000 {
+        book.apply(
+            Some(Decimal::from(10 + step % 7)),
+            Some(dec!(3)),
+            None,
+            None,
+            None,
+        );
+        let sale = round(book.open_qty() / dec!(7), 8);
+        book.apply(None, Some(-sale), None, None, None);
+    }
+    let figure = book.average_cost().expect("an average is held");
+    assert!(
+        figure.scale() <= 28,
+        "the cost stays within the decimal's own precision"
+    );
+}
+
+/// Sure: test/models/holding/lot_book_test.rb: "a position of a few units of 10^-18 keeps its cost across a sale"
+#[test]
+fn a_position_of_a_few_units_of_ten_to_the_minus_eighteen_keeps_its_cost_across_a_sale() {
+    let tiny = dec!(0.000000000000000001);
+    for mut book in [
+        LotBook::new(CostBasisMethod::Average),
+        LotBook::without_lots(),
+    ] {
+        book.apply(Some(dec!(0.1)), Some(tiny * dec!(2)), None, None, None);
+        book.apply(None, Some(-tiny), None, None, None);
+        book.apply(Some(dec!(0.1)), Some(tiny), None, None, None);
+        assert_eq!(Some(dec!(0.1)), book.average_cost());
+
+        book.apply(None, Some(-tiny), None, None, None);
+        book.split(ratio(2, 1));
+        assert_eq!(Some(dec!(0.05)), book.average_cost());
+    }
+}
+
+/// Sure: test/models/holding/lot_book_test.rb: "a book without lots gives the same figures as one with lots at every step"
+/// (a deterministic pseudo-random walk instead of Ruby's seeded `Random`)
+#[test]
+fn a_book_without_lots_gives_the_same_figures_as_one_with_lots_at_every_step() {
+    let ratios = [
+        ratio(2, 1),
+        ratio(1, 3),
+        ratio(3, 2),
+        ratio(1, 7),
+        ratio(10, 1),
+    ];
+    let mut seed: u64 = 20261211;
+    let mut next = move |bound: u64| {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) % bound
+    };
+
+    for sequence in 0..200 {
+        let mut with_lots = LotBook::new(CostBasisMethod::Average);
+        let mut without_lots = LotBook::without_lots();
+
+        for step in 0..40u64 {
+            let label = format!("sequence {sequence}, step {step}");
+            match next(10) {
+                0..=3 => {
+                    let price = if next(20) == 0 {
+                        None
+                    } else {
+                        Some(Decimal::from(next(1_000_000) + 1) / dec!(100))
+                    };
+                    let qty = Decimal::from(next(1_000_000) + 1) / dec!(10000);
+                    for book in [&mut with_lots, &mut without_lots] {
+                        book.apply(price, Some(qty), sid(step), None, None);
+                    }
+                }
+                4 => {
+                    let qty = Decimal::from(next(100_000) + 1) / dec!(1000);
+                    for book in [&mut with_lots, &mut without_lots] {
+                        book.add_unknown(Some(qty), sid(step), None);
+                    }
+                }
+                5..=8 => {
+                    let held = with_lots.open_qty();
+                    let qty = if next(4) == 0 || held.is_zero() {
+                        dec!(0.333333333333333333) * Decimal::from(next(5) + 1)
+                    } else {
+                        let sale = round(held * Decimal::from(next(120) + 1) / dec!(100), 8);
+                        if sale.is_zero() { held } else { sale }
+                    };
+                    for book in [&mut with_lots, &mut without_lots] {
+                        book.apply(None, Some(-qty), None, None, None);
+                    }
+                }
+                _ => {
+                    let ratio = ratios[next(ratios.len() as u64) as usize];
+                    for book in [&mut with_lots, &mut without_lots] {
+                        book.split(ratio);
+                    }
+                }
+            }
+
+            assert_eq!(with_lots.open_qty(), without_lots.open_qty(), "{label}");
+            assert_eq!(with_lots.shortfall(), without_lots.shortfall(), "{label}");
+            assert_eq!(with_lots.unpriced(), without_lots.unpriced(), "{label}");
+            assert_eq!(
+                with_lots.average_cost(),
+                without_lots.average_cost(),
+                "{label}"
+            );
+        }
+    }
 }

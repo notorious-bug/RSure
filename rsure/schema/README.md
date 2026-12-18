@@ -1,8 +1,8 @@
 # Baseline schema
 
-`sure_6cc5d94.sql` is Sure's schema at commit `6cc5d94` (schema version `2026_12_05_005000`, 167 tables plus `schema_migrations` and `ar_internal_metadata`).
+`sure_fcdf6bb.sql` is Sure's schema at commit `fcdf6bb7c` (schema version `2026_12_09_100000`, 172 tables plus `schema_migrations` and `ar_internal_metadata`). It replaces the baseline at `6cc5d94`: the 29 migrations in between add columns to `holdings`, `balances`, `credit_cards`, `recurring_transactions`, `syncs`, `securities` and two provider tables, and five tables (`retirement_plans`, `retirement_plan_accounts`, `retirement_plan_streams`, `security_classification_proposals`, `security_constituents`).
 
-How it was made:
+How it was made (the `6cc5d94` version; `fcdf6bb7c` was derived from it by applying the `db/schema.rb` changes of those 29 migrations by hand and checked by loading it into PostgreSQL and comparing all 2,227 columns of `db/schema.rb` against the result. Regenerate it with the steps below the next time PostgreSQL 18 and the reference app are available):
 
 1. `bin/rails db:create db:schema:load` with the reference app (`RAILS_ENV=production`) against an empty PostgreSQL 18.7 database.
 2. `pg_dump --schema-only --no-owner --no-privileges`, followed by `pg_dump --data-only --column-inserts` of `schema_migrations` and `ar_internal_metadata`, so Sure's own `bin/rails db:migrate` sees an up-to-date database.

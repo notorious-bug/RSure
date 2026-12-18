@@ -25,7 +25,7 @@ async fn prepare_loads_baseline_into_an_empty_database_and_runs_migrations() {
         .fetch_one(&*test_db)
         .await
         .unwrap();
-    assert_eq!(version, "20261205005000");
+    assert_eq!(version, "20261209100000");
     let migration: String = sqlx::query_scalar(
         "SELECT description FROM _sqlx_migrations WHERE version = 20261207000000",
     )
