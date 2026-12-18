@@ -11,6 +11,7 @@ Source of truth for behaviour: the Ruby app at the root of this repository, whic
 2. [CONVENTIONS.md](CONVENTIONS.md): repo layout, who owns what, kernel contracts, porting rules, definition of done.
 3. Your workstream file in [workstreams/](workstreams/).
 4. [BACKLOG.md](BACKLOG.md): what is deliberately left out, so you don't port it by accident.
+5. [FEATURES.md](FEATURES.md): every Sure feature mapped to its workstream and status, and what is left.
 
 ## Scope of v1
 
@@ -74,6 +75,8 @@ Wave 3   WS-30 Market data (FX + prices)   WS-90 Release & cut-over
 - **Data dependencies** don't block anything. Every agent loads Sure's own test fixtures into a test database, so the dashboard can render balances before the balance engine that computes them exists.
 
 ## Workstreams
+
+Current status of each one is in [FEATURES.md](FEATURES.md).
 
 | ID | Workstream | Wave | Hard deps | Ruby/ERB to port | Tests to port |
 |---|---|---|---|---|---|
