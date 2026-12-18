@@ -148,14 +148,25 @@ pub struct AccountChartContext {
     pub period: crate::period::Period,
     /// The family's date, which the chart's projections are read against.
     pub today: NaiveDate,
+    /// The account page's query pairs, which a body reads for the state a tab applied to the chart.
+    pub query: Vec<(String, String)>,
 }
 
 /// A chart card's own figure and body, which replace the time-series chart: the title above the
-/// figure, and the markup below the trend line.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// figure, and the markup below the trend line. The other fields let the body shape the card's
+/// controls: the periods its picker offers, the params its period links keep, and the change line.
+#[derive(Debug, Clone, PartialEq)]
 pub struct AccountChartBody {
     pub title: String,
     pub html: String,
+    /// The periods the picker offers as `(key, label)`, when the body narrows the shared list.
+    pub periods: Option<Vec<(String, String)>>,
+    /// The key the picker shows as chosen, when the requested period is not one it offers.
+    pub selected_period_key: Option<String>,
+    /// The params every period link carries besides its period.
+    pub link_params: Vec<(String, String)>,
+    /// The change line's trend and its comparison label, when the body replaces the series' own.
+    pub change: Option<(crate::period::Trend<crate::money::Money>, String)>,
 }
 
 type ChartBodyRenderer = Arc<

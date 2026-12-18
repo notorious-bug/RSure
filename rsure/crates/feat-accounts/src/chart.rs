@@ -388,7 +388,10 @@ impl Chart {
         if self.supports_trades {
             vec![("chart_view".to_string(), self.view.clone())]
         } else {
-            Vec::new()
+            self.body
+                .as_ref()
+                .map(|body| body.link_params.clone())
+                .unwrap_or_default()
         }
     }
 
@@ -467,10 +470,25 @@ impl Chart {
 
     fn period_picker(&self) -> Html {
         let url = format!("/accounts/{}", self.account_id);
-        PeriodPicker::new(Selected::Period(self.period.clone()), &url, self.today)
+        let selected = match self
+            .body
+            .as_ref()
+            .and_then(|body| body.selected_period_key.clone())
+        {
+            Some(key) => Selected::Key(key),
+            None => Selected::Period(self.period.clone()),
+        };
+        let mut picker = PeriodPicker::new(selected, &url, self.today)
             .extra_params_owned(self.preset_params())
-            .custom_extra_params_owned(self.custom_params())
-            .render()
+            .custom_extra_params_owned(self.custom_params());
+        if let Some(periods) = self.body.as_ref().and_then(|body| body.periods.as_ref()) {
+            let options: Vec<(&str, &str)> = periods
+                .iter()
+                .map(|(key, label)| (key.as_str(), label.as_str()))
+                .collect();
+            picker = picker.options(&options);
+        }
+        picker.render()
     }
 
     /// Replaces the time-series chart (and its title) with a feature crate's own chart body.
@@ -514,13 +532,18 @@ impl Chart {
         } else {
             String::new()
         };
-        let trend = self
-            .series
-            .trend()
-            .map(|trend| {
+        let change = match self.body.as_ref().and_then(|body| body.change.clone()) {
+            Some(change) => Some(change),
+            None => self
+                .series
+                .trend()
+                .map(|trend| (trend, self.comparison.clone())),
+        };
+        let trend = change
+            .map(|(trend, comparison)| {
                 format!(
                     "<div class=\"px-4\">{}</div>",
-                    trend_change_money(&trend, Some(self.comparison.as_str())).0
+                    trend_change_money(&trend, Some(comparison.as_str())).0
                 )
             })
             .unwrap_or_default();

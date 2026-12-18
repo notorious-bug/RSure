@@ -155,6 +155,7 @@ pub async fn show(
                 account_id: id,
                 period: requested_period.clone(),
                 today,
+                query: params.clone(),
             };
             match state
                 .hooks
