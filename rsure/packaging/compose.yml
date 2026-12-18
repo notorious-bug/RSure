@@ -1,0 +1,35 @@
+services:
+  db:
+    image: docker.io/library/postgres:18
+    command: ["postgres", "-c", "shared_buffers=32MB", "-c", "max_connections=20", "-c", "work_mem=2MB"]
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a separate admin password}
+      RSURE_DB_PASSWORD: ${RSURE_DB_PASSWORD:?Set a hex application password}
+    volumes:
+      - postgres:/var/lib/postgresql
+      - ./init.sql:/docker-entrypoint-initdb.d/rsure.sql:ro,Z
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  rsure:
+    image: localhost/rsure:local
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://rsure:${RSURE_DB_PASSWORD:?Set a hex application password}@db/rsure
+      SECRET_KEY_BASE: ${SECRET_KEY_BASE:?Set a persistent signing and encryption key}
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - data:/var/lib/rsure
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/up"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+volumes:
+  postgres:
+  data:
