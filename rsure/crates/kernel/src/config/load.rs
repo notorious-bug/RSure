@@ -11,6 +11,7 @@ struct FileConfig {
     bind: Option<String>,
     database_url: Option<String>,
     data_dir: Option<PathBuf>,
+    backup_keep_days: Option<u32>,
     secret_key_base: Option<String>,
     dev_autologin: Option<bool>,
     encryption_primary_key: Option<String>,
@@ -32,6 +33,8 @@ pub enum ConfigError {
     },
     #[error("{0} is not set (environment variable {1} or the config file key {2})")]
     Missing(&'static str, &'static str, &'static str),
+    #[error("{0:?} is not a whole number of days for RSURE_BACKUP_KEEP_DAYS")]
+    InvalidKeepDays(String),
     #[error("{0:?} is not a socket address such as 127.0.0.1:3000")]
     InvalidBind(String),
     #[error(
@@ -42,10 +45,11 @@ pub enum ConfigError {
 
 pub const DEFAULT_BIND: &str = "127.0.0.1:3000";
 pub const DEFAULT_DATA_DIR: &str = "data";
+pub const DEFAULT_BACKUP_KEEP_DAYS: u32 = 14;
 
 impl Config {
     /// Reads the TOML file (if any) and then the environment: `RSURE_BIND`, `DATABASE_URL`,
-    /// `RSURE_DATA_DIR`, `SECRET_KEY_BASE`, `SURE_DEV_AUTOLOGIN` and the three
+    /// `RSURE_DATA_DIR`, `RSURE_BACKUP_KEEP_DAYS`, `SECRET_KEY_BASE`, `SURE_DEV_AUTOLOGIN` and the three
     /// `ACTIVE_RECORD_ENCRYPTION_*` keys. Environment values override the file; blank ones count
     /// as unset. `DATABASE_URL` and `SECRET_KEY_BASE` are required.
     pub fn load(
@@ -89,6 +93,15 @@ impl Config {
                     "SECRET_KEY_BASE",
                     "secret_key_base",
                 ))?;
+        let backup_keep_days = match set("RSURE_BACKUP_KEEP_DAYS") {
+            Some(value) => value
+                .trim()
+                .parse()
+                .map_err(|_| ConfigError::InvalidKeepDays(value.clone()))?,
+            None => from_file
+                .backup_keep_days
+                .unwrap_or(DEFAULT_BACKUP_KEEP_DAYS),
+        };
         let dev_autologin = match set("SURE_DEV_AUTOLOGIN") {
             Some(value) => matches!(value.trim().to_lowercase().as_str(), "1" | "true" | "yes"),
             None => from_file.dev_autologin.unwrap_or(false),
@@ -103,6 +116,7 @@ impl Config {
                 .map(PathBuf::from)
                 .or(from_file.data_dir)
                 .unwrap_or_else(|| PathBuf::from(DEFAULT_DATA_DIR)),
+            backup_keep_days,
             secret_key_base,
             dev_autologin,
             encryption_primary_key: set("ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY")

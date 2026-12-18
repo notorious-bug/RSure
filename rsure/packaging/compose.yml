@@ -1,7 +1,7 @@
 services:
   db:
     image: docker.io/library/postgres:18
-    command: ["postgres", "-c", "shared_buffers=32MB", "-c", "max_connections=20", "-c", "work_mem=2MB"]
+    command: ["postgres", "-c", "shared_buffers=32MB", "-c", "max_connections=20", "-c", "work_mem=2MB", "-c", "max_locks_per_transaction=128"]
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a separate admin password}
       RSURE_DB_PASSWORD: ${RSURE_DB_PASSWORD:?Set a hex application password}

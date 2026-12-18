@@ -1,0 +1,45 @@
+#!/bin/bash
+# Usage: packaging/measure BASE_URL EMAIL RSURE_PID [POSTGRES_PID...]
+# Reads the password from RSURE_MEASURE_PASSWORD. Prints memory of the given processes
+# (proportional, idle, then after the page loads) and the median time of the dashboard and transactions pages.
+set -euo pipefail
+base=${1:?base URL, such as http://127.0.0.1:3000}
+email=${2:?email of a user}
+shift 2
+pids=("$@")
+: "${RSURE_MEASURE_PASSWORD:?set RSURE_MEASURE_PASSWORD}"
+jar=$(mktemp)
+trap 'rm -f "$jar"' EXIT
+
+rss_mb() {
+    # Proportional set size in MB, summed over the PIDs and their children (PostgreSQL's backends).
+    # PSS splits shared pages such as shared_buffers between the processes using them; summing
+    # plain resident size would count them once per backend.
+    local total=0 pid kb p
+    for pid in "$@"; do
+        for p in "$pid" $(pgrep -P "$pid" || true); do
+            kb=$(awk '/^Pss:/ {print $2}' "/proc/$p/smaps_rollup" 2>/dev/null || echo 0)
+            total=$((total + kb))
+        done
+    done
+    echo $((total / 1024))
+}
+report_memory() {
+    echo "$1 memory: rsure $(rss_mb "${pids[0]}") MB, all listed processes $(rss_mb "${pids[@]}") MB"
+}
+
+report_memory "idle"
+token=$(curl -s -c "$jar" "$base/sessions/new" | grep -oE 'name="authenticity_token" value="[^"]+"' | head -1 | sed 's/.*value="//; s/"$//')
+curl -s -b "$jar" -c "$jar" -o /dev/null --data-urlencode "authenticity_token=$token" \
+    --data-urlencode "email=$email" --data-urlencode "password=$RSURE_MEASURE_PASSWORD" "$base/sessions"
+
+median_ms() {
+    local url=$1 times=()
+    for _ in 1 2 3 4 5 6 7 8 9; do
+        times+=("$(curl -s -b "$jar" -o /dev/null -w '%{http_code} %{time_total}\n' "$url")")
+    done
+    printf '%s\n' "${times[@]}" | sort -k2 -n | awk 'NR==5 {printf "HTTP %s, median %.0f ms over 9 requests\n", $1, $2 * 1000}'
+}
+echo "dashboard (/): $(median_ms "$base/")"
+echo "transactions: $(median_ms "$base/transactions")"
+report_memory "after the page loads"

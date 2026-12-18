@@ -37,7 +37,7 @@ The gaps below come from reading the code on `main` (routes, module notes and th
 | [WS-24](workstreams/WS-24-investments.md) | Investments: trades, holdings, cost basis, portfolio | 2 | ✅ Done | 2026-12-16 | `feat-investments` | Price sync hidden until WS-30 |
 | [WS-25](workstreams/WS-25-loans.md) | Loans: amortization, payoff, simulator | 2 | ✅ Done | 2026-12-18 | `feat-loans` | Parity check for the loan schedule not written |
 | [WS-30](workstreams/WS-30-market-data.md) | Market data: exchange rates and prices | 3 | 🔜 v1, not built | — | `market-data` | Empty stub |
-| [WS-90](workstreams/WS-90-release-cutover.md) | Packaging, backups, switch-over | 3 | 🔜 v1, not built | — | `packaging/` (not created) | |
+| [WS-90](workstreams/WS-90-release-cutover.md) | Packaging, backups, switch-over | 3 | 🟠 Gaps | — | `packaging/`, `kernel::backup` | Build, image, compose, systemd, backups and measured memory are in; the Sure switch-over rehearsal is not |
 
 ## 2. Full feature map
 
@@ -59,8 +59,8 @@ Every area of Sure, in or out of v1. Sure paths are relative to the repository r
 | Page cache | `page_cache_entries` | Recomputed per request instead | ✅ by design |
 | Report body cache | `warm_reports_cache_job` | Recomputed per request instead | ✅ by design |
 | Copy a Sure database and compare numbers | — | `sure-copy`, `parity` | ✅ WS-02 |
-| Packaging: static binary, container, compose, systemd | Docker image, `compose.example.yml` | — | 🔜 WS-90 |
-| Nightly backups, `backup now`, `restore` | `backup-e2e` workflow, compose pattern | — | 🔜 WS-90 |
+| Packaging: static binary, container, compose, systemd | Docker image, `compose.example.yml` | — | ✅ WS-90 (Caddy example included) |
+| Nightly backups, `backup now`, `restore` | `backup-e2e` workflow, compose pattern | Nightly cron, a backup before migrations, `rsure backup now`, `rsure restore` | ✅ WS-90 |
 | Helm chart | `charts/sure` | Not planned (compose and systemd only) | ⛔ |
 | Desktop app (Tauri) | `desktop/` | Not planned | ⛔ |
 | Telemetry (PostHog), usage tracking | `web_usage_tracking`, PostHog | Not planned | ⛔ |

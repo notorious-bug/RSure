@@ -53,6 +53,7 @@ fn feature_routes() -> Router<AppState> {
 pub fn registries() -> (kernel::jobs::Registry, kernel::hooks::Hooks) {
     let mut jobs = kernel::jobs::Registry::default();
     let mut hooks = kernel::hooks::Hooks::default();
+    kernel::backup::register_jobs(&mut jobs);
     macro_rules! register {
         ($c:ident) => {
             $c::register_jobs(&mut jobs);

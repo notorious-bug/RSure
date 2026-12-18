@@ -99,6 +99,7 @@ pub fn app_state(db: &Db) -> crate::AppState {
             bind: "127.0.0.1:3000".parse().expect("a socket address"),
             database_url: String::new(),
             data_dir: ".".into(),
+            backup_keep_days: 14,
             secret_key_base: "test-secret-key-base".to_string(),
             dev_autologin: false,
             encryption_primary_key: None,

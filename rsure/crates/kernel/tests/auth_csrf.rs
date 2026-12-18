@@ -38,6 +38,7 @@ async fn setup() -> Setup {
             bind: "127.0.0.1:3000".parse().unwrap(),
             database_url: String::new(),
             data_dir: ".".into(),
+            backup_keep_days: 14,
             secret_key_base: SECRET.to_string(),
             dev_autologin: false,
             encryption_primary_key: None,

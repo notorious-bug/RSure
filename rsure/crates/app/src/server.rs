@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use kernel::AppState;
+use kernel::backup;
 use kernel::config::Config;
 use kernel::jobs::{Registry, Runner, RunnerSettings};
 use tokio::net::TcpListener;
@@ -36,6 +37,16 @@ pub async fn prepare_runtime(config: Config) -> anyhow::Result<AppState> {
     let db = kernel::db::connect(&config.database_url)
         .await
         .context("connecting to the database")?;
+    if kernel::db::migrations_pending(&db).await? {
+        let file = backup::create(
+            &config,
+            backup::Reason::BeforeMigration,
+            chrono::Utc::now().naive_utc(),
+        )
+        .await
+        .context("backing up the database before migrating it")?;
+        tracing::info!(file = %file.display(), "backed up the database before migrating");
+    }
     kernel::db::prepare(&db)
         .await
         .context("preparing the database")?;
