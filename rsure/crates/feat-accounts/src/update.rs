@@ -22,6 +22,9 @@ pub struct AccountEdit {
     pub balance: Option<Decimal>,
     pub subtype: Option<String>,
     pub notes: Option<String>,
+    /// The form did not submit `notes`, so the stored notes stay as they are (Sure's update assigns
+    /// only the attributes it receives).
+    pub keep_notes: bool,
     pub institution_name: Option<String>,
     pub institution_domain: Option<String>,
     pub exclude_from_reports: bool,
@@ -250,7 +253,7 @@ pub async fn update_account_with(
 
     sqlx::query(
         "UPDATE accounts \
-            SET name = $3, notes = $4, institution_name = $5, institution_domain = $6, \
+            SET name = $3, notes = CASE WHEN $10 THEN notes ELSE $4 END, institution_name = $5, institution_domain = $6, \
                 exclude_from_reports = $7, updated_at = $8, currency = COALESCE($9, currency) \
           WHERE family_id = $1 AND id = $2",
     )
@@ -263,6 +266,7 @@ pub async fn update_account_with(
     .bind(edit.exclude_from_reports)
     .bind(now)
     .bind(edit.currency.as_deref())
+    .bind(edit.keep_notes)
     .execute(&mut *tx)
     .await?;
 
@@ -278,7 +282,12 @@ pub async fn update_account_with(
 
     let sync = match accountable.write(&mut tx, accountable_id).await? {
         AccountableOutcome::Written { sync } => sync,
-        AccountableOutcome::Refused(message) => return Ok(Outcome::AccountableRefused(message)),
+        AccountableOutcome::Refused(message) => {
+            // Rolled back now, not when the transaction is dropped, so the locks are free before the
+            // refusal's page is built.
+            tx.rollback().await?;
+            return Ok(Outcome::AccountableRefused(message));
+        }
     };
 
     if let Some(columns) = &edit.property {

@@ -548,6 +548,7 @@ pub async fn write_update_with(
         balance,
         subtype: subtype(fields),
         notes: non_blank(account_field(fields, "notes")),
+        keep_notes: account_field(fields, "notes").is_none(),
         institution_name: non_blank(account_field(fields, "institution_name")),
         institution_domain: non_blank(account_field(fields, "institution_domain")),
         exclude_from_reports: account_field(fields, "exclude_from_reports") == Some("1"),
@@ -560,16 +561,8 @@ pub async fn write_update_with(
         credit_card: (kind == AccountableType::CreditCard).then(|| credit_card_columns(fields)),
     };
     let today = current.family.local_date(Utc::now());
-    match update::update_account_with(
-        state,
-        current.family.id,
-        id,
-        kind,
-        today,
-        edit,
-        accountable,
-    )
-    .await?
+    match update::update_account_with(state, current.family.id, id, kind, today, edit, accountable)
+        .await?
     {
         update::Outcome::Saved => Ok(Written::Saved),
         update::Outcome::NotFound => Ok(Written::NotFound),

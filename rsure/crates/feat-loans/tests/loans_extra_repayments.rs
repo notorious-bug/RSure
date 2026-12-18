@@ -960,10 +960,8 @@ async fn an_applied_extra_adds_the_revised_schedule_with_each_period_s_extra_bes
             .collect::<Vec<_>>(),
         [500, 400, 500, 400, 400, 400].map(money)
     );
-    let before_last: std::collections::BTreeSet<&String> = cells[..cells.len() - 1]
-        .iter()
-        .map(|row| &row[3])
-        .collect();
+    let before_last: std::collections::BTreeSet<&String> =
+        cells[..cells.len() - 1].iter().map(|row| &row[3]).collect();
     assert!(
         before_last.len() > 1,
         "periods before the last must differ in length"
@@ -992,13 +990,7 @@ async fn the_baseline_and_the_extra_projections_are_built_once_each_on_the_page_
     let account = loan_account();
     let as_of = date(2026, 10, 16);
 
-    let html = tab_on(
-        &app.db,
-        account,
-        as_of,
-        &[("extra_payment[amount]", "500")],
-    )
-    .await;
+    let html = tab_on(&app.db, account, as_of, &[("extra_payment[amount]", "500")]).await;
 
     let loan = store::load_for_account(&app.db, dylan_family(), account, as_of)
         .await

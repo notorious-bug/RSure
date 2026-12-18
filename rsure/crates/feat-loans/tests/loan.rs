@@ -752,11 +752,13 @@ async fn enable_principal_only_transfers(db: &Db, loan: &Loan) {
 
 /// `Sync.where(syncable: account).count`.
 async fn sync_count(db: &Db, account_id: uuid::Uuid) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM syncs WHERE syncable_type = 'Account' AND syncable_id = $1")
-        .bind(account_id)
-        .fetch_one(db)
-        .await
-        .expect("the syncs are counted")
+    sqlx::query_scalar(
+        "SELECT count(*) FROM syncs WHERE syncable_type = 'Account' AND syncable_id = $1",
+    )
+    .bind(account_id)
+    .fetch_one(db)
+    .await
+    .expect("the syncs are counted")
 }
 
 /// `Sync.create!(syncable: account, status: :syncing, ...)`.
@@ -796,7 +798,11 @@ async fn a_balance_input_change_during_a_running_sync_requests_a_full_follow_up(
 
     enable_principal_only_transfers(&db, &loan).await;
 
-    assert_eq!(sync_count(&db, account_id).await, before, "no sync is added");
+    assert_eq!(
+        sync_count(&db, account_id).await,
+        before,
+        "no sync is added"
+    );
     assert!(full_resync_requested(&db, sync).await);
 }
 

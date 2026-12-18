@@ -1224,7 +1224,10 @@ async fn a_provider_loan_is_left_alone() {
     );
 
     // `Account.any_instance.stubs(:manual?).returns(false)`
-    loan.account.as_mut().expect("the loan has an account").manual = false;
+    loan.account
+        .as_mut()
+        .expect("the loan has an account")
+        .manual = false;
 
     assert!(replay_loan(&db, &loan, account, today()).await.is_none());
 }

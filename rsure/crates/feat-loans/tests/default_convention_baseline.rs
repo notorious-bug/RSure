@@ -73,11 +73,13 @@ const EXPECTED: [(&str, &str); 9] = [
     ),
 ];
 
+/// Sure: test/models/loan/default_convention_baseline_test.rb: "a fixed-rate loan charges what it charged before, over its whole term"
 #[test]
 fn a_fixed_rate_loan_charges_what_it_charged_before_over_its_whole_term() {
     check("fixed_360", &simulate(|_| dec("6"), 360, None));
 }
 
+/// Sure: test/models/loan/default_convention_baseline_test.rb: "a rate change inside a period sizes and charges what it did before"
 #[test]
 fn a_rate_change_inside_a_period_sizes_and_charges_what_it_did_before() {
     check(
@@ -96,6 +98,7 @@ fn a_rate_change_inside_a_period_sizes_and_charges_what_it_did_before() {
     );
 }
 
+/// Sure: test/models/loan/default_convention_baseline_test.rb: "a rate change on a payment date sizes and charges what it did before"
 #[test]
 fn a_rate_change_on_a_payment_date_sizes_and_charges_what_it_did_before() {
     check(
@@ -114,6 +117,7 @@ fn a_rate_change_on_a_payment_date_sizes_and_charges_what_it_did_before() {
     );
 }
 
+/// Sure: test/models/loan/default_convention_baseline_test.rb: "a held payment through a rate change charges what it did before"
 #[test]
 fn a_held_payment_through_a_rate_change_charges_what_it_did_before() {
     check(

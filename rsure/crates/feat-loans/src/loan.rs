@@ -350,8 +350,17 @@ impl Loan {
         as_of: NaiveDate,
     ) -> Option<PaymentBreakdown> {
         let schedule = self.amortization_schedule()?;
-        let payments = schedule.payments();
+        self.payment_breakdown_over(schedule.payments(), payment_number, as_of)
+    }
 
+    /// `payment_breakdown` over an explicit list of payments, so a test can hand it a schedule that
+    /// ends before the term, as Sure's test stubs `amortization_schedule.payments`.
+    pub fn payment_breakdown_over(
+        &self,
+        payments: &[Payment],
+        payment_number: Option<usize>,
+        as_of: NaiveDate,
+    ) -> Option<PaymentBreakdown> {
         let number = match payment_number {
             Some(number) => number,
             None => {

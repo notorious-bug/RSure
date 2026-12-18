@@ -1595,10 +1595,7 @@ async fn row_is_unlocked(db: &Db, table: &'static str, id: Uuid) -> bool {
         Ok(_) => true,
         Err(error) => {
             assert_eq!(
-                error
-                    .as_database_error()
-                    .and_then(|e| e.code())
-                    .as_deref(),
+                error.as_database_error().and_then(|e| e.code()).as_deref(),
                 Some("55P03"),
                 "only a held lock may refuse the NOWAIT: {error}"
             );
@@ -1771,4 +1768,261 @@ async fn a_late_create_failure_renders_the_loan_s_fields_even_when_the_form_sent
     let app = SignedIn::admin().await;
 
     post_loan_with_refused_opening_valuation(&app, "Loan Without Nested Attributes", false).await;
+}
+
+/// Sure's `setup` of `loans_controller_locking_test.rb`: a variable loan the provider has not yet
+/// touched, with no entries.
+async fn locking_loan(db: &Db) -> (Uuid, Uuid) {
+    let attrs = LoanAttrs {
+        rate_type: Some("variable".to_string()),
+        interest_rate: Some(dec("6")),
+        start_date: Some(date(2024, 1, 1)),
+        variable_rate_schedule: json!({ "2026-01-01": "7" }),
+        ..LoanAttrs::default()
+    };
+    let account = create_loan_account_with(
+        db,
+        dylan_family(),
+        "Loan rendering",
+        "USD",
+        dec("100000"),
+        &attrs,
+    )
+    .await;
+    let loan_id = stored_loan(db, account).await.id;
+    (account, loan_id)
+}
+
+/// What Sure's `with_concurrent_account_update` commits from another connection: the account
+/// columns, and the schedule a provider writes (`enrich_attributes` with `redbark` as the source).
+struct ProviderUpdate<'a> {
+    balance: &'a str,
+    currency: Option<&'a str>,
+    notes: Option<&'a str>,
+}
+
+/// Runs `request` while another writer holds the account and loan rows, then commits `update` from
+/// that connection once the request has loaded them and is waiting on the lock.
+async fn with_concurrent_account_update<T>(
+    app: &SignedIn,
+    account: Uuid,
+    loan_id: Uuid,
+    update: ProviderUpdate<'_>,
+    request: impl std::future::Future<Output = T>,
+) -> T {
+    let mut writer = begin_schedule_write(&app.db, account, loan_id)
+        .await
+        .expect("the schedule lock is taken");
+    let writer_commits = async {
+        // Long enough for the request to have read the account and loan and reached the row lock.
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        sqlx::query(
+            "UPDATE accounts SET balance = $2::numeric, currency = COALESCE($3, currency), \
+                    notes = COALESCE($4, notes), \
+                    locked_attributes = CASE WHEN $4 IS NULL THEN locked_attributes \
+                                             ELSE jsonb_build_object('notes', now()::text) END \
+              WHERE id = $1",
+        )
+        .bind(account)
+        .bind(update.balance)
+        .bind(update.currency)
+        .bind(update.notes)
+        .execute(&mut *writer)
+        .await
+        .expect("the provider updates the account");
+        sqlx::query("UPDATE loans SET variable_rate_schedule = $2 WHERE id = $1")
+            .bind(loan_id)
+            .bind(json!({ "2026-01-01": "7", "2026-02-01": "8" }))
+            .execute(&mut *writer)
+            .await
+            .expect("the provider writes the schedule");
+        writer.commit().await.expect("the provider commits");
+    };
+    let (response, ()) = tokio::join!(request, writer_commits);
+    response
+}
+
+/// The rate schedule snapshot field of a 422 form.
+fn rendered_snapshot(html: &str) -> String {
+    first_attr(
+        html,
+        "input[name='account[accountable_attributes][rate_schedule_snapshot]']",
+        "value",
+    )
+    .expect("the form carries the snapshot")
+}
+
+/// Sure: test/controllers/loans_controller_locking_test.rb: "a balance edit compares with the account committed before the lock"
+#[tokio::test]
+async fn a_balance_edit_compares_with_the_account_committed_before_the_lock() {
+    let app = SignedIn::admin().await;
+    let (account, loan_id) = locking_loan(&app.db).await;
+    let snapshot = stored_snapshot(&app.db, account).await;
+    let rate_changes = "account[accountable_attributes][rate_changes][]";
+    let path = format!("/loans/{account}");
+    let submitted = form(&[
+        ("account[name]", "Edited loan"),
+        ("account[balance]", "100000"),
+        (
+            "account[accountable_attributes][rate_schedule_snapshot]",
+            snapshot.as_str(),
+        ),
+        (
+            "account[accountable_attributes][rate_changes][][effective_date]",
+            "2026-03-01",
+        ),
+        ("account[accountable_attributes][rate_changes][][rate]", "9"),
+        (rate_changes, ""),
+    ]);
+
+    let response = with_concurrent_account_update(
+        &app,
+        account,
+        loan_id,
+        ProviderUpdate {
+            balance: "90000",
+            currency: Some("EUR"),
+            notes: Some("Provider notes"),
+        },
+        app.patch(&path, &submitted),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(location(&response), format!("/accounts/{account}"));
+    assert_eq!(balance_of(&app.db, account).await, dec("100000"));
+    assert_eq!(name_of(&app.db, account).await, "Edited loan");
+    let (notes, locked, currency): (Option<String>, Option<Value>, String) =
+        sqlx::query_as("SELECT notes, locked_attributes, currency FROM accounts WHERE id = $1")
+            .bind(account)
+            .fetch_one(&*app.db)
+            .await
+            .expect("the account is read");
+    assert_eq!(notes.as_deref(), Some("Provider notes"));
+    assert!(
+        locked.is_some_and(|attributes| attributes.get("notes").is_some()),
+        "the notes lock the provider set is kept"
+    );
+    assert_eq!(currency, "EUR");
+    let entry_currencies: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT currency FROM entries WHERE account_id = $1")
+            .bind(account)
+            .fetch_all(&*app.db)
+            .await
+            .expect("entry currencies");
+    assert_eq!(entry_currencies, ["EUR"]);
+    assert_eq!(
+        stored_schedule(&app.db, account).await,
+        json!({ "2026-02-01": "8", "2026-03-01": "9.0" })
+    );
+}
+
+/// Sure: test/controllers/loans_controller_locking_test.rb: "a balance already committed before the lock does not create another valuation"
+#[tokio::test]
+async fn a_balance_already_committed_before_the_lock_does_not_create_another_valuation() {
+    let app = SignedIn::admin().await;
+    let (account, loan_id) = locking_loan(&app.db).await;
+    let entries_before = row_count(&app.db, "entries").await;
+    let path = format!("/loans/{account}");
+    let submitted = form(&[
+        ("account[name]", "Edited loan"),
+        ("account[balance]", "90000"),
+    ]);
+
+    let response = with_concurrent_account_update(
+        &app,
+        account,
+        loan_id,
+        ProviderUpdate {
+            balance: "90000",
+            currency: None,
+            notes: None,
+        },
+        app.patch(&path, &submitted),
+    )
+    .await;
+
+    assert_eq!(row_count(&app.db, "entries").await, entries_before);
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(balance_of(&app.db, account).await, dec("90000"));
+    assert_eq!(name_of(&app.db, account).await, "Edited loan");
+}
+
+/// Sure: test/controllers/loans_controller_locking_test.rb: "a failed balance edit preserves the concurrent account and schedule on retry"
+#[tokio::test]
+async fn a_failed_balance_edit_preserves_the_concurrent_account_and_schedule_on_retry() {
+    let app = SignedIn::admin().await;
+    let (account, loan_id) = locking_loan(&app.db).await;
+    let snapshot = stored_snapshot(&app.db, account).await;
+    let entries_before = row_count(&app.db, "entries").await;
+    let path = format!("/loans/{account}");
+    let submitted = form(&[
+        ("account[name]", "Rejected name"),
+        ("account[balance]", "100000"),
+        (
+            "account[accountable_attributes][rate_schedule_snapshot]",
+            snapshot.as_str(),
+        ),
+        ("account[accountable_attributes][rate_changes][]", ""),
+        (
+            "account[accountable_attributes][rate_changes][][effective_date]",
+            "",
+        ),
+        ("account[accountable_attributes][rate_changes][][rate]", "9"),
+    ]);
+
+    let response = with_concurrent_account_update(
+        &app,
+        account,
+        loan_id,
+        ProviderUpdate {
+            balance: "90000",
+            currency: None,
+            notes: Some("Provider notes"),
+        },
+        app.patch(&path, &submitted),
+    )
+    .await;
+
+    assert_eq!(row_count(&app.db, "entries").await, entries_before);
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(balance_of(&app.db, account).await, dec("90000"));
+    assert_eq!(name_of(&app.db, account).await, "Loan rendering");
+    let notes: Option<String> = sqlx::query_scalar("SELECT notes FROM accounts WHERE id = $1")
+        .bind(account)
+        .fetch_one(&*app.db)
+        .await
+        .expect("the notes are read");
+    assert_eq!(notes.as_deref(), Some("Provider notes"));
+    let expected = json!({ "2026-01-01": "7", "2026-02-01": "8" });
+    assert_eq!(stored_schedule(&app.db, account).await, expected);
+    let snapshot = rendered_snapshot(&body(response).await);
+    assert_eq!(
+        serde_json::from_str::<Value>(&snapshot).expect("the snapshot is JSON"),
+        expected
+    );
+
+    let retry = form(&[
+        ("account[balance]", "90000"),
+        (
+            "account[accountable_attributes][rate_schedule_snapshot]",
+            snapshot.as_str(),
+        ),
+        ("account[accountable_attributes][rate_changes][]", ""),
+        (
+            "account[accountable_attributes][rate_changes][][effective_date]",
+            "2026-01-01",
+        ),
+        ("account[accountable_attributes][rate_changes][][rate]", "7"),
+        (
+            "account[accountable_attributes][rate_changes][][effective_date]",
+            "2026-02-01",
+        ),
+        ("account[accountable_attributes][rate_changes][][rate]", "8"),
+    ]);
+    let response = app.patch(&path, &retry).await;
+
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(balance_of(&app.db, account).await, dec("90000"));
+    assert_eq!(stored_schedule(&app.db, account).await, expected);
 }

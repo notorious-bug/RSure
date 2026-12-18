@@ -11,7 +11,6 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html as HtmlResponse, IntoResponse, Response};
 use axum::routing::{get, patch, post};
 
-
 use chrono::{Months, NaiveDate, Utc};
 use feat_accounts::forms::{self, FormMessage, FormValues};
 use feat_accounts::handlers::{self, Fields, Written};
@@ -435,15 +434,10 @@ impl AccountableWrite for LoanWrite {
             .account
             .as_ref()
             .is_some_and(|account| account.preview_features_enabled);
-        let locked = store::load_for_account_on(
-            conn,
-            self.family_id,
-            self.account_id,
-            self.today,
-            preview,
-        )
-        .await?
-        .unwrap_or_else(|| self.stored.clone());
+        let locked =
+            store::load_for_account_on(conn, self.family_id, self.account_id, self.today, preview)
+                .await?
+                .unwrap_or_else(|| self.stored.clone());
         let mut form = loan_form(locked.clone(), &self.fields);
         let errors = form.validate(self.today);
         if !errors.is_empty() {
@@ -508,22 +502,9 @@ async fn update(
         .await);
     }
 
-    // The loan's own validations run before the account is written, so a refused loan writes nothing.
-    let mut form = loan_form(stored.clone(), &fields);
-    let errors = form.validate(today);
-    if !errors.is_empty() {
-        let message = error_message(&errors);
-        let values = handlers::values_from(&fields);
-        return Ok(form_page(
-            &state,
-            &current,
-            Some(id),
-            &values,
-            &form,
-            Some(FormMessage::Error(&message)),
-        )
-        .await);
-    }
+    // The loan is validated under the lock, against the loan as stored then (see `LoanWrite`); the
+    // form below is only the fallback for a refusal the account's own fields report.
+    let form = loan_form(stored.clone(), &fields);
 
     // Sure's update keeps the name a request leaves out; the shared update would refuse it blank.
     if !fields.iter().any(|(key, _)| key == "account[name]")

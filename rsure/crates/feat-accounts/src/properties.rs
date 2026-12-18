@@ -417,6 +417,7 @@ async fn update_market_value(
         balance: Some(balance),
         subtype: edit.subtype,
         notes: edit.notes,
+        keep_notes: false,
         institution_name: edit.institution_name,
         institution_domain: edit.institution_domain,
         exclude_from_reports: edit.exclude_from_reports,

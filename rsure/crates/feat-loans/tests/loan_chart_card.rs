@@ -239,12 +239,10 @@ async fn a_projection_with_no_payoff_date_shows_the_not_converged_notice_in_plac
     // than only that it is.
     let balloon = kernel::money::Money::new(Decimal::new(1_234_567, 2), "USD").format();
     assert!(
-        texts_of(&html, "p")
-            .iter()
-            .any(|text| text.contains(&i18n(
-                "UI.account.chart.loan.not_converged",
-                &[("balloon", &balloon as &dyn std::fmt::Display)]
-            ))),
+        texts_of(&html, "p").iter().any(|text| text.contains(&i18n(
+            "UI.account.chart.loan.not_converged",
+            &[("balloon", &balloon as &dyn std::fmt::Display)]
+        ))),
         "the notice quotes the balloon"
     );
     // The card title; the accessible description also says "projected payoff",

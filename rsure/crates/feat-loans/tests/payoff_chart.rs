@@ -1486,4 +1486,3 @@ async fn a_single_point_inside_the_domain_is_not_visible() {
         "one point is not a line"
     );
 }
-
