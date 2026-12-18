@@ -247,7 +247,9 @@ pub fn invalid_message(error: &Invalid) -> String {
     match error {
         Invalid::NameBlank => service::blank_message("Name"),
         Invalid::BalanceMissing => service::blank_message("Balance"),
-        Invalid::StatementDay(message) | Invalid::PurchaseDate(message) => message.clone(),
+        Invalid::StatementDay(message)
+        | Invalid::PurchaseDate(message)
+        | Invalid::Accountable(message) => message.clone(),
     }
 }
 
@@ -510,6 +512,18 @@ pub async fn write_update(
     id: Uuid,
     fields: &Fields,
 ) -> Result<Written, kernel::AppError> {
+    write_update_with(state, current, kind, id, fields, update::NoAccountableWrite).await
+}
+
+/// [`write_update`] with the accountable's own write inside the edit's transaction.
+pub async fn write_update_with(
+    state: &AppState,
+    current: &CurrentUser,
+    kind: AccountableType,
+    id: Uuid,
+    fields: &Fields,
+    accountable: impl update::AccountableWrite,
+) -> Result<Written, kernel::AppError> {
     // Sure's update assigns the balance only when it is present, so a blank one keeps the balance.
     let balance = account_field(fields, "balance")
         .filter(|b| decimal_input::is_present(b))
@@ -546,11 +560,24 @@ pub async fn write_update(
         credit_card: (kind == AccountableType::CreditCard).then(|| credit_card_columns(fields)),
     };
     let today = current.family.local_date(Utc::now());
-    match update::update_account(state, current.family.id, id, kind, today, edit).await? {
+    match update::update_account_with(
+        state,
+        current.family.id,
+        id,
+        kind,
+        today,
+        edit,
+        accountable,
+    )
+    .await?
+    {
         update::Outcome::Saved => Ok(Written::Saved),
         update::Outcome::NotFound => Ok(Written::NotFound),
         update::Outcome::PurchaseDate(message) => {
             Ok(Written::Refused(Invalid::PurchaseDate(message)))
+        }
+        update::Outcome::AccountableRefused(message) => {
+            Ok(Written::Refused(Invalid::Accountable(message)))
         }
     }
 }

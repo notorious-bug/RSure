@@ -429,7 +429,7 @@ async fn update_market_value(
     match update::update_account(state, current.family.id, id, KIND, today, edit_values).await? {
         update::Outcome::Saved => {}
         update::Outcome::NotFound => return Ok(StatusCode::NOT_FOUND.into_response()),
-        update::Outcome::PurchaseDate(_) => {
+        update::Outcome::PurchaseDate(_) | update::Outcome::AccountableRefused(_) => {
             return Ok(StatusCode::UNPROCESSABLE_ENTITY.into_response());
         }
     }

@@ -1,6 +1,6 @@
-//! Sure: test/models/loan/variable_rate_schedule_test.rb, the tests that need only the schedule and
-//! the loan's rate reads. The form, validation and rate-change writer tests (`rate_changes=`,
-//! `rate_change_rows`, snapshots, provider locking) belong to the loan-model task and are deferred.
+//! Sure: test/models/loan/variable_rate_schedule_test.rb. Not ported: "reading form rows shows the
+//! reconciled schedule without assigning it" and "provider locking clears both valid and invalid form
+//! caches on the same loan instance", which write provider rows through `enrich_attributes`.
 
 mod common;
 

@@ -36,16 +36,29 @@ fn texts_of(html: &str, selector: &str) -> Vec<String> {
         .collect()
 }
 
-/// The legend's entries: `ul[aria-label='Chart series'] li`.
+/// `I18n.t(key, **args)`.
+fn i18n(key: &str, args: &[(&str, &dyn std::fmt::Display)]) -> String {
+    kernel::i18n::ensure_loaded();
+    kernel::i18n::t_with(key, args)
+}
+
+/// `"ul[aria-label='#{I18n.t("UI.account.chart.loan.legend")}'] li"`.
+fn legend_selector() -> String {
+    format!(
+        "ul[aria-label='{}'] li",
+        i18n("UI.account.chart.loan.legend", &[])
+    )
+}
+
+/// The legend's entries.
 fn legend_entries(html: &str) -> Vec<String> {
-    texts_of(html, "ul[aria-label='Chart series'] li")
+    texts_of(html, &legend_selector())
 }
 
 /// The `style` of the swatch in the legend entry whose text contains `label` (`find("span")[:style]`).
 fn legend_swatch_style(html: &str, label: &str) -> String {
     let document = scraper::Html::parse_fragment(html);
-    let items =
-        scraper::Selector::parse("ul[aria-label='Chart series'] li").expect("valid selector");
+    let items = scraper::Selector::parse(&legend_selector()).expect("valid selector");
     let spans = scraper::Selector::parse("span").expect("valid selector");
     document
         .select(&items)
@@ -101,7 +114,8 @@ async fn a_loan_account_s_chart_is_titled_remaining_balance_only_when_it_has_the
     let app = SignedIn::account_page().await;
     let account = loan_account();
 
-    let html = account_page_html(&app, account, "").await;
+    let page = account_page_html(&app, account, "").await;
+    let html = chart_card_html(&page, account);
     assert!(
         texts_of(&html, "p")
             .iter()
@@ -110,7 +124,8 @@ async fn a_loan_account_s_chart_is_titled_remaining_balance_only_when_it_has_the
     );
 
     edit_loan_rate_type(&app.db, account, "").await;
-    let html = account_page_html(&app, account, "").await;
+    let page = account_page_html(&app, account, "").await;
+    let html = chart_card_html(&page, account);
     assert!(
         texts_of(&html, "p")
             .iter()
@@ -226,8 +241,9 @@ async fn a_projection_with_no_payoff_date_shows_the_not_converged_notice_in_plac
     assert!(
         texts_of(&html, "p")
             .iter()
-            .any(|text| text.contains(&format!(
-                "On the current repayment this balance is not paid off by the original maturity; {balloon} would still be owed."
+            .any(|text| text.contains(&i18n(
+                "UI.account.chart.loan.not_converged",
+                &[("balloon", &balloon as &dyn std::fmt::Display)]
             ))),
         "the notice quotes the balloon"
     );
@@ -251,9 +267,9 @@ async fn the_projection_cards_state_the_basis_of_their_comparison() {
     let html = card_body(account, &payload).expect("the card body renders");
 
     assert!(
-        texts_of(&html, "p").iter().any(|text| text.contains(
-            "Compares today's recorded balance with the schedule's balance on the same day."
-        )),
+        texts_of(&html, "p")
+            .iter()
+            .any(|text| text.contains(&i18n("UI.account.chart.loan.projection_basis", &[]))),
         "the basis is stated beside the figures it governs"
     );
 }

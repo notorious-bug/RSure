@@ -3,20 +3,26 @@
 //! handlers; the loan's columns, its rate schedule and the schedule snapshot are written here, under
 //! the schedule lock.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
 use axum::Router;
 use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html as HtmlResponse, IntoResponse, Response};
 use axum::routing::{get, patch, post};
+
+
 use chrono::{Months, NaiveDate, Utc};
 use feat_accounts::forms::{self, FormMessage, FormValues};
 use feat_accounts::handlers::{self, Fields, Written};
+use feat_accounts::{AccountableOutcome, AccountableWrite};
 use feat_accounts::{return_to, service, turbo};
 use kernel::AppState;
 use kernel::auth::CurrentUser;
 use kernel::auth::flash::{self, Flash};
 use kernel::models::AccountableType;
 use rust_decimal::Decimal;
+use sqlx::PgConnection;
 use ui::i18n::{t, t_with};
 use uuid::Uuid;
 
@@ -310,6 +316,22 @@ async fn create(
     let loan = form.loan();
     input.purchase_price = loan.initial_balance;
     input.opening_balance_date = anchor_date(today, input.opening_balance_date, loan);
+    // Sure's opening valuation is an Entry, which refuses a date on or before `min_supported_date`;
+    // the create rolls back and the form comes back with what was typed.
+    let floor = min_supported_date(today);
+    if input.opening_balance_date.is_some_and(|date| date <= floor) {
+        let message = service::full_message("Date", &format!("must be greater than {floor}"));
+        let values = handlers::values_from(&fields);
+        return Ok(form_page(
+            &state,
+            &current,
+            None,
+            &values,
+            &form,
+            Some(FormMessage::Error(&message)),
+        )
+        .await);
+    }
     let account_id = service::create_account(
         &state,
         current.user.id,
@@ -385,6 +407,66 @@ async fn edit(
     Ok(return_to::store(&state, &headers, &query, response))
 }
 
+/// The loan's own write of an edit, run inside the account edit's transaction once the account row is
+/// locked: it locks the loan row, reads the loan under that lock so the rate-schedule snapshot is
+/// reconciled against what is stored now, validates, and writes.
+struct LoanWrite {
+    family_id: Uuid,
+    account_id: Uuid,
+    today: NaiveDate,
+    fields: Fields,
+    stored: Loan,
+    /// The form built from the locked loan when it refused, for the page that shows the refusal.
+    locked_form: Arc<Mutex<Option<RateChangeForm>>>,
+}
+
+impl AccountableWrite for LoanWrite {
+    async fn write(
+        self,
+        conn: &mut PgConnection,
+        accountable_id: Uuid,
+    ) -> anyhow::Result<AccountableOutcome> {
+        sqlx::query("SELECT id FROM loans WHERE id = $1 FOR UPDATE")
+            .bind(accountable_id)
+            .execute(&mut *conn)
+            .await?;
+        let preview = self
+            .stored
+            .account
+            .as_ref()
+            .is_some_and(|account| account.preview_features_enabled);
+        let locked = store::load_for_account_on(
+            conn,
+            self.family_id,
+            self.account_id,
+            self.today,
+            preview,
+        )
+        .await?
+        .unwrap_or_else(|| self.stored.clone());
+        let mut form = loan_form(locked.clone(), &self.fields);
+        let errors = form.validate(self.today);
+        if !errors.is_empty() {
+            let message = error_message(&errors);
+            *self
+                .locked_form
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(form);
+            return Ok(AccountableOutcome::Refused(message));
+        }
+        store::write_loan_and_sync(
+            conn,
+            self.account_id,
+            &locked,
+            form.loan(),
+            Utc::now().naive_utc(),
+        )
+        .await?;
+        // The sync, when one is needed, is already requested in this transaction.
+        Ok(AccountableOutcome::Written { sync: false })
+    }
+}
+
 async fn update(
     State(state): State<AppState>,
     current: CurrentUser,
@@ -450,11 +532,30 @@ async fn update(
         fields.push(("account[name]".to_string(), name));
     }
 
-    match handlers::write_update(&state, &current, AccountableType::Loan, id, &fields).await? {
+    // One transaction holds the account row and then the loan row (Sure's `with_schedule_lock`): the
+    // account edit and the loan write commit or roll back together.
+    let locked_form = Arc::new(Mutex::new(None));
+    let write = LoanWrite {
+        family_id: current.family.id,
+        account_id: id,
+        today,
+        fields: fields.clone(),
+        stored: stored.clone(),
+        locked_form: Arc::clone(&locked_form),
+    };
+    match handlers::write_update_with(&state, &current, AccountableType::Loan, id, &fields, write)
+        .await?
+    {
         Written::NotFound => Ok(StatusCode::NOT_FOUND.into_response()),
         Written::Refused(error) => {
             let message = handlers::invalid_message(&error);
             let values = handlers::values_from(&fields);
+            // A refusal under the lock shows the form as it was reconciled against the locked loan.
+            let form = locked_form
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+                .unwrap_or(form);
             Ok(form_page(
                 &state,
                 &current,
@@ -466,37 +567,6 @@ async fn update(
             .await)
         }
         Written::Saved => {
-            // The loan's columns and schedule are written under the schedule lock, with the schedule
-            // read under the lock so the snapshot is reconciled against what is stored now.
-            let mut tx = store::begin_schedule_write(&state.db, id, stored.id).await?;
-            let locked = store::load_for_account(&state.db, current.family.id, id, today)
-                .await?
-                .unwrap_or_else(|| stored.clone());
-            form = loan_form(locked, &fields);
-            let errors = form.validate(today);
-            if !errors.is_empty() {
-                drop(tx);
-                let message = error_message(&errors);
-                let values = handlers::values_from(&fields);
-                return Ok(form_page(
-                    &state,
-                    &current,
-                    Some(id),
-                    &values,
-                    &form,
-                    Some(FormMessage::Error(&message)),
-                )
-                .await);
-            }
-            store::write_loan(&mut *tx, stored.id, form.loan(), Utc::now().naive_utc()).await?;
-            tx.commit().await?;
-
-            // Sure's callback: a change to linked transfers' principal-only setting queues a balance
-            // sync. The sync is requested after the lock is released.
-            if form.loan().principal_only_transfers != stored.principal_only_transfers {
-                kernel::sync::request(&state.db, id, None).await?;
-            }
-
             let notice = Flash::notice(forms::notice_message(
                 "accounts.update.success",
                 AccountableType::Loan,

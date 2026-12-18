@@ -2,8 +2,9 @@
 
 use chrono::{NaiveDate, NaiveDateTime};
 use kernel::db::Db;
+use kernel::models::VISIBLE_FOR;
 use rust_decimal::Decimal;
-use sqlx::{Postgres, Transaction};
+use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::loan::{DatedAmount, Loan, LoanAccount};
@@ -16,6 +17,28 @@ pub async fn load_for_account(
     account_id: Uuid,
     today: NaiveDate,
 ) -> sqlx::Result<Option<Loan>> {
+    let preview_features_enabled =
+        kernel::models::Family::preview_features_enabled(db, family_id).await?;
+    let mut conn = db.acquire().await?;
+    load_for_account_on(
+        &mut conn,
+        family_id,
+        account_id,
+        today,
+        preview_features_enabled,
+    )
+    .await
+}
+
+/// [`load_for_account`] on one connection, so a read inside a transaction sees what it has written.
+/// `preview_features_enabled` is the family's setting, which the caller already holds.
+pub async fn load_for_account_on(
+    conn: &mut PgConnection,
+    family_id: Uuid,
+    account_id: Uuid,
+    today: NaiveDate,
+    preview_features_enabled: bool,
+) -> sqlx::Result<Option<Loan>> {
     let Some(row) = sqlx::query_as::<_, kernel::models::Loan>(
         "SELECT l.* FROM loans l \
            JOIN accounts a ON a.accountable_id = l.id AND a.accountable_type = 'Loan' \
@@ -23,7 +46,7 @@ pub async fn load_for_account(
     )
     .bind(account_id)
     .bind(family_id)
-    .fetch_optional(db)
+    .fetch_optional(&mut *conn)
     .await?
     else {
         return Ok(None);
@@ -36,7 +59,7 @@ pub async fn load_for_account(
            FROM accounts WHERE id = $1",
     )
     .bind(account_id)
-    .fetch_one(db)
+    .fetch_one(&mut *conn)
     .await?;
 
     let first_valuation: Option<(NaiveDate, Decimal)> = sqlx::query_as(
@@ -44,7 +67,7 @@ pub async fn load_for_account(
           WHERE account_id = $1 AND entryable_type = 'Valuation' ORDER BY date LIMIT 1",
     )
     .bind(account_id)
-    .fetch_optional(db)
+    .fetch_optional(&mut *conn)
     .await?;
 
     let opening_anchor: Option<(NaiveDate, Decimal)> = sqlx::query_as(
@@ -53,7 +76,7 @@ pub async fn load_for_account(
           WHERE e.account_id = $1 AND v.kind = 'opening_anchor' LIMIT 1",
     )
     .bind(account_id)
-    .fetch_optional(db)
+    .fetch_optional(&mut *conn)
     .await?;
 
     // `Account::OpeningBalanceManager#opening_date` without an anchor.
@@ -61,7 +84,7 @@ pub async fn load_for_account(
         "SELECT MIN(date) FROM entries WHERE account_id = $1 AND entryable_type <> 'Valuation'",
     )
     .bind(account_id)
-    .fetch_one(db)
+    .fetch_one(&mut *conn)
     .await?;
     let fallback_opening_date = [
         first_valuation.map(|(date, _)| date),
@@ -72,8 +95,6 @@ pub async fn load_for_account(
     .min()
     .unwrap_or(today);
 
-    let preview_features_enabled =
-        kernel::models::Family::preview_features_enabled(db, family_id).await?;
     let dated = |(date, amount): (NaiveDate, Decimal)| DatedAmount { date, amount };
 
     Ok(Some(Loan {
@@ -175,5 +196,49 @@ pub async fn save_rate_schedule(
         .bind(loan_id)
         .execute(db)
         .await?;
+    Ok(())
+}
+
+/// Writes the loan like [`write_loan`] and, when a balance input changed from `before`, requests the
+/// account's balance sync in the same transaction (see [`request_balance_sync`]).
+pub async fn write_loan_and_sync(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    before: &Loan,
+    after: &Loan,
+    now: NaiveDateTime,
+) -> sqlx::Result<()> {
+    write_loan(&mut *conn, after.id, after, now).await?;
+    if before.balance_inputs_changed(after) {
+        request_balance_sync(conn, account_id, now).await?;
+    }
+    Ok(())
+}
+
+/// Sure's `Loan#sync_balance_after_change`: a running sync cannot widen its window, so a visible one
+/// (started within [`VISIBLE_FOR`], not cancel-requested) is marked for a full follow-up and no sync
+/// is added; with none running, a sync of the whole history is requested.
+pub async fn request_balance_sync(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    now: NaiveDateTime,
+) -> sqlx::Result<()> {
+    let running: Option<Uuid> = sqlx::query_scalar(
+        "UPDATE syncs SET full_resync_requested = true, updated_at = $3 \
+          WHERE id = (SELECT id FROM syncs \
+                       WHERE syncable_type = 'Account' AND syncable_id = $1 \
+                         AND status = 'syncing' AND created_at > $2 \
+                         AND cancel_requested_at IS NULL \
+                       ORDER BY created_at DESC, id DESC LIMIT 1 FOR UPDATE) \
+      RETURNING id",
+    )
+    .bind(account_id)
+    .bind(now - VISIBLE_FOR)
+    .bind(now)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if running.is_none() {
+        kernel::sync::request_in(conn, account_id, None, now).await?;
+    }
     Ok(())
 }

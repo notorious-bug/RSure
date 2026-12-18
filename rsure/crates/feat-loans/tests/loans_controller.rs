@@ -1,18 +1,16 @@
 //! Port of `test/controllers/loans_controller_test.rb` for the new, create, edit and update of a loan
 //! account and its form markup (Sure's lines 1 to 1585). Each test names the Sure test it follows.
-//! Not ported here:
+//! The show-page tests are in `loans_show.rs` and `loans_extra_repayments.rs`. Not ported here:
 //!
-//! Left for the account page task (W9): every test that reads the show page (the overview, schedule
-//! and extra repayments tabs, the chart and its frames, the payoff cards, the extra repayment params).
 //! Left until the provider writers (`enrich_attributes`, `DataEnrichment`) are ported: "old forms
 //! without a schedule snapshot...", "a stale form preserves provider dates...", the two "a stale form
 //! ... a rendered row..." cases, "an unchanged form row...", "rows shown after a validation error...".
 //! Skipped (Mocha stubs of `Account` and `Account::OpeningBalanceManager` methods): "a failed balance
-//! update...", "an update whose attribute lock fails...", "a create that fails on the opening
-//! valuation...", "a late create failure...".
-//!
-//! One ported test is `#[ignore]`d: the shared account update always requests a sync, where Sure
-//! queues none for an unrelated field (feat-accounts' `update_account`).
+//! update...", "an update whose attribute lock fails...". The two create-failure tests refuse the opening
+//! valuation with a date the Entry validation rejects instead of a stubbed manager.
+//! Left until Sure's concurrent-writer seam exists (they commit a provider update from another
+//! connection between the request's loads and its lock, through `enrich_attributes`):
+//! `loans_controller_locking_test.rb`'s first four tests.
 
 mod common;
 mod web_support;
@@ -25,7 +23,7 @@ use engine_balances::materializer::Materializer;
 use engine_balances::normalizer::View;
 use feat_loans::loan::{Loan, MAX_PERIODS};
 use feat_loans::rate_changes::RateChangeForm;
-use feat_loans::store::write_loan;
+use feat_loans::store::{begin_schedule_write, write_loan};
 use kernel::db::Db;
 use kernel::period::Period;
 use serde_json::{Value, json};
@@ -598,9 +596,6 @@ async fn saving_principal_only_transfers_queues_a_balance_sync() {
 }
 
 /// Sure: test/controllers/loans_controller_test.rb: "saving an unrelated loan field does not queue a balance sync"
-// Ignored: the shared account update (`feat_accounts::update::update_account`) requests a sync on every
-// save, including a name-only one, where Sure queues none. The fix belongs to feat-accounts.
-#[ignore = "shared update_account always requests a sync; fix belongs to feat-accounts"]
 #[tokio::test]
 async fn saving_an_unrelated_loan_field_does_not_queue_a_balance_sync() {
     let app = SignedIn::admin().await;
@@ -1586,4 +1581,194 @@ async fn each_rate_change_input_is_a_labelled_form_field_without_an_id() {
     ));
     // Unscoped on purpose: the <template> copy is the one every added row clones.
     assert_eq!(count(&html, "[data-rate-change-row] input[id]"), 0);
+}
+
+/// Whether `SELECT ... FOR UPDATE NOWAIT` on the row can take its lock now (SQLSTATE 55P03 means
+/// another transaction holds it).
+async fn row_is_unlocked(db: &Db, table: &'static str, id: Uuid) -> bool {
+    let sql = format!("SELECT id FROM {table} WHERE id = $1 FOR UPDATE NOWAIT");
+    match sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .execute(db)
+        .await
+    {
+        Ok(_) => true,
+        Err(error) => {
+            assert_eq!(
+                error
+                    .as_database_error()
+                    .and_then(|e| e.code())
+                    .as_deref(),
+                Some("55P03"),
+                "only a held lock may refuse the NOWAIT: {error}"
+            );
+            false
+        }
+    }
+}
+
+/// Sure: test/controllers/loans_controller_locking_test.rb: "all rejected update forms render after account and loan locks are released"
+///
+/// Sure renders the form inside a notification subscriber that takes both locks `NOWAIT` from
+/// another connection; here the locks are tried once the 422 has been answered, which holds only if
+/// the request's transaction ended before the response was built.
+#[tokio::test]
+async fn all_rejected_update_forms_render_after_account_and_loan_locks_are_released() {
+    let app = SignedIn::admin().await;
+    let account = loan_account();
+    let loan_id = stored_loan(&app.db, account).await.id;
+    let snapshot = stored_snapshot(&app.db, account).await;
+    let rate_changes = "account[accountable_attributes][rate_changes][]";
+    let snapshot_key = "account[accountable_attributes][rate_schedule_snapshot]";
+    let submissions: Vec<Vec<(&str, &str)>> = vec![
+        // `{ rate_changes: [] }`: no snapshot.
+        vec![(rate_changes, "")],
+        // `{ rate_schedule_snapshot: "[]", rate_changes: [] }`: a snapshot that is not the schedule.
+        vec![(snapshot_key, "[]"), (rate_changes, "")],
+        // A half-filled row.
+        vec![
+            (snapshot_key, snapshot.as_str()),
+            (
+                "account[accountable_attributes][rate_changes][][effective_date]",
+                "",
+            ),
+            ("account[accountable_attributes][rate_changes][][rate]", "9"),
+        ],
+    ];
+
+    for pairs in submissions {
+        let response = app
+            .patch(&format!("/loans/{account}"), &form(pairs.as_slice()))
+            .await;
+
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            row_is_unlocked(&app.db, "accounts", account).await,
+            "the account row is free after {pairs:?}"
+        );
+        assert!(
+            row_is_unlocked(&app.db, "loans", loan_id).await,
+            "the loan row is free after {pairs:?}"
+        );
+    }
+}
+
+/// The account edit and the loan write share one transaction (Sure's `with_schedule_lock`), so a loan
+/// the lock reveals to be invalid rolls the account's own fields back with it. The request blocks on
+/// the account row, another writer commits an invalid start date to the loan, and the request then
+/// reads the loan under its lock and refuses.
+#[tokio::test]
+async fn a_loan_refused_under_the_lock_rolls_back_the_account_fields_submitted_with_it() {
+    let app = SignedIn::admin().await;
+    let account = loan_account();
+    let loan_id = stored_loan(&app.db, account).await.id;
+    let name_before = name_of(&app.db, account).await;
+    let balance_before = balance_of(&app.db, account).await;
+    let entries_before = row_count(&app.db, "entries").await;
+
+    let mut writer = begin_schedule_write(&app.db, account, loan_id)
+        .await
+        .expect("the schedule lock is taken");
+    let path = format!("/loans/{account}");
+    let new_balance = (balance_before - dec("1000")).to_string();
+    let submitted = form(&[
+        ("account[name]", "Renamed under lock"),
+        ("account[balance]", new_balance.as_str()),
+    ]);
+    let request = app.patch(&path, &submitted);
+    let writer_commits = async {
+        // Long enough for the request to have read the loan and reached the account row's lock.
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        sqlx::query("UPDATE loans SET start_date = $1 WHERE id = $2")
+            .bind(today() + chrono::Duration::days(30))
+            .bind(loan_id)
+            .execute(&mut *writer)
+            .await
+            .expect("the writer moves the start date into the future");
+        writer.commit().await.expect("the writer commits");
+    };
+
+    let (response, ()) = tokio::join!(request, writer_commits);
+
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(name_of(&app.db, account).await, name_before);
+    assert_eq!(balance_of(&app.db, account).await, balance_before);
+    assert_eq!(row_count(&app.db, "entries").await, entries_before);
+    assert!(row_is_unlocked(&app.db, "accounts", account).await);
+    assert!(row_is_unlocked(&app.db, "loans", loan_id).await);
+}
+
+/// Posts a loan whose opening valuation Entry's own validation refuses: its date is not after
+/// `Entry.min_supported_date`. Sure's two tests of a late create failure stub the opening balance
+/// manager to raise; a date the validation refuses is the same failure without a stub.
+async fn post_loan_with_refused_opening_valuation(app: &SignedIn, name: &str, nested: bool) {
+    let opening = years_ago(31).to_string();
+    let mut pairs = vec![
+        ("account[name]", name),
+        ("account[balance]", "50000"),
+        ("account[currency]", "USD"),
+        ("account[accountable_type]", "Loan"),
+        ("account[opening_balance_date]", opening.as_str()),
+    ];
+    if nested {
+        pairs.extend([
+            ("account[accountable_attributes][rate_type]", "fixed"),
+            ("account[accountable_attributes][interest_rate]", "6"),
+            ("account[accountable_attributes][term_months]", "12"),
+            ("account[accountable_attributes][initial_balance]", "50000"),
+        ]);
+    }
+    let accounts_before = row_count(&app.db, "accounts").await;
+
+    let response = app.post("/loans", &form(pairs.as_slice())).await;
+
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        row_count(&app.db, "accounts").await,
+        accounts_before,
+        "Account.count"
+    );
+    let html = body(response).await;
+    assert_eq!(count(&html, "form[action='/loans']"), 1);
+    assert_eq!(
+        count(
+            &html,
+            &format!("input[name='account[name]'][value='{name}']")
+        ),
+        1,
+        "what was typed comes back for correction"
+    );
+    if nested {
+        assert_eq!(
+            count(
+                &html,
+                "input[name='account[accountable_attributes][interest_rate]'][value='6']"
+            ),
+            1
+        );
+    } else {
+        assert!(
+            count(
+                &html,
+                "input[name='account[accountable_attributes][interest_rate]']"
+            ) >= 1,
+            "the loan's own fields are rendered even though the form sent none"
+        );
+    }
+}
+
+/// Sure: test/controllers/loans_controller_test.rb: "a create that fails on the opening valuation still re-renders the form"
+#[tokio::test]
+async fn a_create_that_fails_on_the_opening_valuation_still_re_renders_the_form() {
+    let app = SignedIn::admin().await;
+
+    post_loan_with_refused_opening_valuation(&app, "Loan With Bad Anchor", true).await;
+}
+
+/// Sure: test/controllers/loans_controller_test.rb: "a late create failure renders the loan's fields even when the form sent none"
+#[tokio::test]
+async fn a_late_create_failure_renders_the_loan_s_fields_even_when_the_form_sent_none() {
+    let app = SignedIn::admin().await;
+
+    post_loan_with_refused_opening_valuation(&app, "Loan Without Nested Attributes", false).await;
 }

@@ -150,6 +150,22 @@ pub fn parse_rate_schedule(schedule: &Value) -> Vec<(NaiveDate, Decimal)> {
 }
 
 impl Loan {
+    /// Whether a save from `self` to `after` changed a column the balance replay reads
+    /// (`Loan::BALANCE_INPUTS`: the schedule inputs, the insurance inputs, the original balance and
+    /// principal-only transfers), so the stored balances need a sync.
+    pub fn balance_inputs_changed(&self, after: &Loan) -> bool {
+        self.interest_rate != after.interest_rate
+            || self.term_months != after.term_months
+            || self.rate_type != after.rate_type
+            || self.start_date != after.start_date
+            || self.variable_rate_schedule != after.variable_rate_schedule
+            || self.day_count_convention != after.day_count_convention
+            || self.insurance_rate != after.insurance_rate
+            || self.insurance_rate_type != after.insurance_rate_type
+            || self.initial_balance != after.initial_balance
+            || self.principal_only_transfers != after.principal_only_transfers
+    }
+
     /// `Loan#variable_rate_type?`: anything non-blank that is not "fixed" counts, so a provider's
     /// own vocabulary is variable rather than unknown.
     pub fn is_variable_rate_type(&self) -> bool {
