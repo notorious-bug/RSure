@@ -301,3 +301,53 @@ async fn raises_error_when_external_id_collision_occurs_across_different_entryab
     assert!(matches!(&error, ImportError::Invalid(message)
         if message.contains("already exists with different entryable type")));
 }
+
+/// Sure: "re-importing a trade keeps the label of a user-modified entry and relabels an untouched one"
+#[tokio::test]
+async fn re_importing_a_trade_keeps_the_label_of_a_user_modified_entry_and_relabels_an_untouched_one()
+ {
+    let db = fixture_db().await;
+    let investment = investment_account(&db).await;
+    let mut adapter = ImportAdapter::new(investment.clone());
+    let aapl = label("aapl");
+    let args = |external_id: &str| ImportTrade {
+        external_id: Some(external_id.into()),
+        activity_label: Some("Reinvestment".into()),
+        ..trade_args(aapl, dec!(1), dec!(100), dec!(100), today())
+    };
+
+    let edited = import_trade(&db, &mut adapter, args("plaid_label_user"))
+        .await
+        .unwrap();
+    let untouched = import_trade(&db, &mut adapter, args("plaid_label_sync"))
+        .await
+        .unwrap();
+    for entry in [&edited, &untouched] {
+        sqlx::query("UPDATE trades SET investment_activity_label = 'Buy' WHERE id = $1")
+            .bind(entry.entryable_id.unwrap())
+            .execute(&db as &Db)
+            .await
+            .unwrap();
+    }
+    sqlx::query("UPDATE entries SET user_modified = TRUE WHERE id = $1")
+        .bind(edited.id)
+        .execute(&db as &Db)
+        .await
+        .unwrap();
+
+    import_trade(&db, &mut adapter, args("plaid_label_user"))
+        .await
+        .unwrap();
+    import_trade(&db, &mut adapter, args("plaid_label_sync"))
+        .await
+        .unwrap();
+
+    let labels = [
+        trade_of(&db, &edited).await.investment_activity_label,
+        trade_of(&db, &untouched).await.investment_activity_label,
+    ];
+    assert_eq!(
+        [Some("Buy".to_string()), Some("Reinvestment".to_string())],
+        labels
+    );
+}

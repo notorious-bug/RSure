@@ -782,6 +782,10 @@ async fn carries_a_locked_cost_basis_forward_to_the_next_days_holding() {
     assert_eq!(next_day.cost_basis, Some(dec!(42)));
     assert_eq!(next_day.cost_basis_source.as_deref(), Some("manual"));
     assert!(next_day.cost_basis_locked);
+    assert!(
+        next_day.cost_basis_carried,
+        "a copy of the user's lock, not a lock of their own"
+    );
 }
 
 /// `holding.set_manual_cost_basis!(value)`, on the row the import returned. Returns the stored row.
@@ -1326,4 +1330,78 @@ async fn adopts_unowned_holding_on_unique_index_collision_by_updating_attrs_and_
         holding_count_on(&db, investment.id, aapl, holding_date).await,
         1
     );
+}
+
+/// `investment_account.holdings.create!(... price_at_parity: true)`: a calculated row priced at 1:1.
+async fn calculated_parity_holding(
+    db: &kernel::db::Db,
+    account_id: uuid::Uuid,
+    security_id: uuid::Uuid,
+    date: chrono::NaiveDate,
+) -> uuid::Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO holdings (account_id, security_id, date, qty, price, amount, currency, \
+           price_at_parity, created_at, updated_at) \
+         VALUES ($1, $2, $3, 10, 140, 1400, 'USD', TRUE, $4, $4) RETURNING id",
+    )
+    .bind(account_id)
+    .bind(security_id)
+    .bind(date)
+    .bind(now())
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+/// Sure: "a provider price clears the parity mark on a calculated holding it replaces"
+#[tokio::test]
+async fn a_provider_price_clears_the_parity_mark_on_a_calculated_holding_it_replaces() {
+    let db = fixture_db().await;
+    let investment = investment_account(&db).await;
+    let mut adapter = ImportAdapter::new(investment.clone());
+    let aapl = label("aapl");
+    let date = days_ago(10);
+    let calculated = calculated_parity_holding(&db, investment.id, aapl, date).await;
+
+    let imported = import(
+        &db,
+        &mut adapter,
+        ImportHolding {
+            price: Some(dec!(150)),
+            ..holding_args(aapl, dec!(10), dec!(1500), date)
+        },
+    )
+    .await;
+
+    assert_eq!(calculated, imported.id);
+    assert!(!holding(&db, calculated).await.price_at_parity);
+}
+
+/// Sure: "a provider adopting a calculated holding on collision clears its parity mark"
+#[tokio::test]
+async fn a_provider_adopting_a_calculated_holding_on_collision_clears_its_parity_mark() {
+    let db = fixture_db().await;
+    let investment = investment_account(&db).await;
+    let mut adapter = ImportAdapter::new(investment.clone());
+    let aapl = label("aapl");
+    let date = days_ago(10);
+    let account_provider = create_account_provider(&db, investment.id, "PlaidAccount").await;
+    let calculated = calculated_parity_holding(&db, investment.id, aapl, date).await;
+
+    let imported = import(
+        &db,
+        &mut adapter,
+        ImportHolding {
+            price: Some(dec!(150)),
+            external_id: Some("ext-parity".into()),
+            account_provider_id: Some(account_provider),
+            ..holding_args(aapl, dec!(10), dec!(1500), date)
+        },
+    )
+    .await;
+
+    let stored = holding(&db, calculated).await;
+    assert_eq!(calculated, imported.id);
+    assert_eq!(Some(account_provider), stored.account_provider_id);
+    assert!(!stored.price_at_parity);
 }

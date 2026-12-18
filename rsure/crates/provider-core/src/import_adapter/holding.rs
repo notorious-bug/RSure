@@ -180,6 +180,8 @@ impl ImportAdapter {
         row.qty = args.quantity;
         row.price = args.price.unwrap_or_default();
         row.amount = args.amount;
+        // The provider's own price replaces any calculated one priced at 1:1.
+        row.price_at_parity = false;
         row.account_provider_id = account_provider_id;
         // Stored as given, a blank id included, as Sure does; lookups treat blank as absent.
         row.external_id = args.external_id.clone();
@@ -204,6 +206,9 @@ impl ImportAdapter {
                 row.cost_basis = correction.cost_basis;
                 row.cost_basis_source = correction.source.clone();
                 row.cost_basis_locked = true;
+                // A copy of the user's lock, not a new statement of theirs: released with it, and
+                // never an anchor the calculators roll forward from.
+                row.cost_basis_carried = true;
             }
             None if reconciled.should_update => {
                 row.cost_basis = reconciled.cost_basis;
@@ -323,13 +328,18 @@ fn new_row(
         account_provider_id: None,
         amount: Decimal::ZERO,
         cost_basis: None,
+        cost_basis_carried: false,
         cost_basis_locked: false,
+        cost_basis_locked_at: None,
+        cost_basis_locked_qty: None,
+        cost_basis_locked_unit_cost: None,
         cost_basis_source: None,
         created_at: now,
         currency: currency.to_string(),
         date,
         external_id: None,
         price: Decimal::ZERO,
+        price_at_parity: false,
         provider_security_id: None,
         qty: Decimal::ZERO,
         security_id,
@@ -702,8 +712,10 @@ async fn insert_full(conn: &mut PgConnection, row: &Holding) -> Result<(), sqlx:
     sqlx::query(
         "INSERT INTO holdings (id, account_id, account_provider_id, amount, cost_basis, cost_basis_locked, \
            cost_basis_source, created_at, currency, date, external_id, price, provider_security_id, qty, \
-           security_id, security_locked, updated_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
+           security_id, security_locked, updated_at, cost_basis_carried, cost_basis_locked_at, \
+           cost_basis_locked_qty, cost_basis_locked_unit_cost, price_at_parity) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, \
+           $20, $21, $22)",
     )
     .bind(row.id)
     .bind(row.account_id)
@@ -722,6 +734,11 @@ async fn insert_full(conn: &mut PgConnection, row: &Holding) -> Result<(), sqlx:
     .bind(row.security_id)
     .bind(row.security_locked)
     .bind(row.updated_at)
+    .bind(row.cost_basis_carried)
+    .bind(row.cost_basis_locked_at)
+    .bind(row.cost_basis_locked_qty)
+    .bind(row.cost_basis_locked_unit_cost)
+    .bind(row.price_at_parity)
     .execute(conn)
     .await?;
     Ok(())
@@ -732,7 +749,9 @@ async fn update_full(conn: &mut PgConnection, row: &Holding) -> Result<(), sqlx:
         "UPDATE holdings SET account_id = $2, account_provider_id = $3, amount = $4, cost_basis = $5, \
            cost_basis_locked = $6, cost_basis_source = $7, currency = $8, date = $9, external_id = $10, \
            price = $11, provider_security_id = $12, qty = $13, security_id = $14, security_locked = $15, \
-           updated_at = $16 WHERE id = $1",
+           updated_at = $16, cost_basis_carried = $17, cost_basis_locked_at = $18, \
+           cost_basis_locked_qty = $19, cost_basis_locked_unit_cost = $20, price_at_parity = $21 \
+         WHERE id = $1",
     )
     .bind(row.id)
     .bind(row.account_id)
@@ -750,6 +769,11 @@ async fn update_full(conn: &mut PgConnection, row: &Holding) -> Result<(), sqlx:
     .bind(row.security_id)
     .bind(row.security_locked)
     .bind(row.updated_at)
+    .bind(row.cost_basis_carried)
+    .bind(row.cost_basis_locked_at)
+    .bind(row.cost_basis_locked_qty)
+    .bind(row.cost_basis_locked_unit_cost)
+    .bind(row.price_at_parity)
     .execute(conn)
     .await?;
     Ok(())
@@ -792,6 +816,7 @@ async fn resolve_collision(
     updated.qty = args.quantity;
     updated.price = args.price.unwrap_or_default();
     updated.amount = args.amount;
+    updated.price_at_parity = false;
 
     let reconciled = cost_basis_reconciler::reconcile(
         Some(&to_existing(&existing)),
@@ -813,7 +838,8 @@ async fn resolve_collision(
 
     sqlx::query(
         "UPDATE holdings SET qty = $2, price = $3, amount = $4, cost_basis = $5, \
-           cost_basis_source = $6, account_provider_id = $7, external_id = $8 WHERE id = $1",
+           cost_basis_source = $6, account_provider_id = $7, external_id = $8, price_at_parity = $9 \
+         WHERE id = $1",
     )
     .bind(updated.id)
     .bind(updated.qty)
@@ -823,6 +849,7 @@ async fn resolve_collision(
     .bind(&updated.cost_basis_source)
     .bind(updated.account_provider_id)
     .bind(&updated.external_id)
+    .bind(updated.price_at_parity)
     .execute(&mut *conn)
     .await?;
     Ok(updated)

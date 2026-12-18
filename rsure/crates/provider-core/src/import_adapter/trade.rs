@@ -112,6 +112,13 @@ impl ImportAdapter {
             None => (None, new_trade(now)),
         };
 
+        // A label the user set by editing the trade survives the re-import.
+        let activity_label = match (&entry, trade.investment_activity_label.as_deref()) {
+            (Some(entry), Some(stored)) if entry.user_modified && !stored.trim().is_empty() => {
+                stored.to_string()
+            }
+            _ => activity_label,
+        };
         let mut trade_row = trade.clone();
         trade_row.security_id = security.id;
         trade_row.qty = Some(args.quantity);
