@@ -1,6 +1,7 @@
-FROM docker.io/library/alpine:3.23
+# alpine:3.23
+FROM docker.io/library/alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
 RUN apk add --no-cache ca-certificates postgresql18-client \
-    && addgroup -S rsure && adduser -S -G rsure rsure \
+    && addgroup -S -g 65532 rsure && adduser -S -u 65532 -G rsure rsure \
     && mkdir -p /var/lib/rsure && chown rsure:rsure /var/lib/rsure
 COPY rsure /usr/local/bin/rsure
 COPY locales /opt/rsure/locales
