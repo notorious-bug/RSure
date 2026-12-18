@@ -66,7 +66,7 @@ Wave 2   WS-20 Dashboard ◄── 12, 15      WS-21 Reports ◄── 12, 15
          WS-24 Investments ◄── 10, 11, 12  WS-25 Loans ◄── 10, 12
                                          │
 Wave 3   WS-30 Market data (FX + prices)   WS-90 Release & cut-over
-                                           WS-91 Distroless image ◄── 90   (planned only)
+                                           WS-91 Distroless image ◄── 90
                                          │
 Post-v1  WS-31 Interactive Brokers ◄── 10, 12, 24, 30   (Wave 4, planned only)
 ```
@@ -101,7 +101,7 @@ Current status of each one is in [FEATURES.md](FEATURES.md).
 | [WS-25](workstreams/WS-25-loans.md) | Loans: amortization, payoff, simulator | 2 | 10, 12 | ~3.6k | ~7.4k |
 | [WS-30](workstreams/WS-30-market-data.md) | Market data: exchange rates and security prices | 3 | 12, 24 | ~3.2k | ~2.9k |
 | [WS-90](workstreams/WS-90-release-cutover.md) | Packaging, backups, full parity run, switch-over | 3 | all | new code | — |
-| [WS-91](workstreams/WS-91-distroless-image.md) | Distroless container image as a build option, planned only | 3 | 90 | new code | — |
+| [WS-91](workstreams/WS-91-distroless-image.md) | Distroless container image as a build option | 3 | 90 | new code | — |
 | [WS-31](workstreams/WS-31-interactive-brokers.md) | Interactive Brokers (Flex Query sync), post-v1, planned only | 4 | 10, 12, 24, 30 | ~3.0k (+ shared provider plumbing) | ~3.0k |
 
 "Lines" are estimates from file sizes (Sure averages about 42 bytes per line). About a third of them are comments and blank lines.
