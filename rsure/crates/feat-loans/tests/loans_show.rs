@@ -1,13 +1,13 @@
 //! Port of the account-page tests of `test/controllers/loans_controller_test.rb` that the W8 port
 //! left out (Sure's show page: the overview, schedule and chart). Each test names the Sure test it
-//! follows. Not ported here:
-//!
-//! Skipped (Mocha stubs of `Loan::PayoffChart#payload`, with no seam for the failure or the build
-//! count in the Rust engine): "a chart payload that raises degrades to the time-series chart instead
-//! of a 500", "a frame request outside the chart card does not build the chart payload".
+//! follows. The two tests that stub `Loan::PayoffChart#payload` in Sure register a payload source of
+//! their own for the chart card, which fails or counts its builds.
 
 mod common;
 mod web_support;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::http::StatusCode;
 use chrono::{Months, NaiveDate};
@@ -707,6 +707,87 @@ async fn a_chart_details_frame_request_carries_the_mount_and_both_cards_inside_t
         h4_count(&frame, &ui::i18n::t("UI.account.chart.loan.interest_saved")),
         1
     );
+}
+
+/// A payload source that never builds: the failure Sure's test injects with `stubs(:payload).raises`.
+struct FailingPayloads;
+
+impl feat_loans::web::chart::PayloadSource for FailingPayloads {
+    fn payload<'a>(
+        &'a self,
+        _chart: &'a feat_loans::engine::payoff_chart::PayoffChart<'_>,
+        _db: &'a Db,
+    ) -> feat_loans::web::chart::PayloadFuture<'a> {
+        Box::pin(async {
+            Err(
+                feat_loans::engine::payoff_chart::PayoffChartError::Projection(
+                    feat_loans::engine::amortization_math::ArgumentError("boom".to_string()),
+                ),
+            )
+        })
+    }
+}
+
+/// A payload source that counts its builds, where Sure's test says `expects(:payload).never`.
+#[derive(Default)]
+struct CountingPayloads {
+    builds: AtomicUsize,
+}
+
+impl feat_loans::web::chart::PayloadSource for CountingPayloads {
+    fn payload<'a>(
+        &'a self,
+        chart: &'a feat_loans::engine::payoff_chart::PayoffChart<'_>,
+        db: &'a Db,
+    ) -> feat_loans::web::chart::PayloadFuture<'a> {
+        self.builds.fetch_add(1, Ordering::SeqCst);
+        Box::pin(chart.payload(db))
+    }
+}
+
+/// Sure: test/controllers/loans_controller_test.rb: "a chart payload that raises degrades to the time-series chart instead of a 500"
+#[tokio::test]
+async fn a_chart_payload_that_raises_degrades_to_the_time_series_chart_instead_of_a_500() {
+    let app = SignedIn::account_page_with_payloads(Arc::new(FailingPayloads)).await;
+    let account = loan_account();
+
+    let response = app
+        .get(&format!("{}?tab=schedule", account_path(account)))
+        .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body(response).await;
+    assert_eq!(
+        count_selector(&html, "[data-controller='time-series-chart']"),
+        1
+    );
+    assert_eq!(
+        count_selector(&html, "[data-controller='loan-payoff-chart']"),
+        0
+    );
+    assert!(
+        html.contains("Total Interest"),
+        "the Schedule tab still renders"
+    );
+}
+
+/// Sure: test/controllers/loans_controller_test.rb: "a frame request outside the chart card does not build the chart payload"
+#[tokio::test]
+async fn a_frame_request_outside_the_chart_card_does_not_build_the_chart_payload() {
+    let payloads = Arc::new(CountingPayloads::default());
+    let app = SignedIn::account_page_with_payloads(payloads.clone()).await;
+    let account = loan_account();
+    let frame_id = format!("entries_account_{account}");
+
+    let response = app
+        .get_with(
+            &format!("{}?page=2", account_path(account)),
+            &[("Turbo-Frame", frame_id.as_str())],
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(payloads.builds.load(Ordering::SeqCst), 0);
 }
 
 /// Sure: test/controllers/loans_controller_test.rb: "the account's container frame request still builds the chart payload"

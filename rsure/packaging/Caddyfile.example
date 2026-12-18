@@ -1,0 +1,17 @@
+# Caddy in front of RSure, with automatic TLS.
+#
+# Use a name that resolves to this host and that Caddy can get a certificate for:
+#   - a public name, with ports 80 and 443 reachable for the ACME challenge, or
+#   - a Tailscale name (host.your-tailnet.ts.net), where Caddy fetches the certificate from
+#     Tailscale (run `tailscale cert` permissions for the caddy user, see Caddy's docs), or
+#   - a LAN name with `tls internal`, which uses Caddy's own CA (install its root certificate
+#     on your devices).
+rsure.example.com {
+	# tls internal
+	encode zstd gzip
+	# RSure listens on loopback; with Compose, publish 127.0.0.1:3000 as packaging/compose.yml does.
+	reverse_proxy 127.0.0.1:3000 {
+		health_uri /up
+		health_interval 30s
+	}
+}

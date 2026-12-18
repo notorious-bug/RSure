@@ -177,3 +177,27 @@ fn a_bad_bind_address_a_missing_file_and_unknown_keys_are_errors() {
         Err(ConfigError::Parse { .. })
     ));
 }
+
+#[test]
+fn backup_retention_defaults_to_two_weeks_and_can_be_set() {
+    let base = [
+        ("DATABASE_URL", "postgres://x@h/d"),
+        ("SECRET_KEY_BASE", "s"),
+    ];
+    let default = Config::load(None, &env(&base)).unwrap();
+    assert_eq!(default.backup_keep_days, 14);
+
+    let mut with = base.to_vec();
+    with.push(("RSURE_BACKUP_KEEP_DAYS", "30"));
+    assert_eq!(
+        Config::load(None, &env(&with)).unwrap().backup_keep_days,
+        30
+    );
+
+    let mut bad = base.to_vec();
+    bad.push(("RSURE_BACKUP_KEEP_DAYS", "soon"));
+    assert!(matches!(
+        Config::load(None, &env(&bad)),
+        Err(ConfigError::InvalidKeepDays(_))
+    ));
+}

@@ -16,9 +16,15 @@ async fn get(router: Router, path: &str) -> StatusCode {
         .status()
 }
 
+/// A handler whose body never returns; the `&str` output names the response type the closure form
+/// `|| async { panic!() }` leaves to the never-type fallback, which newer compilers refuse.
+async fn boom() -> &'static str {
+    panic!("boom")
+}
+
 #[tokio::test]
 async fn a_panicking_handler_answers_500_instead_of_dropping_the_connection() {
-    let router = Router::new().route("/boom", axum::routing::get(|| async { panic!("boom") }));
+    let router = Router::new().route("/boom", axum::routing::get(boom));
 
     assert_eq!(
         get(app::with_layers(router), "/boom").await,

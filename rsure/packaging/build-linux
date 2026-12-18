@@ -1,0 +1,23 @@
+#!/bin/bash
+# Run in a clean Linux checkout with Rust, musl-tools and the matching rust-std target.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+case $(uname -m) in
+    x86_64|aarch64) target="$(uname -m)-unknown-linux-musl" ;;
+    *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;;
+esac
+out=${CARGO_TARGET_DIR:-target}
+cargo build --locked --release --target "$target" --bin rsure
+binary="$out/$target/release/rsure"
+headers=$(readelf -lW "$binary")
+if [[ $headers == *INTERP* ]]; then
+    echo "Expected a static binary" >&2
+    exit 1
+fi
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+install -m 755 "$binary" "$stage/rsure"
+find locales -type f -name '*.yml' -exec cp --parents -t "$stage" {} +
+chmod -R a+rX "$stage/locales"
+install -m 644 packaging/rsure.service "$stage"
+tar -C "$stage" -czf "$out/rsure-$target.tar.gz" rsure locales rsure.service

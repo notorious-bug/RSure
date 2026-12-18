@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
 use kernel::auth::users::{self, CreateUserError, NewUser};
+use kernel::backup::{self, Reason, RestoreMode};
 use kernel::config::Config;
 use kernel::db::Db;
 
@@ -23,11 +24,29 @@ pub struct Cli {
 pub enum Command {
     /// Starts the web server and the job workers.
     Serve,
+    /// Writes a backup of the database to the data directory's `backups` folder.
+    Backup {
+        #[command(subcommand)]
+        command: BackupCommand,
+    },
+    /// Loads a backup file into the database. Stop `rsure serve` first.
+    Restore {
+        file: PathBuf,
+        /// Drop what is in the database first. Without it the database must be empty.
+        #[arg(long)]
+        replace: bool,
+    },
     /// Manages users.
     User {
         #[command(subcommand)]
         command: UserCommand,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BackupCommand {
+    /// Takes a backup now and deletes the ones past the retention period.
+    Now,
 }
 
 #[derive(Debug, Subcommand)]
@@ -59,6 +78,19 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
     let config = Config::load(cli.config.as_deref(), &|name| std::env::var(name).ok())?;
     match cli.command {
         Command::Serve => crate::server::serve(config).await,
+        Command::Backup {
+            command: BackupCommand::Now,
+        } => {
+            let file =
+                backup::create(&config, Reason::Manual, chrono::Utc::now().naive_utc()).await?;
+            let removed = backup::prune(&config, config.backup_keep_days).await?;
+            println!(
+                "Backup written to {} ({removed} old backups deleted)",
+                file.display()
+            );
+            Ok(())
+        }
+        Command::Restore { file, replace } => restore_backup(&config, &file, replace).await,
         Command::User { command } => {
             let state = crate::server::prepare_runtime(config).await?;
             let message = match command {
@@ -87,6 +119,35 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
             Ok(())
         }
     }
+}
+
+/// `rsure restore`: refuses to touch a database that has data unless `replace` is set.
+async fn restore_backup(
+    config: &Config,
+    file: &std::path::Path,
+    replace: bool,
+) -> anyhow::Result<()> {
+    let db = kernel::db::connect(&config.database_url)
+        .await
+        .context("connecting to the database")?;
+    let has_data = kernel::db::has_tables(&db).await?;
+    db.close().await;
+    if has_data && !replace {
+        bail!(
+            "the database already has tables: restore into an empty database, or pass --replace to overwrite it"
+        );
+    }
+    let mode = if replace {
+        RestoreMode::ReplaceExisting
+    } else {
+        RestoreMode::IntoEmpty
+    };
+    backup::restore(config, file, mode).await?;
+    println!(
+        "Restored {}. Start rsure to bring the schema up to date.",
+        file.display()
+    );
+    Ok(())
 }
 
 fn password_or_stdin(password: Option<String>) -> anyhow::Result<String> {

@@ -4,6 +4,10 @@
 //! axis, the projection's cards, and the legend. A loan without a schedule, or a payload that fails
 //! to build, keeps the time-series chart every account has.
 
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
 use kernel::AppState;
 use kernel::db::Db;
 use kernel::hooks::{AccountChartBody, AccountChartContext, Hooks};
@@ -15,18 +19,46 @@ use uuid::Uuid;
 
 use super::tabs;
 use crate::engine::payoff_chart::{
-    ChartPeriod, PayoffChart, PayoffChartPayload, WINDOW_KEYS, window_options,
+    ChartPeriod, PayoffChart, PayoffChartError, PayoffChartPayload, WINDOW_KEYS, window_options,
 };
 use crate::loan::Loan;
 use ui::html::escape;
 use ui::i18n::{t, t_with};
 
 pub fn register(hooks: &mut Hooks) {
-    hooks.set_account_chart_body(AccountableType::Loan, render);
+    register_with(hooks, Arc::new(DatabasePayloads));
+}
+
+/// The boxed future of a payload build.
+pub type PayloadFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Option<PayoffChartPayload>, PayoffChartError>> + Send + 'a>>;
+
+/// Where the chart card gets its payload. The page uses [`DatabasePayloads`]; a test registers its own
+/// to count builds or make one fail, where Sure's tests stub `Loan::PayoffChart#payload`.
+pub trait PayloadSource: Send + Sync + 'static {
+    fn payload<'a>(&'a self, chart: &'a PayoffChart<'_>, db: &'a Db) -> PayloadFuture<'a>;
+}
+
+/// The payload `PayoffChart` builds from the database.
+pub struct DatabasePayloads;
+
+impl PayloadSource for DatabasePayloads {
+    fn payload<'a>(&'a self, chart: &'a PayoffChart<'_>, db: &'a Db) -> PayloadFuture<'a> {
+        Box::pin(chart.payload(db))
+    }
+}
+
+/// `register` with the payload source the card reads.
+pub fn register_with(hooks: &mut Hooks, source: Arc<dyn PayloadSource>) {
+    hooks.set_account_chart_body(AccountableType::Loan, move |state, context| {
+        let source = Arc::clone(&source);
+        async move { render(source.as_ref(), state, context).await }
+    });
 }
 
 /// The loan chart's body for the account page's chart card, or `None` for the time-series chart.
 async fn render(
+    source: &dyn PayloadSource,
     state: AppState,
     context: AccountChartContext,
 ) -> anyhow::Result<Option<AccountChartBody>> {
@@ -63,7 +95,7 @@ async fn render(
     if let Some(projection) = extra_projection.as_ref() {
         chart = chart.with_extra_projection(projection);
     }
-    let payload = match chart.payload(&state.db).await {
+    let payload = match source.payload(&chart, &state.db).await {
         Ok(Some(payload)) => payload,
         Ok(None) => return Ok(None),
         Err(error) => {

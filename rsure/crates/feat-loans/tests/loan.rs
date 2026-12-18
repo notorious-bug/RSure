@@ -1,5 +1,5 @@
-//! Sure: test/models/loan_test.rb. The four "a balance input change ..." sync tests are not ported
-//! (see the report): the loan write path does not yet request account syncs.
+//! Sure: test/models/loan_test.rb. A loan saved through `store::write_loan_and_sync` is the Rust
+//! counterpart of `Loan#update!` with its `after_update_commit` sync.
 
 mod common;
 
@@ -735,4 +735,117 @@ fn variable_rate_update_for_accepts_both_ends_of_the_form_s_bounds() {
             .variable_rate_schedule,
         Some(json!({ "2026-01-15": "100.0" }))
     );
+}
+
+/// `account.loan.update!(principal_only_transfers: true)`: the loan is written as the controller writes
+/// it, and the balance sync it asks for is requested in the same transaction.
+async fn enable_principal_only_transfers(db: &Db, loan: &Loan) {
+    let account_id = loan.account.as_ref().expect("a loan with an account").id;
+    let mut after = loan.clone();
+    after.principal_only_transfers = true;
+    let mut tx = db.begin().await.expect("a transaction");
+    feat_loans::store::write_loan_and_sync(&mut tx, account_id, loan, &after, common::now())
+        .await
+        .expect("the loan is written");
+    tx.commit().await.expect("the write commits");
+}
+
+/// `Sync.where(syncable: account).count`.
+async fn sync_count(db: &Db, account_id: uuid::Uuid) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM syncs WHERE syncable_type = 'Account' AND syncable_id = $1",
+    )
+    .bind(account_id)
+    .fetch_one(db)
+    .await
+    .expect("the syncs are counted")
+}
+
+/// `Sync.create!(syncable: account, status: :syncing, ...)`.
+async fn create_syncing_sync(
+    db: &Db,
+    account_id: uuid::Uuid,
+    created_at: chrono::NaiveDateTime,
+    cancel_requested_at: Option<chrono::NaiveDateTime>,
+) -> uuid::Uuid {
+    let mut new = kernel::models::NewSync::new("Account", account_id, created_at);
+    new.status = kernel::models::SyncStatus::Syncing;
+    new.syncing_at = Some(created_at);
+    new.cancel_requested_at = cancel_requested_at;
+    kernel::models::SyncRecord::insert(db, new)
+        .await
+        .expect("the sync is created")
+        .id
+}
+
+/// `sync.reload.full_resync_requested?`.
+async fn full_resync_requested(db: &Db, sync_id: uuid::Uuid) -> bool {
+    sqlx::query_scalar("SELECT full_resync_requested FROM syncs WHERE id = $1")
+        .bind(sync_id)
+        .fetch_one(db)
+        .await
+        .expect("the sync is read")
+}
+
+/// Sure: test/models/loan_test.rb: "a balance input change during a running sync requests a full follow-up"
+#[tokio::test]
+async fn a_balance_input_change_during_a_running_sync_requests_a_full_follow_up() {
+    let db = fixture_db().await;
+    let loan = build_loan_account(&db, dec("80000"), Some(dec("20000"))).await;
+    let account_id = loan.account.as_ref().expect("an account").id;
+    let sync = create_syncing_sync(&db, account_id, common::now(), None).await;
+    let before = sync_count(&db, account_id).await;
+
+    enable_principal_only_transfers(&db, &loan).await;
+
+    assert_eq!(
+        sync_count(&db, account_id).await,
+        before,
+        "no sync is added"
+    );
+    assert!(full_resync_requested(&db, sync).await);
+}
+
+/// Sure: test/models/loan_test.rb: "a balance input change with no running sync starts a sync"
+#[tokio::test]
+async fn a_balance_input_change_with_no_running_sync_starts_a_sync() {
+    let db = fixture_db().await;
+    let loan = build_loan_account(&db, dec("80000"), Some(dec("20000"))).await;
+    let account_id = loan.account.as_ref().expect("an account").id;
+    let before = sync_count(&db, account_id).await;
+
+    enable_principal_only_transfers(&db, &loan).await;
+
+    assert_eq!(sync_count(&db, account_id).await, before + 1);
+}
+
+/// Sure: test/models/loan_test.rb: "a balance input change ignores a syncing sync outside the visible window"
+#[tokio::test]
+async fn a_balance_input_change_ignores_a_syncing_sync_outside_the_visible_window() {
+    let db = fixture_db().await;
+    let loan = build_loan_account(&db, dec("80000"), Some(dec("20000"))).await;
+    let account_id = loan.account.as_ref().expect("an account").id;
+    let stale = common::now() - kernel::models::VISIBLE_FOR - chrono::Duration::minutes(1);
+    let sync = create_syncing_sync(&db, account_id, stale, None).await;
+    let before = sync_count(&db, account_id).await;
+
+    enable_principal_only_transfers(&db, &loan).await;
+
+    assert_eq!(sync_count(&db, account_id).await, before + 1);
+    assert!(!full_resync_requested(&db, sync).await);
+}
+
+/// Sure: test/models/loan_test.rb: "a balance input change ignores a cancel-requested sync"
+#[tokio::test]
+async fn a_balance_input_change_ignores_a_cancel_requested_sync() {
+    let db = fixture_db().await;
+    let loan = build_loan_account(&db, dec("80000"), Some(dec("20000"))).await;
+    let account_id = loan.account.as_ref().expect("an account").id;
+    let sync = create_syncing_sync(&db, account_id, common::now(), Some(common::now())).await;
+    let before = sync_count(&db, account_id).await;
+
+    enable_principal_only_transfers(&db, &loan).await;
+
+    assert_eq!(sync_count(&db, account_id).await, before + 1);
+    assert!(!full_resync_requested(&db, sync).await);
 }

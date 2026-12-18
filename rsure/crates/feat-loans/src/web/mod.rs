@@ -15,3 +15,12 @@ pub fn register_hooks(hooks: &mut kernel::hooks::Hooks) {
     tabs::register(hooks);
     chart::register(hooks);
 }
+
+/// `register_hooks` with the chart card reading its payload from `source`.
+pub fn register_hooks_with(
+    hooks: &mut kernel::hooks::Hooks,
+    source: std::sync::Arc<dyn chart::PayloadSource>,
+) {
+    tabs::register(hooks);
+    chart::register_with(hooks, source);
+}

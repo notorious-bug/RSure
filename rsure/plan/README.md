@@ -11,6 +11,7 @@ Source of truth for behaviour: the Ruby app at the root of this repository, whic
 2. [CONVENTIONS.md](CONVENTIONS.md): repo layout, who owns what, kernel contracts, porting rules, definition of done.
 3. Your workstream file in [workstreams/](workstreams/).
 4. [BACKLOG.md](BACKLOG.md): what is deliberately left out, so you don't port it by accident.
+5. [FEATURES.md](FEATURES.md): every Sure feature mapped to its workstream and status, and what is left.
 
 ## Scope of v1
 
@@ -65,6 +66,8 @@ Wave 2   WS-20 Dashboard ◄── 12, 15      WS-21 Reports ◄── 12, 15
          WS-24 Investments ◄── 10, 11, 12  WS-25 Loans ◄── 10, 12
                                          │
 Wave 3   WS-30 Market data (FX + prices)   WS-90 Release & cut-over
+                                         │
+Post-v1  WS-31 Interactive Brokers ◄── 10, 12, 24, 30   (Wave 4, planned only)
 ```
 
 - **Wave 0** has 2 agents in parallel. Everything else waits for it, because it fixes the schema, the crate layout and the shared UI.
@@ -74,6 +77,8 @@ Wave 3   WS-30 Market data (FX + prices)   WS-90 Release & cut-over
 - **Data dependencies** don't block anything. Every agent loads Sure's own test fixtures into a test database, so the dashboard can render balances before the balance engine that computes them exists.
 
 ## Workstreams
+
+Current status of each one is in [FEATURES.md](FEATURES.md).
 
 | ID | Workstream | Wave | Hard deps | Ruby/ERB to port | Tests to port |
 |---|---|---|---|---|---|
@@ -95,6 +100,7 @@ Wave 3   WS-30 Market data (FX + prices)   WS-90 Release & cut-over
 | [WS-25](workstreams/WS-25-loans.md) | Loans: amortization, payoff, simulator | 2 | 10, 12 | ~3.6k | ~7.4k |
 | [WS-30](workstreams/WS-30-market-data.md) | Market data: exchange rates and security prices | 3 | 12, 24 | ~3.2k | ~2.9k |
 | [WS-90](workstreams/WS-90-release-cutover.md) | Packaging, backups, full parity run, switch-over | 3 | all | new code | — |
+| [WS-31](workstreams/WS-31-interactive-brokers.md) | Interactive Brokers (Flex Query sync), post-v1, planned only | 4 | 10, 12, 24, 30 | ~3.0k (+ shared provider plumbing) | ~3.0k |
 
 "Lines" are estimates from file sizes (Sure averages about 42 bytes per line). About a third of them are comments and blank lines.
 

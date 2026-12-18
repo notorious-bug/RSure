@@ -2,8 +2,8 @@
 //! the accessible description it quotes.
 //!
 //! Sure's `Date.new(2027, 1, 15)` is kept as the pinned day, and its relative dates are taken from it.
-//! Skipped: "building the payload does not repeat its lookups per scheduled payment" counts SQL
-//! statements through ActiveSupport notifications, which has no equivalent in the port.
+//! "building the payload does not repeat its lookups per scheduled payment" counts SQL statements and
+//! is in `payoff_chart_statements.rs`, a binary of its own so no other test's queries are counted.
 mod common;
 
 use std::collections::BTreeMap;

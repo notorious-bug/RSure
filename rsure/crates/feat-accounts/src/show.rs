@@ -149,7 +149,7 @@ pub async fn show(
     // A feature crate's own chart body (the loan balance chart) replaces the time-series chart. A
     // failing renderer leaves the time-series chart, so one feature cannot take the page down.
     let loan_body = match kind {
-        Some(kind) => {
+        Some(kind) if chart_card_requested(id) => {
             let context = AccountChartContext {
                 family_id: current.family.id,
                 account_id: id,
@@ -169,7 +169,7 @@ pub async fn show(
                 }
             }
         }
-        None => None,
+        _ => None,
     };
     let chart = chart::build(
         &state.db,
@@ -539,4 +539,18 @@ fn edit_path(accountable_type: &str, id: Uuid) -> Option<String> {
         _ => return None,
     };
     Some(format!("/{collection}/{id}/edit"))
+}
+
+/// Sure's `AccountsController#chart_card_requested?`: a plain visit, or a frame request for one of
+/// the two frames the chart card sits inside (the account's container and the card's own
+/// `chart_details`). A feature's chart body is not built for any other frame, whose response is
+/// discarded.
+fn chart_card_requested(account: Uuid) -> bool {
+    match ui::context::turbo_frame_request_id() {
+        None => true,
+        Some(frame) => {
+            frame == format!("container_account_{account}")
+                || frame == format!("chart_details_account_{account}")
+        }
+    }
 }

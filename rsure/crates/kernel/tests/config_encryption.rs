@@ -8,6 +8,7 @@ fn config(secret_key_base: &str, keys: [Option<&str>; 3]) -> Config {
         bind: "127.0.0.1:3000".parse().unwrap(),
         database_url: String::new(),
         data_dir: ".".into(),
+        backup_keep_days: 14,
         secret_key_base: secret_key_base.to_string(),
         dev_autologin: false,
         encryption_primary_key: keys[0].map(str::to_string),
