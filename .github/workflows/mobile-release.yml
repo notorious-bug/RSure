@@ -1,9 +1,7 @@
 name: Mobile Release
 
+# Inherited from Sure and kept for reference: RSure's CI is rsure.yml, so this only runs by hand.
 on:
-  push:
-    tags:
-      - 'mobile-v*'
   workflow_dispatch:
 
 permissions:

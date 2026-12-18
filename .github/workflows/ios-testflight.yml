@@ -1,5 +1,6 @@
 name: iOS TestFlight
 
+# Inherited from Sure and kept for reference: RSure's CI is rsure.yml, so this only runs by hand.
 on:
   workflow_dispatch:
     inputs:
@@ -17,9 +18,6 @@ on:
         description: "TestFlight release notes"
         required: false
         type: string
-  push:
-    tags:
-      - 'v*'
 
 permissions:
   contents: read

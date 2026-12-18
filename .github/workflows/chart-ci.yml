@@ -1,17 +1,8 @@
 name: Chart CI
 
+# Inherited from Sure and kept for reference: RSure's CI is rsure.yml, so this only runs by hand.
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - 'charts/**'
-      - '.github/workflows/chart-ci.yml'
-  push:
-    branches:
-      - main
-    paths:
-      - 'charts/**'
-      - '.github/workflows/chart-ci.yml'
 
 jobs:
   helm-checks:

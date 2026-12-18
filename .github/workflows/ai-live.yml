@@ -5,12 +5,9 @@ name: AI live
 #   for prompt changes;
 # - the transport tests' live mode (AI_LIVE=1), required before merging a transport change or a
 #   bump of an LLM client gem. A preset with no secret is skipped and listed.
-#
-# Triggered by pull_request, not pull_request_target, so a fork's code never runs with the
-# secrets: on a fork PR they're empty and every live step skips.
+# Inherited from Sure and kept for reference: RSure's CI is rsure.yml, so this only runs by hand.
 on:
-  pull_request:
-    types: [ labeled, synchronize ]
+  workflow_dispatch:
 
 permissions:
   contents: read

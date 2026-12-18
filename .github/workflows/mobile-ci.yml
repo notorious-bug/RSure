@@ -1,22 +1,8 @@
 name: Mobile CI
 
+# Inherited from Sure and kept for reference: RSure's CI is rsure.yml, so this only runs by hand.
 on:
-  pull_request:
-    paths:
-      - 'mobile/**'
-      - 'public/android-chrome-*.png'
-      - 'public/apple-touch-icon.png'
-      - '.github/workflows/flutter-build.yml'
-      - '.github/workflows/mobile-ci.yml'
-  push:
-    branches:
-      - main
-    paths:
-      - 'mobile/**'
-      - 'public/android-chrome-*.png'
-      - 'public/apple-touch-icon.png'
-      - '.github/workflows/flutter-build.yml'
-      - '.github/workflows/mobile-ci.yml'
+  workflow_dispatch:
 
 concurrency:
   group: mobile-ci-${{ github.ref }}
