@@ -15,7 +15,7 @@ use kernel::models::{Holding as Row, HoldingLot, SecuritySplit};
 use kernel::money::{ExchangeError, Money, round};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Postgres, QueryBuilder};
 use uuid::Uuid;
 
 use crate::engine::cost_basis_reconciler::{self, ExistingHolding};
@@ -632,7 +632,7 @@ impl Holding {
         .collect();
 
         let old_rows: Vec<Row> = sqlx::query_as(
-            "SELECT * FROM holdings WHERE account_id = $1 AND security_id = $2 ORDER BY id",
+            "SELECT * FROM holdings WHERE account_id = $1 AND security_id = $2 ORDER BY id FOR UPDATE",
         )
         .bind(account)
         .bind(old_security)
@@ -643,7 +643,7 @@ impl Holding {
             if collisions.contains(&(holding.date, holding.currency.clone())) {
                 let existing: Row = sqlx::query_as(
                     "SELECT * FROM holdings WHERE account_id = $1 AND security_id = $2 \
-                       AND date = $3 AND currency = $4",
+                       AND date = $3 AND currency = $4 FOR UPDATE",
                 )
                 .bind(account)
                 .bind(new_security)
@@ -654,22 +654,22 @@ impl Holding {
 
                 let merged_qty = existing.qty + holding.qty;
                 let merged_amount = existing.amount + holding.amount;
-                // A quantity-weighted mean when both sides know their basis, else the existing one.
-                let merged_cost_basis = match (existing.cost_basis, holding.cost_basis) {
-                    (Some(existing_cost), Some(holding_cost))
-                        if merged_qty.is_sign_positive() && !merged_qty.is_zero() =>
-                    {
-                        Some(
-                            ((existing_cost * existing.qty) + (holding_cost * holding.qty))
-                                / merged_qty,
-                        )
-                    }
-                    _ => existing.cost_basis,
-                };
-                let merged_price = if merged_qty.is_sign_positive() && !merged_qty.is_zero() {
-                    merged_amount / merged_qty
-                } else {
+                let merged_basis = merged_cost_basis(&existing, &holding, merged_qty);
+                // amount / qty, as the calculators write amount = qty x price with a positive
+                // price; that holds for a negative merged row too. Two rows priced differently
+                // can net to a qty and an amount of opposite signs, where that ratio would be
+                // negative; the target's price stays then. A merge that nets to zero units gets a
+                // zero price even if the amounts leave a remainder.
+                let merged_price = if merged_qty.is_zero() {
                     ZERO
+                } else if (merged_amount.is_sign_negative()
+                    && !merged_amount.is_zero()
+                    && merged_qty > ZERO)
+                    || (merged_amount > ZERO && merged_qty < ZERO)
+                {
+                    existing.price
+                } else {
+                    merged_amount / merged_qty
                 };
                 // The merged row keeps its own provider tracking when it has some, and takes the
                 // destroyed row's otherwise, so later syncs still find it.
@@ -692,26 +692,47 @@ impl Holding {
                     existing.account_provider_id
                 };
 
-                sqlx::query(
-                    "UPDATE holdings SET qty = $2, amount = $3, price = $4, cost_basis = $5, \
-                       external_id = $6, provider_security_id = $7, account_provider_id = $8, \
-                       security_locked = true, updated_at = now() WHERE id = $1",
-                )
-                .bind(existing.id)
-                .bind(merged_qty)
-                .bind(merged_amount)
-                .bind(merged_price)
-                .bind(merged_cost_basis)
-                .bind(external_id)
-                .bind(provider_security_id)
-                .bind(account_provider_id)
-                .execute(&mut *conn)
-                .await?;
+                // The source row goes first: its external_id sits under a unique index on
+                // (account_id, external_id) and is being moved onto the target.
                 sqlx::query("DELETE FROM holdings WHERE id = $1")
                     .bind(holding.id)
                     .execute(&mut *conn)
                     .await?;
+                let mut update: QueryBuilder<Postgres> =
+                    QueryBuilder::new("UPDATE holdings SET qty = ");
+                update
+                    .push_bind(merged_qty)
+                    .push(", amount = ")
+                    .push_bind(merged_amount)
+                    .push(", price = ")
+                    .push_bind(merged_price)
+                    .push(", external_id = ")
+                    .push_bind(external_id)
+                    .push(", provider_security_id = ")
+                    .push_bind(provider_security_id)
+                    .push(", account_provider_id = ")
+                    .push_bind(account_provider_id)
+                    .push(", security_locked = true, updated_at = now()");
+                if let Some(basis) = &merged_basis {
+                    update
+                        .push(", cost_basis = ")
+                        .push_bind(basis.cost_basis)
+                        .push(", cost_basis_source = ")
+                        .push_bind(basis.source.clone())
+                        .push(", cost_basis_locked = ")
+                        .push_bind(basis.locked)
+                        .push(", cost_basis_carried = false, cost_basis_locked_qty = ")
+                        .push_bind(basis.lock_qty)
+                        .push(", cost_basis_locked_unit_cost = ")
+                        .push_bind(basis.lock_unit_cost)
+                        .push(", cost_basis_locked_at = ")
+                        .push_bind(basis.lock_at);
+                }
+                update.push(" WHERE id = ").push_bind(existing.id);
+                update.build().execute(&mut *conn).await?;
             } else {
+                // Only the columns this remap owns are written, so a negative derived row still
+                // moves.
                 sqlx::query(
                     "UPDATE holdings SET provider_security_id = COALESCE(provider_security_id, $2), \
                        security_id = $3, security_locked = true, updated_at = now() WHERE id = $1",
@@ -764,15 +785,9 @@ impl Holding {
         let account = self.row.account_id;
         let current = self.row.security_id;
 
-        // Moves the trades back. Trades that were already in the original security move too; Sure
-        // accepts that limit for this rare edge.
-        move_trades(&mut *conn, account, current, original).await?;
-        let (derived, opening) = lot_ids(&mut *conn, account, current, Some(original)).await?;
-        holding_lots::move_lots(&mut *conn, &derived, &opening, original).await?;
-
         let remapped: Vec<Uuid> = sqlx::query_scalar(
             "SELECT id FROM holdings WHERE account_id = $1 AND security_id = $2 \
-               AND provider_security_id = $3 ORDER BY id",
+               AND provider_security_id = $3 ORDER BY id FOR UPDATE",
         )
         .bind(account)
         .bind(current)
@@ -789,6 +804,12 @@ impl Holding {
             .execute(&mut *conn)
             .await?;
         }
+
+        // Moves the trades back. Trades that were already in the original security move too; Sure
+        // accepts that limit for this rare edge.
+        move_trades(&mut *conn, account, current, original).await?;
+        let (derived, opening) = lot_ids(&mut *conn, account, current, Some(original)).await?;
+        holding_lots::move_lots(&mut *conn, &derived, &opening, original).await?;
         Ok(true)
     }
 
@@ -1109,34 +1130,119 @@ pub async fn preload_avg_costs(db: &Db, holdings: &mut [Holding]) -> sqlx::Resul
 
 /// `Holding.fifo_avg_costs`: the mean of each holding's open lots, by holding id, for the holdings
 /// whose lots are readable (`open_lots_for`). The opening lot stays out. A holding with no lots, or
-/// with an open lot of no cost, has no figure.
+/// with an open lot of no cost or no rate, has no figure.
+///
+/// A provider can report a holding in another currency than its lots, and a cost basis is what was
+/// paid then, so each lot converts at the rate stored for the day it was acquired, and is unknown
+/// without one: a neighbouring day's rate is not used, nor is the provider, since costs are read
+/// while a page renders. The rates of a batch come in one query.
 pub async fn fifo_avg_costs(
     db: &Db,
     holdings: &[Holding],
 ) -> sqlx::Result<HashMap<Uuid, Option<Money>>> {
     let open = open_lots_for(db, holdings).await?;
-    Ok(holdings
+    let open_by_holding: Vec<(&Holding, Vec<&HoldingLot>)> = holdings
         .iter()
         .map(|holding| {
-            let lots: Vec<&HoldingLot> = match open.get(&holding.row.id) {
+            let lots = match open.get(&holding.row.id) {
                 Some(Some(lots)) => lots
                     .iter()
                     .filter(|lot| lot.source_entry_id.is_some())
                     .collect(),
                 _ => Vec::new(),
             };
+            (holding, lots)
+        })
+        .collect();
+    let rates = lot_rates(db, &open_by_holding).await?;
+
+    Ok(open_by_holding
+        .into_iter()
+        .map(|(holding, lots)| {
             let value = if !lots.is_empty() && lots.iter().all(|lot| lot.unit_cost.is_some()) {
-                let total_cost: Decimal = lots
+                let costs: Option<Vec<Decimal>> = lots
                     .iter()
-                    .filter_map(|lot| lot.unit_cost.map(|cost| lot.qty * cost))
-                    .sum();
-                let total_qty: Decimal = lots.iter().map(|lot| lot.qty).sum();
-                Some(Money::new(total_cost / total_qty, &holding.row.currency))
+                    .map(|lot| lot_cost_in(lot, &holding.row.currency, &rates))
+                    .collect();
+                costs.map(|costs| {
+                    let total_qty: Decimal = lots.iter().map(|lot| lot.qty).sum();
+                    Money::new(
+                        costs.into_iter().sum::<Decimal>() / total_qty,
+                        &holding.row.currency,
+                    )
+                })
             } else {
                 None
             };
             (holding.row.id, value)
         })
+        .collect())
+}
+
+/// The rates `lot_cost_in` can need, by (from, to, date).
+type LotRates = HashMap<(String, String, NaiveDate), Decimal>;
+
+/// `lot_cost_in`: what an open lot cost, in `currency`; `None` without the rate of its acquisition
+/// day.
+fn lot_cost_in(lot: &HoldingLot, currency: &str, rates: &LotRates) -> Option<Decimal> {
+    let cost = lot.qty * lot.unit_cost?;
+    if lot.currency == currency {
+        return Some(cost);
+    }
+    let day = lot.acquired_on?;
+    rates
+        .get(&(lot.currency.clone(), currency.to_owned(), day))
+        .map(|rate| cost * rate)
+}
+
+/// `lot_rates`: the stored rates the open lots of these holdings need, in one query.
+async fn lot_rates(
+    db: &Db,
+    open_by_holding: &[(&Holding, Vec<&HoldingLot>)],
+) -> sqlx::Result<LotRates> {
+    let mut wanted: HashSet<(String, String, NaiveDate)> = HashSet::new();
+    for (holding, lots) in open_by_holding {
+        for lot in lots {
+            if lot.currency != holding.row.currency
+                && let Some(day) = lot.acquired_on
+            {
+                wanted.insert((lot.currency.clone(), holding.row.currency.clone(), day));
+            }
+        }
+    }
+    if wanted.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let froms: Vec<String> = wanted
+        .iter()
+        .map(|(from, _, _)| from.clone())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let tos: Vec<String> = wanted
+        .iter()
+        .map(|(_, to, _)| to.clone())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let days: Vec<NaiveDate> = wanted
+        .iter()
+        .map(|(_, _, day)| *day)
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let rows: Vec<(String, String, NaiveDate, Decimal)> = sqlx::query_as(
+        "SELECT from_currency, to_currency, date, rate FROM exchange_rates \
+         WHERE from_currency = ANY($1) AND to_currency = ANY($2) AND date = ANY($3)",
+    )
+    .bind(&froms)
+    .bind(&tos)
+    .bind(&days)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(from, to, day, rate)| ((from, to, day), rate))
         .collect())
 }
 
@@ -1219,7 +1325,10 @@ fn replay_avg_cost(
     currency: &str,
     sale_qty: Option<Decimal>,
 ) -> Option<Money> {
-    let mut book = LotBook::new(CostBasisMethod::Average);
+    // Only the book's figures are read, so it keeps no lots: a sale relieves no lot and leaves
+    // the pool's average as it stood, so a position with thousands of trades replays in time
+    // linear in its trades.
+    let mut book = LotBook::without_lots();
     let mut transferred = false;
     let mut position = opening_position(rows, all_splits, qty, date);
     // The opening position is a lot of unknown cost, as the calculators book it.
@@ -1568,4 +1677,97 @@ async fn amount_in_currency(
 /// A blank text column: NULL or empty.
 fn is_blank(text: &Option<String>) -> bool {
     text.as_deref().is_none_or(str::is_empty)
+}
+
+/// The cost basis columns a remap merge writes onto the surviving row.
+struct MergedBasis {
+    cost_basis: Option<Decimal>,
+    source: Option<String>,
+    locked: bool,
+    lock_qty: Option<Decimal>,
+    lock_unit_cost: Option<Decimal>,
+    lock_at: Option<NaiveDateTime>,
+}
+
+/// `Holding#known_cost_basis` of a stored row.
+fn known_basis(row: &Row) -> Option<Decimal> {
+    let basis = row.cost_basis?;
+    (row.cost_basis_locked
+        || basis > ZERO
+        || row.cost_basis_source.as_deref() == Some("calculated"))
+    .then_some(basis)
+}
+
+/// `merged_cost_basis_attrs`: the cost basis columns for a remap merge of `moved` into `existing`,
+/// or none when the merge leaves no units held (the target's basis stays).
+///
+/// The merged figure is made of the rows that hold units: a negative row is units gone, not units
+/// bought, so it adds no cost and a lock on it is dropped with it. When every row holding units
+/// knows its basis the result is their weighted blend. A figure the user locked on any of them
+/// locks the result, so the next sync keeps it; otherwise the result keeps the source of the
+/// first row holding units. A row a lock was only carried onto is not the user's statement, so it
+/// locks nothing. If any of them has no known basis, the merged basis is unknown and unlocked:
+/// no cost is stated for units nobody costed.
+fn merged_cost_basis(existing: &Row, moved: &Row, merged_qty: Decimal) -> Option<MergedBasis> {
+    if merged_qty <= ZERO {
+        return None;
+    }
+    let held: Vec<&Row> = [existing, moved]
+        .into_iter()
+        .filter(|row| row.qty > ZERO)
+        .collect();
+    let unlocked = |cost_basis, source| MergedBasis {
+        cost_basis,
+        source,
+        locked: false,
+        lock_qty: None,
+        lock_unit_cost: None,
+        lock_at: None,
+    };
+    let known: Option<Vec<(Decimal, &Row)>> = held
+        .iter()
+        .map(|row| known_basis(row).map(|basis| (basis, *row)))
+        .collect();
+    let Some(known) = known else {
+        return Some(unlocked(None, None));
+    };
+
+    let held_qty: Decimal = held.iter().map(|row| row.qty).sum();
+    let blend = known
+        .iter()
+        .map(|(basis, row)| *basis * row.qty)
+        .sum::<Decimal>()
+        / held_qty;
+    let locks: Vec<&Row> = held
+        .iter()
+        .copied()
+        .filter(|row| row.cost_basis_locked && !row.cost_basis_carried)
+        .collect();
+    if locks.is_empty() {
+        return Some(unlocked(Some(blend), held[0].cost_basis_source.clone()));
+    }
+
+    // One lock keeps its own units, figure and time. Two cannot both fit in one row's lock, and
+    // mixing their times would misjudge which trades either covered, so they become a new lock,
+    // set at the merge, on every unit held at the blend.
+    let (lock_qty, lock_unit_cost, lock_at) = match locks.as_slice() {
+        [only] => (
+            only.cost_basis_locked_qty,
+            only.cost_basis_locked_unit_cost,
+            only.cost_basis_locked_at,
+        ),
+        _ => (
+            Some(locks.iter().map(|row| row.qty).sum()),
+            Some(blend),
+            Some(chrono::Utc::now().naive_utc()),
+        ),
+    };
+    Some(MergedBasis {
+        cost_basis: Some(blend),
+        source: Some("manual".to_string()),
+        locked: true,
+        lock_qty,
+        lock_unit_cost,
+        lock_at,
+    })
 }
