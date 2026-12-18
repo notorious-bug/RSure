@@ -25,8 +25,92 @@ packaging/smoke
 Use only the extracted archive as the image context. The binary embeds web
 assets, the baseline and migrations. Keep the matching locales directory.
 The smoke test creates a private Podman pod, checks the PostgreSQL 18 clients,
-health endpoint, login translations, fingerprinted CSS and graceful shutdown,
-then removes the pod and its temporary database.
+health endpoint, login translations, fingerprinted CSS, a backup and restore,
+and graceful shutdown, then removes the pod and its temporary database. It never
+runs a shell inside the image under test, so the same script covers both images
+below. `RSURE_IMAGE` picks the image (default `localhost/rsure:local`); set
+`RSURE_VARIANT=distroless` to also assert that the image has no shell.
+
+## Two images
+
+| | Alpine (default) | Distroless |
+|---|---|---|
+| Containerfile | `packaging/Containerfile` | `packaging/Containerfile.distroless` |
+| Base | `alpine:3.23` with the distribution's `postgresql18-client` | `gcr.io/distroless/static-debian13:nonroot` |
+| Shell and package manager | yes | none |
+| `pg_dump`, `pg_restore` | dynamic, from `apk` | static, built by `packaging/build-pg-client` |
+| User | `rsure`, UID 65532 | `nonroot`, UID 65532 |
+
+Both bases are pinned by digest (the tag is in a comment or the `ARG`), and Dependabot
+proposes updates. Both images run the same binary with the same behaviour, so memory
+use is the same. You choose the variant when you build; the Alpine image stays the
+default.
+
+### Building the distroless image
+
+~~~sh
+sudo apt-get install musl-tools bison flex perl   # once
+target=$(uname -m)-unknown-linux-musl
+packaging/build-linux
+packaging/build-pg-client
+stage=$(mktemp -d); mkdir "$stage/data"
+tar -C "$stage" -xzf "${CARGO_TARGET_DIR:-target}/rsure-$target.tar.gz"
+tar -C "$stage" -xzf "${CARGO_TARGET_DIR:-target}/rsure-pg-client-$target.tar.gz"
+podman build -t localhost/rsure:local-distroless -f packaging/Containerfile.distroless "$stage"
+RSURE_VARIANT=distroless RSURE_IMAGE=localhost/rsure:local-distroless packaging/smoke
+~~~
+
+The empty `data` directory in the context is how `/var/lib/rsure` gets created and
+owned by UID 65532, because the image cannot run `mkdir`. To use the distroless image
+with Compose, set `RSURE_IMAGE=localhost/rsure:local-distroless`.
+
+`packaging/build-pg-client` clones PostgreSQL and zlib from GitHub at pinned tags,
+checks the commits, builds zlib and then only `pg_dump` and `pg_restore` with
+`musl-gcc`, fails if either has a dynamic loader or does not report PostgreSQL 18,
+and writes `rsure-pg-client-<target>.tar.gz`. Set `PG_SRC` and `ZLIB_SRC` to local
+source trees to build offline.
+
+**Limits of the static tools.** They are built without OpenSSL, zstd and lz4. A
+dump compressed with zstd or lz4 (RSure never writes one) cannot be restored, and a
+server that accepts only TLS connections cannot be backed up. RSure's own database
+connection has no TLS either today. If that changes, add static OpenSSL to
+`build-pg-client` at the same time. Dumps are gzip-compressed by default, so dumps
+from either image restore in the other, on the same data volume.
+
+**Bumping the pins.** Dependabot cannot see these. For each PostgreSQL 18 minor
+release and each zlib release, change `PG_TAG`/`PG_COMMIT` or `ZLIB_TAG`/`ZLIB_COMMIT`
+at the top of `build-pg-client` (get the commit with `git ls-remote <repo> '<tag>^{}'`
+for annotated tags), rebuild and run the smoke test. Vulnerability scanners cannot
+see these statically linked libraries, so follow the PostgreSQL and zlib announcements
+yourself.
+
+**Debugging.** There is no shell. Use `podman logs`, `podman cp` and
+`podman volume inspect`. To get a shell, build the same Containerfile with
+`--build-arg BASE=gcr.io/distroless/static-debian13:debug-nonroot` (adds busybox
+under `/busybox`) and run it in place of the normal image. Do not publish it or use
+it in Compose.
+
+**Sizes** (x86_64, measured with the binary from `build-linux`):
+
+| | Size |
+|---|---|
+| `pg_dump` (stripped, static) | 926,576 bytes (905 KiB) |
+| `pg_restore` (stripped, static) | 684,080 bytes (668 KiB) |
+| `rsure-pg-client-x86_64-unknown-linux-musl.tar.gz` | 779,124 bytes |
+| `rsure` binary | 60,886,648 bytes (58 MiB) |
+| `gcr.io/distroless/static-debian13:nonroot` | 3.4 MB |
+| Distroless image | 71.7 MB |
+| Alpine image | not measured yet |
+
+Idle memory is that of the same binary (see below); it was not measured separately
+for each image.
+
+### Data volumes and user IDs
+
+Both images run as UID 65532, so one `data` volume works with either image: switching
+is a change of image tag. A volume created by an earlier preview of the Alpine image
+belongs to another UID. Fix it with `podman unshare chown -R 65532:65532` on the
+volume's mount point, or start from a new volume.
 
 ## Compose
 
@@ -82,7 +166,7 @@ One TOML file (`--config` or `RSURE_CONFIG`) and environment variables, which wi
 ## Backups
 
 `pg_dump` and `pg_restore` of the same major version as the server must be on
-`PATH`. The image has the PostgreSQL 18 clients. The password goes to them through
+`PATH`. Both images have the PostgreSQL 18 clients. The password goes to them through
 `PG*` environment variables, not the command line.
 
 - **Before a migration.** When the database has tables and RSure has migrations
@@ -98,9 +182,23 @@ One TOML file (`--config` or `RSURE_CONFIG`) and environment variables, which wi
   it needs `max_locks_per_transaction=128` on a server with `max_connections=20`,
   which `compose.yml` sets. Start RSure afterwards to apply any newer migrations.
 
-In Compose, run the commands in the `rsure` container, for example
-`podman compose -p rsure exec rsure rsure backup now`. Dumps live in the `data`
-volume under `backups/`. Copy them off the machine, for example with rclone from a
+`rsure backup list` prints the dumps in `<data dir>/backups`, newest first, with
+time, size in bytes and path. `rsure healthcheck` asks the server named by
+`RSURE_BIND` (or `bind`) for `/up` and exits 0 only on a 200 answer; it needs no
+database settings and no `wget`, which is why Compose uses it as the health check.
+
+In Compose, run commands that need a running app in its container, for example
+`podman compose -p rsure exec rsure rsure backup now`. Restores run as a one-off
+container, which also keeps `serve` stopped, and work the same with either image:
+
+~~~sh
+podman compose -p rsure stop rsure
+podman compose -p rsure run --rm --no-deps rsure backup list
+podman compose -p rsure run --rm --no-deps rsure restore --replace /var/lib/rsure/backups/rsure-<time>-manual.dump
+podman compose -p rsure start rsure
+~~~
+
+Dumps live in the `data` volume under `backups/`. Copy them off the machine, for example with rclone from a
 cron job on the host:
 
 ~~~sh
