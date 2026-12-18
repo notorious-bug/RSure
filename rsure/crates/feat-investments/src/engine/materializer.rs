@@ -349,6 +349,7 @@ struct HoldingUpsert {
     qty: Decimal,
     price: Decimal,
     amount: Decimal,
+    price_at_parity: bool,
     cost: Option<(Option<Decimal>, Option<String>)>,
 }
 
@@ -418,6 +419,7 @@ impl Persist<'_> {
                 qty: holding.qty,
                 price: holding.price,
                 amount: holding.amount,
+                price_at_parity: holding.price_at_parity,
                 cost,
             };
 
@@ -680,10 +682,10 @@ async fn write_holding_upserts(
         let with_cost = batch.first().is_some_and(|row| row.cost.is_some());
         let mut builder: QueryBuilder<Postgres> = QueryBuilder::new(if with_cost {
             "INSERT INTO holdings (account_id, security_id, date, currency, qty, price, amount, \
-               cost_basis, cost_basis_source, created_at, updated_at) "
+               price_at_parity, cost_basis, cost_basis_source, created_at, updated_at) "
         } else {
             "INSERT INTO holdings (account_id, security_id, date, currency, qty, price, amount, \
-               created_at, updated_at) "
+               price_at_parity, created_at, updated_at) "
         });
         builder.push_values(batch.iter(), |mut b, row| {
             b.push_bind(account_id)
@@ -692,7 +694,8 @@ async fn write_holding_upserts(
                 .push_bind(row.currency.clone())
                 .push_bind(row.qty)
                 .push_bind(row.price)
-                .push_bind(row.amount);
+                .push_bind(row.amount)
+                .push_bind(row.price_at_parity);
             if let Some((cost_basis, source)) = &row.cost {
                 b.push_bind(*cost_basis).push_bind(source.clone());
             }
@@ -700,7 +703,8 @@ async fn write_holding_upserts(
         });
         builder.push(
             " ON CONFLICT (account_id, security_id, date, currency) DO UPDATE SET \
-               qty = EXCLUDED.qty, price = EXCLUDED.price, amount = EXCLUDED.amount, ",
+               qty = EXCLUDED.qty, price = EXCLUDED.price, amount = EXCLUDED.amount, \
+               price_at_parity = EXCLUDED.price_at_parity, ",
         );
         if with_cost {
             builder.push(

@@ -224,6 +224,7 @@ where
                 amount: qty * quote.price,
                 cost_basis: self.cost_basis_for(security_id),
                 cost_basis_unknown: self.cost_unknown(security_id),
+                price_at_parity: self.inputs.cache.price_at_parity(security_id, date, None),
             });
         }
         holdings

@@ -827,3 +827,35 @@ async fn selling_every_representable_share_of_a_split_position_clears_the_unknow
         "the transfer's mark is released once the position is closed"
     );
 }
+
+/// Sure: test/models/holding/forward_calculator_test.rb: "a price kept at 1:1 stays marked on every day it is carried to"
+/// (Sure stubs `ExchangeRate.find_or_fetch_rate` to nil; no EUR rate is stored here)
+#[tokio::test]
+async fn a_price_kept_at_1_1_stays_marked_on_every_day_it_is_carried_to() {
+    let db = fixture_db().await;
+    let account = test_account(&db).await;
+    destroy_rates(&db).await;
+    let euro = create_ticker(&db, "EURS", "Euro listed").await;
+    let dollar = create_ticker(&db, "USDS", "Dollar listed").await;
+    create_price(&db, euro, days_ago(5), dec!(100), "EUR").await;
+    create_price(&db, dollar, days_ago(5), dec!(100), "USD").await;
+    create_trade(&db, account, euro, dec!(10), days_ago(5), dec!(100)).await;
+    create_trade(&db, account, dollar, dec!(10), days_ago(5), dec!(100)).await;
+    add_split(&db, euro, days_ago(2), 2, 1).await;
+
+    let calculated = calculate(&db, account).await;
+
+    assert!(
+        calculated
+            .iter()
+            .filter(|h| h.security_id == euro)
+            .all(|h| h.price_at_parity),
+        "priced day, carried days and the split day"
+    );
+    assert!(
+        !calculated
+            .iter()
+            .filter(|h| h.security_id == dollar)
+            .any(|h| h.price_at_parity)
+    );
+}

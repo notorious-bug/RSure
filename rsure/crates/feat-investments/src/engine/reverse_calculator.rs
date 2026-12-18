@@ -205,6 +205,7 @@ where
                 cost_basis: self.cost_basis_for(security_id, date),
                 cost_basis_unknown: self.transferred_by(security_id, date)
                     || self.clamped.contains(&security_id),
+                price_at_parity: inputs.cache.price_at_parity(security_id, date, source),
             });
         }
         holdings

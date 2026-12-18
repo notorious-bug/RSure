@@ -1381,3 +1381,22 @@ async fn converts_historical_prices_using_the_requested_date_exchange_rate() {
     assert_eq!(dec!(80.0), converted_price.price);
     assert_eq!("CHF", converted_price.currency);
 }
+
+/// Sure: test/models/holding/portfolio_cache_test.rb: "a price converted after an earlier miss is no longer marked at 1:1"
+/// (the cache reads stored rates once, so the miss and the later hit are two caches)
+#[tokio::test]
+async fn a_price_converted_after_an_earlier_miss_is_no_longer_marked_at_1_1() {
+    let s = setup().await;
+    let date = days_ago(1);
+    create_price(&s.db, s.security, date, dec!(100), "EUR").await;
+    destroy_rates(&s.db).await;
+
+    let missing = cache(&s.db, s.account, false).await;
+    assert_eq!(dec!(100), price(&missing, s.security, date).unwrap().price);
+    assert!(missing.price_at_parity(s.security, date, None));
+
+    create_rate(&s.db, "EUR", "USD", date, dec!(1.1)).await;
+    let found = cache(&s.db, s.account, false).await;
+    assert_eq!(dec!(110), price(&found, s.security, date).unwrap().price);
+    assert!(!found.price_at_parity(s.security, date, None));
+}
