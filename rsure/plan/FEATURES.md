@@ -9,6 +9,7 @@ How to read the status column:
 | ✅ Done | Ported and merged into `main` |
 | 🟠 Gaps | Merged, but parts listed in the workstream file are missing (see [What's left](#whats-left-to-do)) |
 | 🔜 v1, not built | In the v1 plan, not started or only a stub |
+| 🗓 Planned, post-v1 | A workstream file exists, but it starts only after v1 |
 | 📋 Backlog | Deliberately left out of v1, may come later ([BACKLOG.md](BACKLOG.md)) |
 | ⛔ Never | Left out by decision |
 
@@ -16,7 +17,7 @@ The gaps below come from reading the code on `main` (routes, module notes and th
 
 ## 1. Workstreams recap
 
-16 of the 18 planned workstreams are merged. About 275k lines of Rust and about 4,700 test functions.
+16 of the 18 v1 workstreams are merged. About 275k lines of Rust and about 4,700 test functions.
 
 | ID | Workstream | Wave | Status | Merged | Crate | Notes |
 |---|---|---|---|---|---|---|
@@ -38,6 +39,7 @@ The gaps below come from reading the code on `main` (routes, module notes and th
 | [WS-25](workstreams/WS-25-loans.md) | Loans: amortization, payoff, simulator | 2 | ✅ Done | 2026-12-18 | `feat-loans` | Parity check for the loan schedule not written |
 | [WS-30](workstreams/WS-30-market-data.md) | Market data: exchange rates and prices | 3 | 🔜 v1, not built | — | `market-data` | Empty stub |
 | [WS-90](workstreams/WS-90-release-cutover.md) | Packaging, backups, switch-over | 3 | 🟠 Gaps | — | `packaging/`, `kernel::backup` | Build, image, compose, systemd, backups and measured memory are in; the Sure switch-over rehearsal is not |
+| [WS-31](workstreams/WS-31-interactive-brokers.md) | Interactive Brokers (Flex Query sync) | 4 | 🗓 Planned, post-v1 | — | `provider-core`, `feat-ibkr` | Plan only. Needs WS-24 and WS-30 first, and builds the shared provider plumbing |
 
 ## 2. Full feature map
 
@@ -270,7 +272,7 @@ All 📋 integration unless noted. Each plugs into the provider interfaces WS-30
 | Market data (v1) | Frankfurter, Yahoo Finance (🔜 WS-30) |
 | Bank sync | Plaid (US and EU), SimpleFIN, Enable Banking, TrueLayer, Akahu, Up, Redbark, Monobank, Fio, Mercury, Brex, Wise, Lunch Flow, Sophtron |
 | Apple FinanceKit | through the mobile app and `api/v1/financekit` |
-| Brokers | Interactive Brokers, Questrade, SnapTrade, Trading 212, Trade Republic, Indexa Capital, Sharesight |
+| Brokers | Interactive Brokers (🗓 planned, [WS-31](workstreams/WS-31-interactive-brokers.md)); Questrade, SnapTrade, Trading 212, Trade Republic, Indexa Capital, Sharesight (📋) |
 | Crypto exchanges | Binance, Coinbase, Kraken, CoinSpot, CoinStats |
 | On-chain wallets | EVM explorers (Etherscan, Blockscout, Routescan), mempool.space, Solana, Cosmos, Polkadot, Jupiter tokens |
 | Property valuation | Rentcast, Realie, Chimnie, TerraScoutX |
@@ -315,22 +317,23 @@ Changelog and release highlights, privacy and terms pages, intro and feedback pa
 
 ### After v1 (backlog, in the order of [BACKLOG.md](BACKLOG.md))
 
-1. One bank-sync provider for your banks, then account logos
-2. CSV and QIF import
-3. Rules
-4. Splits and attachments
-5. Data export and full backup export
-6. Bulk "categorise" wizard
-7. Insights feed
-8. Goals and the "Plan" hub
-9. Crypto accounts
-10. Household members, sharing and personal budgets
-11. Mobile app API (and push notifications)
-12. 2FA and passkeys, SSO
-13. Account statements
-14. Imports from other apps
-15. Password reset by email
-16. Brokers, crypto exchanges, wallets, AVM and paid price providers, only if you start using them
+1. **Interactive Brokers ([WS-31](workstreams/WS-31-interactive-brokers.md)), planned**, after WS-30: it builds the shared provider plumbing first
+2. One bank-sync provider for your banks, then account logos
+3. CSV and QIF import
+4. Rules
+5. Splits and attachments
+6. Data export and full backup export
+7. Bulk "categorise" wizard
+8. Insights feed
+9. Goals and the "Plan" hub
+10. Crypto accounts
+11. Household members, sharing and personal budgets
+12. Mobile app API (and push notifications)
+13. 2FA and passkeys, SSO
+14. Account statements
+15. Imports from other apps
+16. Password reset by email
+17. Other brokers, crypto exchanges, wallets, AVM and paid price providers, only if you start using them
 
 ### Never
 

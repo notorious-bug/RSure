@@ -19,9 +19,10 @@ About 113k lines in Sure, the biggest part of the codebase. Each one plugs into 
 | Order | What | Notes |
 |---|---|---|
 | 1 | Market data: exchange rates and prices | WS-30, planned |
-| 2 | One bank-sync provider for your banks | Pick from Sure's list (for example Enable Banking for EU banks, SimpleFIN, Plaid). Needs `account_providers`, provider items and accounts, the import adapter and sync schedule. |
-| 3 | Account logos from the internet | `Account::LogoFetcher`, logo backfill jobs |
-| — | Brokers and crypto exchanges, on-chain wallets, property valuations (AVM), Apple FinanceKit | Only if you start using them |
+| 2 | Interactive Brokers (Flex Query sync) | **WS-31, planned** ([workstream](workstreams/WS-31-interactive-brokers.md)). Wanted, so it goes first among the sync providers: it builds the shared provider plumbing (`provider-core`: `account_providers` linking, import adapter, debug log) that every later provider reuses. Needs WS-24 and WS-30. |
+| 3 | One bank-sync provider for your banks | Pick from Sure's list (for example Enable Banking for EU banks, SimpleFIN, Plaid). Reuses WS-31's `provider-core`; adds provider items and accounts and the sync schedule for that provider. |
+| 4 | Account logos from the internet | `Account::LogoFetcher`, logo backfill jobs |
+| — | Other brokers (SnapTrade, Trading 212, Questrade and so on), crypto exchanges, on-chain wallets, property valuations (AVM), Apple FinanceKit | Only if you start using them |
 
 ## Later: features you don't use today
 
