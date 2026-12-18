@@ -392,23 +392,154 @@ async fn a_buy_with_no_rate_stops_making_the_fallback_unknown_once_the_position_
     assert_eq!(Some(usd("200")), s.amzn.avg_cost(&s.db).await.unwrap());
 }
 
+/// A brokerage of the empty family, as `families(:empty).accounts.create!(... Investment.new)`.
+async fn parity_account(db: &kernel::db::Db, name: &str) -> uuid::Uuid {
+    create_account(db, empty_family(), name, "USD", 0).await
+}
+
+/// A security priced at 120 on each of the last `days` days and today.
+async fn flat_priced_security(db: &kernel::db::Db, ticker: &str, days: i64) -> uuid::Uuid {
+    let prices: Vec<_> = (0..=days).map(|d| (days_ago(d), dec!(120))).collect();
+    create_priced_security(db, ticker, &prices).await
+}
+
+/// `Holding::Materializer.new(account, strategy: :forward).materialize_holdings`, then the account's
+/// holdings of `security` from `from` on, oldest first, as `(id, stored cost basis)`.
+async fn materialized_holdings(
+    db: &kernel::db::Db,
+    account: uuid::Uuid,
+    security: uuid::Uuid,
+    from: Option<chrono::NaiveDate>,
+) -> Vec<(uuid::Uuid, Option<Decimal>)> {
+    feat_investments::engine::materializer::materialize_holdings(
+        db,
+        account,
+        feat_investments::engine::materializer::Strategy::Forward,
+        today(),
+        None,
+    )
+    .await
+    .unwrap();
+    sqlx::query_as(
+        "SELECT id, cost_basis FROM holdings WHERE account_id = $1 AND security_id = $2 \
+         AND ($3::date IS NULL OR date >= $3) ORDER BY date",
+    )
+    .bind(account)
+    .bind(security)
+    .bind(from)
+    .fetch_all(db)
+    .await
+    .unwrap()
+}
+
+/// `holding.send(:calculate_avg_cost)&.amount`: the fallback, reached by clearing the stored basis
+/// so that `avg_cost` has nothing to answer from.
+async fn fallback_avg_cost(db: &kernel::db::Db, id: uuid::Uuid) -> Option<Decimal> {
+    sqlx::query("UPDATE holdings SET cost_basis = NULL WHERE id = $1")
+        .bind(id)
+        .execute(db)
+        .await
+        .unwrap();
+    find(db, id)
+        .await
+        .avg_cost(db)
+        .await
+        .unwrap()
+        .map(|money| money.amount())
+}
+
 /// Sure: test/models/holding_test.rb: "the fallback agrees with the forward calculator"
 #[tokio::test]
-#[ignore = "PENDING-MATERIALIZER: calls Holding::Materializer (W5, engine/materializer.rs) to store the basis each day"]
 async fn the_fallback_agrees_with_the_forward_calculator() {
-    todo!("PENDING-MATERIALIZER")
+    let db = fixture_db().await;
+    let account = parity_account(&db, "Parity Brokerage").await;
+    let security = flat_priced_security(&db, "PRTY", 12).await;
+
+    trade_in(&db, account, security, 10, days_ago(12), "100", "USD", "10").await;
+    trade(&db, account, security, -4, days_ago(10), "130").await;
+    let transfer_in = trade(&db, account, security, 3, days_ago(9), "90").await;
+    set_trade_label(&db, transfer_in.entry_id, "Transfer").await;
+    trade(&db, account, security, -9, days_ago(8), "140").await;
+    trade_in(&db, account, security, 8, days_ago(7), "110", "USD", "4").await;
+    create_split(&db, security, days_ago(6), 3, 2).await;
+    let transfer_out = trade(&db, account, security, -3, days_ago(5), "75").await;
+    set_trade_label(&db, transfer_out.entry_id, "Transfer").await;
+    trade(&db, account, security, 6, days_ago(3), "80").await;
+
+    let holdings = materialized_holdings(&db, account, security, Some(days_ago(7))).await;
+
+    assert!(!holdings.is_empty());
+    for (id, stored) in holdings {
+        assert!(
+            stored.is_some(),
+            "every compared day needs a calculated basis"
+        );
+        assert_eq!(stored, fallback_avg_cost(&db, id).await, "holding {id}");
+    }
 }
 
 /// Sure: test/models/holding_test.rb: "the fallback agrees with the forward calculator for trades in another currency"
 #[tokio::test]
-#[ignore = "PENDING-MATERIALIZER: calls Holding::Materializer (W5, engine/materializer.rs) to store the basis each day"]
 async fn the_fallback_agrees_with_the_forward_calculator_for_trades_in_another_currency() {
-    todo!("PENDING-MATERIALIZER")
+    // The two paths convert differently: the fallback joins the rate stored for the trade's exact
+    // date, the calculators go through Money#exchange_to. With a rate on every trade date those
+    // must give the same figure.
+    let db = fixture_db().await;
+    let account = parity_account(&db, "FX Parity Brokerage").await;
+    let security = flat_priced_security(&db, "FXPT", 12).await;
+
+    for (days, rate) in [
+        (12, dec!(0.70)),
+        (10, dec!(0.72)),
+        (8, dec!(0.75)),
+        (5, dec!(0.74)),
+        (3, dec!(0.73)),
+        (2, dec!(0.71)),
+    ] {
+        create_rate(&db, "CAD", "USD", days_ago(days), rate).await;
+    }
+
+    trade_in(&db, account, security, 10, days_ago(12), "100", "CAD", "10").await;
+    trade_in(&db, account, security, -4, days_ago(10), "130", "CAD", "0").await;
+    trade_in(&db, account, security, 6, days_ago(8), "110", "CAD", "4").await;
+    create_split(&db, security, days_ago(6), 3, 2).await;
+    // A rate the trade carries itself comes before the table's 0.74
+    let own_rate = trade_in(&db, account, security, 4, days_ago(5), "90", "CAD", "0").await;
+    set_trade_exchange_rate(&db, own_rate.entry_id, dec!(0.8)).await;
+    trade(&db, account, security, 3, days_ago(4), "85").await;
+    trade_in(&db, account, security, -10, days_ago(3), "140", "CAD", "0").await;
+    trade_in(&db, account, security, 5, days_ago(2), "100", "CAD", "5").await;
+
+    let holdings = materialized_holdings(&db, account, security, None).await;
+
+    assert_eq!(13, holdings.len());
+    // (100 + 10 / 10) CAD at 0.70: the first day's basis is converted to USD
+    assert_eq!(Some(dec!(70.7)), holdings[0].1);
+    for (id, stored) in holdings {
+        assert!(
+            stored.is_some(),
+            "every compared day needs a calculated basis"
+        );
+        assert_eq!(stored, fallback_avg_cost(&db, id).await, "holding {id}");
+    }
 }
 
 /// Sure: test/models/holding_test.rb: "the fallback reports unknown where the calculator uses an earlier rate (#2012)"
 #[tokio::test]
-#[ignore = "PENDING-MATERIALIZER: calls Holding::Materializer (W5, engine/materializer.rs) to store the calculator's basis"]
 async fn the_fallback_reports_unknown_where_the_calculator_uses_an_earlier_rate_2012() {
-    todo!("PENDING-MATERIALIZER")
+    // Known divergence: with no rate stored for a foreign trade's own date, the calculator falls
+    // back to the nearest earlier rate and stores a basis, while the fallback's exact-date join
+    // finds no rate and reports the cost as unknown. This pins both answers.
+    let db = fixture_db().await;
+    let account = parity_account(&db, "FX Gap Brokerage").await;
+    let security = flat_priced_security(&db, "FXGP", 5).await;
+
+    create_rate(&db, "CAD", "USD", days_ago(5), dec!(0.70)).await;
+    trade_in(&db, account, security, 10, days_ago(3), "100", "CAD", "0").await;
+
+    let holdings = materialized_holdings(&db, account, security, Some(days_ago(3))).await;
+    let (id, stored) = holdings[0];
+
+    assert_eq!(Some(dec!(70)), stored);
+    assert_eq!(None, fallback_avg_cost(&db, id).await);
 }

@@ -1,7 +1,6 @@
 //! Port of Sure's `test/models/transfer/matcher_test.rb`.
 //!
-//! (All tests run; some Sure tests are ignored with a reason.)
-//! is `todo!()` in this worktree; the lead un-ignores them after the merge.
+//! The one ignored test relies on Ruby query instrumentation and has no Rust counterpart.
 
 mod common_b;
 
