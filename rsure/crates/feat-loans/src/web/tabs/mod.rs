@@ -1,8 +1,9 @@
-//! The loan tabs of the account page: Sure's `loans/tabs/_overview`, `_schedule`, `_repayment_progress`
-//! and `_payments_table`, registered for loan accounts in the order `UI::AccountPage#tabs` gives them.
-//! The Schedule tab shows only for an amortizable loan. The Extra repayments tab is not registered
-//! here.
+//! The loan tabs of the account page: Sure's `loans/tabs/_overview`, `_schedule`, `_extra_repayments`,
+//! `_repayment_progress` and `_payments_table`, registered for loan accounts in the order
+//! `UI::AccountPage#tabs` gives them. The Schedule and Extra repayments tabs show only for an
+//! amortizable loan.
 
+pub mod extra_repayments;
 pub mod overview;
 pub mod payments_table;
 pub mod repayment_progress;
@@ -39,6 +40,16 @@ pub fn register(hooks: &mut Hooks) {
             schedule::render,
         )
         .visible_when(schedule::visible),
+    );
+    hooks.add_account_tab(
+        &[AccountableType::Loan],
+        AccountTab::new(
+            "extra_repayments",
+            "accounts.show.tabs.extra_repayments",
+            3,
+            extra_repayments::render,
+        )
+        .visible_when(extra_repayments::visible),
     );
 }
 

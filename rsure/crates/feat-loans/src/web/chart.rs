@@ -5,15 +5,19 @@
 //! to build, keeps the time-series chart every account has.
 
 use kernel::AppState;
+use kernel::db::Db;
 use kernel::hooks::{AccountChartBody, AccountChartContext, Hooks};
 use kernel::models::AccountableType;
 use kernel::money::Money;
-use kernel::period::Period;
+use kernel::period::{Period, Trend};
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
 use super::tabs;
-use crate::engine::payoff_chart::{ChartPeriod, PayoffChart, PayoffChartPayload, WINDOW_KEYS};
+use crate::engine::payoff_chart::{
+    ChartPeriod, PayoffChart, PayoffChartPayload, WINDOW_KEYS, window_options,
+};
+use crate::loan::Loan;
 use ui::html::escape;
 use ui::i18n::{t, t_with};
 
@@ -38,11 +42,28 @@ async fn render(
     };
     let window = window(&context.period);
     let locale = kernel::i18n::current_locale();
-    let payload = match PayoffChart::new(&loan, context.today, &locale)
-        .with_period(&window)
-        .payload(&state.db)
-        .await
-    {
+    // The Extra repayments tab's extra, when the request applies one, is the chart's extra line.
+    let extra = tabs::extra_repayments::extra_from_query(
+        &context.query,
+        tabs::extra_repayments::currency_of(&loan),
+    );
+    let extra_projection = match extra.amount() {
+        Some(amount) => {
+            match loan.payoff_projection(context.today, Some(amount), extra.frequency()) {
+                Ok(projection) => Some(projection),
+                Err(error) => {
+                    tracing::error!(%error, "loan extra projection failed");
+                    return Ok(None);
+                }
+            }
+        }
+        None => None,
+    };
+    let mut chart = PayoffChart::new(&loan, context.today, &locale).with_period(&window);
+    if let Some(projection) = extra_projection.as_ref() {
+        chart = chart.with_extra_projection(projection);
+    }
+    let payload = match chart.payload(&state.db).await {
         Ok(Some(payload)) => payload,
         Ok(None) => return Ok(None),
         Err(error) => {
@@ -51,10 +72,65 @@ async fn render(
             return Ok(None);
         }
     };
+    let periods = window_options(context.today)
+        .into_iter()
+        .map(|(key, label)| (key.to_string(), label))
+        .collect();
+    // A saved period the chart does not offer shows the whole life, so the picker reads All.
+    let selected_period_key = match context.period.key() {
+        Some(key) if WINDOW_KEYS.contains(&key) => None,
+        _ => Some("all_time".to_string()),
+    };
+    let link_params = if extra.applied() {
+        vec![
+            ("tab".to_string(), "extra_repayments".to_string()),
+            (
+                "extra_payment[amount]".to_string(),
+                extra.input().to_string(),
+            ),
+            (
+                "extra_payment[frequency]".to_string(),
+                extra.frequency().to_string(),
+            ),
+        ]
+    } else {
+        Vec::new()
+    };
     Ok(Some(AccountChartBody {
         title: t("UI.account.chart.title.loan_remaining_balance"),
         html: body(context.account_id, &payload)?,
+        periods: Some(periods),
+        selected_period_key,
+        link_params,
+        change: change(&state.db, &loan, context.account_id).await?,
     }))
+}
+
+/// The change line: today's balance against the amount borrowed, whatever window is picked (Sure's
+/// `UI::Account::Chart#trend` for a loan). A loan is a liability, so a fall is the favourable way.
+async fn change(
+    db: &Db,
+    loan: &Loan,
+    account: Uuid,
+) -> anyhow::Result<Option<(Trend<Money>, String)>> {
+    let Some(original) = loan.original_balance() else {
+        return Ok(None);
+    };
+    let balance: Option<(Decimal, String)> =
+        sqlx::query_as("SELECT balance, currency FROM accounts WHERE id = $1")
+            .bind(account)
+            .fetch_optional(db)
+            .await?;
+    let Some((balance, currency)) = balance else {
+        return Ok(None);
+    };
+    let Ok(current) = Money::try_new(balance, &currency) else {
+        return Ok(None);
+    };
+    Ok(Some((
+        Trend::new(current, Some(original), Some("down")),
+        t("UI.account.chart.loan.since_start"),
+    )))
 }
 
 /// The chart's window: the requested period when the loan chart offers it, else the whole life
