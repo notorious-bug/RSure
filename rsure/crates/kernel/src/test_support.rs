@@ -171,7 +171,7 @@ async fn create_database(template: Option<&str>) -> TestDb {
 
 fn template_name() -> String {
     let mut hasher = Sha256::new();
-    hasher.update(include_bytes!("../../../schema/sure_6cc5d94.sql"));
+    hasher.update(include_bytes!("../../../schema/sure_fcdf6bb.sql"));
     for migration in db::MIGRATOR.iter() {
         hasher.update(migration.version.to_be_bytes());
         hasher.update(&*migration.checksum);

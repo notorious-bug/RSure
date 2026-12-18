@@ -418,6 +418,7 @@ CREATE TABLE public.balances (
     end_cash_balance numeric(19,4) GENERATED ALWAYS AS (((start_cash_balance + ((cash_inflows - cash_outflows) * (flows_factor)::numeric)) + cash_adjustments)) STORED,
     end_non_cash_balance numeric(19,4) GENERATED ALWAYS AS ((((start_non_cash_balance + ((non_cash_inflows - non_cash_outflows) * (flows_factor)::numeric)) + net_market_flows) + non_cash_adjustments)) STORED,
     flows_factor integer DEFAULT 1 NOT NULL,
+    holdings_valued_at_parity boolean DEFAULT false NOT NULL,
     net_market_flows numeric(19,4) DEFAULT 0.0 NOT NULL,
     non_cash_adjustments numeric(19,4) DEFAULT 0.0 NOT NULL,
     non_cash_inflows numeric(19,4) DEFAULT 0.0 NOT NULL,
@@ -758,18 +759,28 @@ CREATE TABLE public.coinstats_items (
 
 CREATE TABLE public.credit_cards (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
+    after_intro_apr numeric(10,2),
     annual_fee numeric(10,2),
     apr numeric(10,2),
     available_credit numeric(10,2),
     created_at timestamp(6) without time zone NOT NULL,
+    credit_limit numeric(10,2),
+    day_count_convention character varying DEFAULT 'actual_365'::character varying NOT NULL,
     due_day integer,
+    due_days_after_close integer,
     expiration_date date,
+    intro_apr_expires_on date,
     locked_attributes jsonb DEFAULT '{}'::jsonb,
     minimum_payment numeric(10,2),
+    minimum_payment_floor numeric(10,2),
+    minimum_payment_percent numeric(5,2),
     statement_close_day integer,
     subtype character varying,
     updated_at timestamp(6) without time zone NOT NULL,
+    CONSTRAINT chk_credit_cards_day_count_convention CHECK ((day_count_convention::text = ANY (ARRAY['actual_365'::text, 'actual_360'::text]))),
     CONSTRAINT chk_credit_cards_due_day CHECK (((due_day >= 1) AND (due_day <= 31))),
+    CONSTRAINT chk_credit_cards_due_days_after_close CHECK ((due_days_after_close >= 1 AND due_days_after_close <= 60)),
+    CONSTRAINT chk_credit_cards_minimum_payment_percent CHECK ((minimum_payment_percent >= 0::numeric AND minimum_payment_percent <= 100::numeric)),
     CONSTRAINT chk_credit_cards_statement_close_day CHECK (((statement_close_day >= 1) AND (statement_close_day <= 31)))
 );
 
@@ -1503,13 +1514,18 @@ CREATE TABLE public.holdings (
     account_provider_id uuid,
     amount numeric(19,4) NOT NULL,
     cost_basis numeric(19,4),
+    cost_basis_carried boolean DEFAULT false NOT NULL,
     cost_basis_locked boolean DEFAULT false NOT NULL,
+    cost_basis_locked_at timestamp(6) without time zone,
+    cost_basis_locked_qty numeric(34,18),
+    cost_basis_locked_unit_cost numeric(19,4),
     cost_basis_source character varying,
     created_at timestamp(6) without time zone NOT NULL,
     currency character varying NOT NULL,
     date date NOT NULL,
     external_id character varying,
     price numeric(19,4) NOT NULL,
+    price_at_parity boolean DEFAULT false NOT NULL,
     provider_security_id uuid,
     qty numeric(34,18) NOT NULL,
     security_id uuid NOT NULL,
@@ -2774,6 +2790,7 @@ CREATE TABLE public.recurring_transactions (
     category_id uuid,
     created_at timestamp(6) without time zone NOT NULL,
     currency character varying NOT NULL,
+    declared_on date,
     dedup_scope character varying DEFAULT ''::character varying NOT NULL,
     destination_account_id uuid,
     end_after_count integer,
@@ -2819,6 +2836,7 @@ CREATE TABLE public.redbark_accounts (
     account_details_fetched_at timestamp(6) without time zone,
     account_status character varying,
     account_type character varying,
+    available_balance numeric(19,4),
     connection_id character varying,
     created_at timestamp(6) without time zone NOT NULL,
     currency character varying NOT NULL,
@@ -2872,6 +2890,77 @@ CREATE TABLE public.rejected_transfers (
     inflow_transaction_id uuid NOT NULL,
     outflow_transaction_id uuid NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: retirement_plan_accounts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.retirement_plan_accounts (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    account_id uuid NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    retirement_plan_id uuid NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: retirement_plan_streams; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.retirement_plan_streams (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    account_id uuid,
+    annual_amount numeric(19,4) NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    currency character varying NOT NULL,
+    end_year integer,
+    indexed boolean DEFAULT true NOT NULL,
+    kind character varying NOT NULL,
+    name character varying NOT NULL,
+    retirement_plan_id uuid NOT NULL,
+    source character varying DEFAULT 'manual'::character varying NOT NULL,
+    start_year integer,
+    updated_at timestamp(6) without time zone NOT NULL,
+    valued_on date NOT NULL,
+    CONSTRAINT chk_retirement_plan_streams_amount CHECK ((annual_amount > 0::numeric)),
+    CONSTRAINT chk_retirement_plan_streams_kind CHECK ((kind::text = ANY (ARRAY['expense'::text, 'income'::text, 'one_off'::text]))),
+    CONSTRAINT chk_retirement_plan_streams_source CHECK ((source::text = ANY (ARRAY['seeded_living_costs'::text, 'seeded_loan'::text, 'manual'::text]))),
+    CONSTRAINT chk_retirement_plan_streams_years CHECK ((end_year IS NULL OR start_year IS NULL OR end_year >= start_year))
+);
+
+
+--
+-- Name: retirement_plans; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.retirement_plans (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    birth_year integer,
+    created_at timestamp(6) without time zone NOT NULL,
+    end_age integer DEFAULT 90 NOT NULL,
+    expected_annual_return numeric(6,4) DEFAULT 0.05 NOT NULL,
+    inflation_rate numeric(6,4) DEFAULT 0.03 NOT NULL,
+    mode character varying DEFAULT 'traditional'::character varying NOT NULL,
+    retirement_date date,
+    return_volatility numeric(5,4) DEFAULT 0.12 NOT NULL,
+    safe_withdrawal_rate numeric(5,4) DEFAULT 0.04 NOT NULL,
+    savings_rate numeric(5,4),
+    streams_seeded_on date,
+    success_target numeric(5,4) DEFAULT 0.9 NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    user_id uuid NOT NULL,
+    CONSTRAINT chk_retirement_plans_birth_year CHECK ((birth_year IS NULL OR birth_year >= 1900 AND birth_year <= 2100)),
+    CONSTRAINT chk_retirement_plans_end_age CHECK ((end_age >= 50 AND end_age <= 120)),
+    CONSTRAINT chk_retirement_plans_expected_annual_return CHECK ((expected_annual_return > '-1'::integer::numeric AND expected_annual_return <= 1::numeric)),
+    CONSTRAINT chk_retirement_plans_inflation_rate CHECK ((inflation_rate > '-1'::integer::numeric AND inflation_rate <= 1::numeric)),
+    CONSTRAINT chk_retirement_plans_mode CHECK ((mode::text = ANY (ARRAY['traditional'::text, 'fire'::text]))),
+    CONSTRAINT chk_retirement_plans_return_volatility CHECK ((return_volatility >= 0::numeric AND return_volatility <= 1::numeric)),
+    CONSTRAINT chk_retirement_plans_safe_withdrawal_rate CHECK ((safe_withdrawal_rate > 0::numeric AND safe_withdrawal_rate <= 1::numeric)),
+    CONSTRAINT chk_retirement_plans_savings_rate CHECK ((savings_rate IS NULL OR savings_rate >= 0::numeric AND savings_rate <= 1::numeric)),
+    CONSTRAINT chk_retirement_plans_success_target CHECK ((success_target > 0::numeric AND success_target <= 1::numeric))
 );
 
 
@@ -2979,9 +3068,15 @@ CREATE TABLE public.securities (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     asset_class character varying,
     asset_sub_class character varying,
+    classification_fetched_at timestamp(6) without time zone,
+    classification_fetched_from character varying,
     classification_locked boolean DEFAULT false NOT NULL,
     classification_source character varying,
+    constituents_fetched_at timestamp(6) without time zone,
+    constituents_fetched_from character varying,
+    constituents_replaced_at timestamp(6) without time zone,
     country_code character varying,
+    country_source character varying,
     created_at timestamp(6) without time zone NOT NULL,
     exchange_acronym character varying,
     exchange_mic character varying,
@@ -2989,6 +3084,7 @@ CREATE TABLE public.securities (
     failed_fetch_at timestamp(6) without time zone,
     failed_fetch_count integer DEFAULT 0 NOT NULL,
     first_provider_price_on date,
+    first_provider_price_source character varying,
     industry character varying,
     kind character varying DEFAULT 'standard'::character varying NOT NULL,
     last_health_check_at timestamp(6) without time zone,
@@ -3005,6 +3101,7 @@ CREATE TABLE public.securities (
     CONSTRAINT chk_securities_asset_class CHECK (((asset_class)::text = ANY (ARRAY[('alternative_investment'::character varying)::text, ('commodity'::character varying)::text, ('equity'::character varying)::text, ('fixed_income'::character varying)::text, ('liquidity'::character varying)::text, ('real_estate'::character varying)::text]))),
     CONSTRAINT chk_securities_asset_sub_class CHECK (((asset_sub_class)::text = ANY (ARRAY[('bond'::character varying)::text, ('cash'::character varying)::text, ('collectible'::character varying)::text, ('commodity'::character varying)::text, ('cryptocurrency'::character varying)::text, ('etf'::character varying)::text, ('loan'::character varying)::text, ('mutual_fund'::character varying)::text, ('precious_metal'::character varying)::text, ('private_equity'::character varying)::text, ('real_estate'::character varying)::text, ('stock'::character varying)::text]))),
     CONSTRAINT chk_securities_classification_source CHECK (((classification_source)::text = ANY (ARRAY[('provider'::character varying)::text, ('manual'::character varying)::text, ('ai'::character varying)::text, ('default'::character varying)::text]))),
+    CONSTRAINT chk_securities_country_source CHECK ((country_source::text = ANY (ARRAY['user_hint'::text, 'provider'::text]))),
     CONSTRAINT chk_securities_kind CHECK (((kind)::text = ANY (ARRAY[('standard'::character varying)::text, ('cash'::character varying)::text])))
 );
 
@@ -3023,6 +3120,43 @@ CREATE TABLE public.security_audit_logs (
     user_agent text,
     user_email text,
     user_id uuid
+);
+
+
+--
+-- Name: security_classification_proposals; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.security_classification_proposals (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    asset_class character varying,
+    asset_sub_class character varying,
+    created_at timestamp(6) without time zone NOT NULL,
+    family_id uuid NOT NULL,
+    rationale text,
+    region character varying,
+    sector character varying,
+    security_id uuid NOT NULL,
+    status character varying DEFAULT 'pending'::character varying NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    CONSTRAINT chk_classification_proposals_status CHECK ((status::text = ANY (ARRAY['pending'::text, 'approved'::text, 'rejected'::text])))
+);
+
+
+--
+-- Name: security_constituents; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.security_constituents (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    exchange character varying,
+    name character varying,
+    security_id uuid NOT NULL,
+    ticker character varying NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    weight numeric(9,6),
+    CONSTRAINT chk_security_constituents_weight_nonnegative CHECK ((weight IS NULL OR weight >= 0::numeric AND weight <> 'NaN'::numeric))
 );
 
 
@@ -3456,6 +3590,7 @@ CREATE TABLE public.syncs (
     error character varying,
     failed_at timestamp(6) without time zone,
     full_resync_requested boolean DEFAULT false NOT NULL,
+    last_attempted_at timestamp(6) without time zone,
     parent_id uuid,
     pending_at timestamp(6) without time zone,
     status character varying DEFAULT 'pending'::character varying,
@@ -3531,8 +3666,11 @@ CREATE TABLE public.trade_republic_accounts (
     kind character varying DEFAULT 'portfolio'::character varying NOT NULL,
     last_positions_sync timestamp(6) without time zone,
     name character varying,
+    provider_cash_account_id character varying,
     raw_positions_payload jsonb DEFAULT '[]'::jsonb NOT NULL,
     raw_timeline_payload jsonb DEFAULT '[]'::jsonb NOT NULL,
+    timeline_backfill_started_at timestamp(6) without time zone,
+    timeline_backfilled_at timestamp(6) without time zone,
     trade_republic_account_id character varying,
     trade_republic_item_id uuid NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL
@@ -10213,18 +10351,222 @@ SET xmloption = content;
 SET client_min_messages = warning;
 SET row_security = off;
 
+
+--
+-- Name: retirement_plan_accounts retirement_plan_accounts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.retirement_plan_accounts
+    ADD CONSTRAINT retirement_plan_accounts_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: retirement_plan_streams retirement_plan_streams_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.retirement_plan_streams
+    ADD CONSTRAINT retirement_plan_streams_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: retirement_plans retirement_plans_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.retirement_plans
+    ADD CONSTRAINT retirement_plans_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: security_classification_proposals security_classification_proposals_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.security_classification_proposals
+    ADD CONSTRAINT security_classification_proposals_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: security_constituents security_constituents_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.security_constituents
+    ADD CONSTRAINT security_constituents_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: index_retirement_plan_accounts_on_account_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_retirement_plan_accounts_on_account_id ON public.retirement_plan_accounts USING btree (account_id);
+
+
+--
+-- Name: idx_retirement_plan_accounts_unique; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_retirement_plan_accounts_unique ON public.retirement_plan_accounts USING btree (retirement_plan_id, account_id);
+
+
+--
+-- Name: index_retirement_plan_accounts_on_retirement_plan_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_retirement_plan_accounts_on_retirement_plan_id ON public.retirement_plan_accounts USING btree (retirement_plan_id);
+
+
+--
+-- Name: index_retirement_plan_streams_on_account_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_retirement_plan_streams_on_account_id ON public.retirement_plan_streams USING btree (account_id);
+
+
+--
+-- Name: index_retirement_plan_streams_on_retirement_plan_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_retirement_plan_streams_on_retirement_plan_id ON public.retirement_plan_streams USING btree (retirement_plan_id);
+
+
+--
+-- Name: index_retirement_plans_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_retirement_plans_on_user_id ON public.retirement_plans USING btree (user_id);
+
+
+--
+-- Name: idx_classification_proposals_on_family_and_security; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_classification_proposals_on_family_and_security ON public.security_classification_proposals USING btree (family_id, security_id);
+
+
+--
+-- Name: index_security_classification_proposals_on_security_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_security_classification_proposals_on_security_id ON public.security_classification_proposals USING btree (security_id);
+
+
+--
+-- Name: index_security_constituents_on_security_ticker_exchange; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_security_constituents_on_security_ticker_exchange ON public.security_constituents USING btree (security_id, ticker, COALESCE(exchange, ''::character varying));
+
+
+--
+-- Name: index_security_constituents_on_security_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_security_constituents_on_security_id ON public.security_constituents USING btree (security_id);
+
+
+--
+-- Name: retirement_plan_accounts fk_rails_retirement_plan_accounts_account_id; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.retirement_plan_accounts
+    ADD CONSTRAINT fk_rails_retirement_plan_accounts_account_id FOREIGN KEY (account_id) REFERENCES public.accounts(id) ON DELETE CASCADE;
+
+
+--
+-- Name: retirement_plan_accounts fk_rails_retirement_plan_accounts_retirement_plan_id; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.retirement_plan_accounts
+    ADD CONSTRAINT fk_rails_retirement_plan_accounts_retirement_plan_id FOREIGN KEY (retirement_plan_id) REFERENCES public.retirement_plans(id) ON DELETE CASCADE;
+
+
+--
+-- Name: retirement_plan_streams fk_rails_retirement_plan_streams_account_id; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.retirement_plan_streams
+    ADD CONSTRAINT fk_rails_retirement_plan_streams_account_id FOREIGN KEY (account_id) REFERENCES public.accounts(id) ON DELETE SET NULL;
+
+
+--
+-- Name: retirement_plan_streams fk_rails_retirement_plan_streams_retirement_plan_id; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.retirement_plan_streams
+    ADD CONSTRAINT fk_rails_retirement_plan_streams_retirement_plan_id FOREIGN KEY (retirement_plan_id) REFERENCES public.retirement_plans(id) ON DELETE CASCADE;
+
+
+--
+-- Name: retirement_plans fk_rails_retirement_plans_user_id; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.retirement_plans
+    ADD CONSTRAINT fk_rails_retirement_plans_user_id FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: security_classification_proposals fk_rails_security_classification_proposals_family_id; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.security_classification_proposals
+    ADD CONSTRAINT fk_rails_security_classification_proposals_family_id FOREIGN KEY (family_id) REFERENCES public.families(id);
+
+
+--
+-- Name: security_classification_proposals fk_rails_security_classification_proposals_security_id; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.security_classification_proposals
+    ADD CONSTRAINT fk_rails_security_classification_proposals_security_id FOREIGN KEY (security_id) REFERENCES public.securities(id);
+
+
+--
+-- Name: security_constituents fk_rails_security_constituents_security_id; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.security_constituents
+    ADD CONSTRAINT fk_rails_security_constituents_security_id FOREIGN KEY (security_id) REFERENCES public.securities(id) ON DELETE CASCADE;
+
+
 --
 -- Data for Name: ar_internal_metadata; Type: TABLE DATA; Schema: public; Owner: -
 --
 
 INSERT INTO public.ar_internal_metadata (key, value, created_at, updated_at) VALUES ('environment', 'production', '2026-12-07 12:25:43.719506', '2026-12-07 12:25:43.719513');
-INSERT INTO public.ar_internal_metadata (key, value, created_at, updated_at) VALUES ('schema_sha1', 'f8aa107b4b02478642747107b18450b4d4af4446', '2026-12-07 12:25:43.73301', '2026-12-07 12:25:43.733013');
+INSERT INTO public.ar_internal_metadata (key, value, created_at, updated_at) VALUES ('schema_sha1', '15d14fa04bf3ba9a80ad469d230a0b66c80b86dc', '2026-12-07 12:25:43.73301', '2026-12-07 12:25:43.733013');
 
 
 --
 -- Data for Name: schema_migrations; Type: TABLE DATA; Schema: public; Owner: -
 --
 
+INSERT INTO public.schema_migrations (version) VALUES ('20261209100000');
+INSERT INTO public.schema_migrations (version) VALUES ('20261205004900');
+INSERT INTO public.schema_migrations (version) VALUES ('20261128120400');
+INSERT INTO public.schema_migrations (version) VALUES ('20261128120300');
+INSERT INTO public.schema_migrations (version) VALUES ('20261128120200');
+INSERT INTO public.schema_migrations (version) VALUES ('20261128120100');
+INSERT INTO public.schema_migrations (version) VALUES ('20261128120000');
+INSERT INTO public.schema_migrations (version) VALUES ('20261126120000');
+INSERT INTO public.schema_migrations (version) VALUES ('20261121120000');
+INSERT INTO public.schema_migrations (version) VALUES ('20261121110100');
+INSERT INTO public.schema_migrations (version) VALUES ('20261121090000');
+INSERT INTO public.schema_migrations (version) VALUES ('20261120100001');
+INSERT INTO public.schema_migrations (version) VALUES ('20261120090001');
+INSERT INTO public.schema_migrations (version) VALUES ('20261120090000');
+INSERT INTO public.schema_migrations (version) VALUES ('20261119100000');
+INSERT INTO public.schema_migrations (version) VALUES ('20261119090000');
+INSERT INTO public.schema_migrations (version) VALUES ('20261119050000');
+INSERT INTO public.schema_migrations (version) VALUES ('20261112090000');
+INSERT INTO public.schema_migrations (version) VALUES ('20261111120000');
+INSERT INTO public.schema_migrations (version) VALUES ('20261106100001');
+INSERT INTO public.schema_migrations (version) VALUES ('20261106100000');
+INSERT INTO public.schema_migrations (version) VALUES ('20261024210000');
+INSERT INTO public.schema_migrations (version) VALUES ('20261014080000');
+INSERT INTO public.schema_migrations (version) VALUES ('20261008150300');
+INSERT INTO public.schema_migrations (version) VALUES ('20261008150200');
+INSERT INTO public.schema_migrations (version) VALUES ('20261008150100');
+INSERT INTO public.schema_migrations (version) VALUES ('20261008100000');
+INSERT INTO public.schema_migrations (version) VALUES ('20260919130000');
+INSERT INTO public.schema_migrations (version) VALUES ('20260919120000');
 INSERT INTO public.schema_migrations (version) VALUES ('20261205005000');
 INSERT INTO public.schema_migrations (version) VALUES ('20261201120000');
 INSERT INTO public.schema_migrations (version) VALUES ('20261127120000');

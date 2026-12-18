@@ -3,7 +3,7 @@
 A single-user rewrite of the parts of [Sure](https://github.com/we-promise/sure) you use, for a home server: one Rust binary on top of the PostgreSQL database Sure already uses.
 Same UI and design as Sure. **No AI anywhere.** Bank and market-data integrations come later.
 
-Source of truth for behaviour: the Ruby app at the root of this repository, which is Sure `main` at commit `6cc5d94` (2026-12-07). Every workstream file lists the exact Sure files and tests it ports. Those paths are relative to the repository root.
+Source of truth for behaviour: the Ruby app at the root of this repository, which is Sure `main` at commit `6cc5d94` (2026-12-07). The Rails reference at the repository root has since been mirrored to Sure `fcdf6bb7c` (2026-12-18). The Rust code still matches `6cc5d94` until the ports in [UPSTREAM-SYNC.md](UPSTREAM-SYNC.md) land; the pin above moves only when both sides match. Every workstream file lists the exact Sure files and tests it ports. Those paths are relative to the repository root.
 
 ## Read in this order
 
@@ -39,7 +39,7 @@ Change a decision here first, then tell every running agent.
 | Front end | Sure's Tailwind CSS, Stimulus controllers, Turbo and D3 code copied unchanged, served through an import map | The UI stays identical and the JS needs no porting |
 | CSS build | Tailwind standalone CLI at build time | No Node at runtime |
 | Database | PostgreSQL 18, as in Sure's `compose.example.yml`, via sqlx with compile-time checked queries (`.sqlx` offline data committed) | Sure's SQL, exact decimals and advisory locks carry over unchanged |
-| Schema | Sure's schema at `6cc5d94`, all 167 tables, unchanged. RSure only adds `rsure_*` tables and indexes; it never alters or drops Sure's. | A copy of your Sure database works as is, parity checks compare like with like, and you can point Sure back at the database |
+| Schema | Sure's schema at `fcdf6bb7c` (baseline `sure_fcdf6bb.sql`), all 172 tables, unchanged. RSure only adds `rsure_*` tables and indexes; it never alters or drops Sure's. | A copy of your Sure database works as is, parity checks compare like with like, and you can point Sure back at the database |
 | Money | Sure's `NUMERIC` columns read as `rust_decimal::Decimal`, never `f64` | Exact, with Sure's rounding. See CONVENTIONS.md. |
 | IDs | Sure's `uuid` columns as `uuid::Uuid` | Rows keep Sure's ids, so they stay comparable during parity checks |
 | Background work | An `rsure_jobs` table claimed with `FOR UPDATE SKIP LOCKED`, tokio workers and a cron list in code | Replaces Sidekiq and Redis |
