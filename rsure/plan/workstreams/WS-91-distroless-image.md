@@ -5,7 +5,7 @@
 | Wave | 3, alongside WS-90. Builds on the packaging already on `main`. |
 | Hard deps | WS-90 packaging (`packaging/build-linux`, `Containerfile`, `compose.yml`, `smoke`), `kernel::backup` |
 | Owns | `packaging/build-pg-client`, `packaging/Containerfile.distroless`, changes to `packaging/smoke`, `packaging/compose.yml`, `packaging/Containerfile` and `packaging/README.md`, the `healthcheck` and `backup list` subcommands in `crates/app/src/cli.rs`, `kernel::backup::list`, a packaging job in `.github/workflows/rsure.yml` |
-| Status | In progress. Checked against `main` at `035f471` and the distroless README on 2026-12-18. |
+| Status | Implemented on x86_64; the Alpine image build and the CI job still need their first real run. Checked against `main` at `035f471` and the distroless README on 2026-12-18. |
 
 ## Goal
 
@@ -44,8 +44,8 @@ A new script, `packaging/build-pg-client`, builds `pg_dump` and `pg_restore` as 
 | Source | `git clone --depth 1` of the PostgreSQL `REL_18_7` tag from GitHub, checked against commit `f5c41f6681c910b3f69951bf6fb97c6d74605d25`; zlib `v1.3.1` checked against `51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf`. `PG_SRC` and `ZLIB_SRC` may point at local trees for offline builds. | GitHub is reachable from every environment we build in; a pinned commit is as strong as a tarball checksum. A git checkout has no pre-generated parser files, so the build needs `bison`, `flex` and `perl`. |
 | Compiler | `musl-gcc` (Debian/Ubuntu `musl-tools`) | Matches `build-linux`; no Alpine or container needed |
 | zlib | Built static with `musl-gcc` first | Custom-format dumps are gzip-compressed by default. Without zlib, Alpine-made dumps would not restore in the distroless image. |
-| Configure | `--without-ssl --without-readline --without-icu --without-zstd --without-lz4 --without-gssapi --without-ldap`, `LDFLAGS_EX=-static` for executables only | RSure's own database connection (sqlx without a TLS feature) cannot use TLS today, so the backup tools need none either. If RSure ever adds TLS, add static OpenSSL here at the same time. |
-| What is built | Only `src/bin/pg_dump` (gives `pg_dump`, `pg_restore`, `pg_dumpall`) and what it links: `libpq.a`, `libpgcommon`, `libpgport`, `fe_utils`. Only `pg_dump` and `pg_restore` are shipped. | `psql` is never spawned by RSure |
+| Configure | No `--with-ssl` (PostgreSQL 18 has no `--without-ssl`; SSL is off unless asked for), `--without-readline --without-icu --without-zstd --without-lz4 --without-gssapi --without-ldap`, `LDFLAGS_EX=-static` for executables only | RSure's own database connection (sqlx without a TLS feature) cannot use TLS today, so the backup tools need none either. If RSure ever adds TLS, add static OpenSSL here at the same time. |
+| What is built | Generated headers, then `libpgport`, `libpgcommon`, `libpq.a` and `fe_utils`, then only the `pg_dump` and `pg_restore` targets. A static `libpq.a` lacks five encoding functions that `libpq.so` exports, so the link aliases them to `libpgcommon`'s `*_private` copies of the same code. | `psql` is never spawned by RSure |
 | Check | The script fails if `readelf -lW` shows an `INTERP` header on either tool, then runs each with `--version` and checks for `PostgreSQL) 18.` | Same guard as `build-linux` |
 | Updates | Bump the tag and commit for each PostgreSQL 18 minor release and each zlib release, in one place at the top of the script | Dependabot cannot see them; the README's release steps list it |
 
@@ -56,8 +56,8 @@ Limits, written in the README: dumps compressed with zstd or lz4 (never what RSu
 Same idea as today's image: the context is a staging directory with both archives extracted, and the Containerfile only copies, so it builds without network access to package mirrors.
 
 ```dockerfile
-ARG BASE=gcr.io/distroless/static-debian13:nonroot@sha256:…
-FROM ${BASE}
+# static-debian13:nonroot
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:…
 COPY pg_dump pg_restore /usr/local/bin/
 COPY --chown=65532:65532 data /var/lib/rsure
 COPY rsure /usr/local/bin/rsure
@@ -112,7 +112,7 @@ Copying dumps off the host with rclone is unchanged.
 
 ## Debugging without a shell
 
-- Build the same Containerfile with `--build-arg BASE=gcr.io/distroless/static-debian13:debug-nonroot` (busybox included) and run it in place of the normal image. Never published or used in compose.
+- Build the same Containerfile with `podman build --from gcr.io/distroless/static-debian13:debug-nonroot` (busybox included) and run it in place of the normal image. Never published or used in compose.
 - `podman cp`, `podman volume inspect` and `podman logs` work from the host as before.
 
 ## Smoke test

@@ -41,7 +41,7 @@ below. `RSURE_IMAGE` picks the image (default `localhost/rsure:local`); set
 | `pg_dump`, `pg_restore` | dynamic, from `apk` | static, built by `packaging/build-pg-client` |
 | User | `rsure`, UID 65532 | `nonroot`, UID 65532 |
 
-Both bases are pinned by digest (the tag is in a comment or the `ARG`), and Dependabot
+Both bases are pinned by digest (the tag is in a comment above the `FROM`), and Dependabot
 proposes updates. Both images run the same binary with the same behaviour, so memory
 use is the same. You choose the variant when you build; the Alpine image stays the
 default.
@@ -86,8 +86,8 @@ yourself.
 
 **Debugging.** There is no shell. Use `podman logs`, `podman cp` and
 `podman volume inspect`. To get a shell, build the same Containerfile with
-`--build-arg BASE=gcr.io/distroless/static-debian13:debug-nonroot` (adds busybox
-under `/busybox`) and run it in place of the normal image. Do not publish it or use
+`--from gcr.io/distroless/static-debian13:debug-nonroot`, which replaces the base
+image (adds busybox under `/busybox`) and run it in place of the normal image. Do not publish it or use
 it in Compose.
 
 **Sizes** (x86_64, measured with the binary from `build-linux`):
