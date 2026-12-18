@@ -4,6 +4,7 @@
 mod common;
 mod holding_support;
 
+use common::days_ago;
 use holding_support::*;
 use rust_decimal_macros::dec;
 
@@ -179,6 +180,146 @@ async fn unlock_cost_basis_allows_future_updates() {
     assert!(!s.amzn.row.cost_basis_locked);
     // Source remains manual but since unlocked, calculated could now overwrite
     assert!(s.amzn.cost_basis_replaceable_by("calculated"));
+}
+
+/// Sure: test/models/holding_test.rb: "set_manual_cost_basis! sets value and locks" (the lock's
+/// own columns: the units held now, the figure and the time)
+#[tokio::test]
+async fn set_manual_cost_basis_records_the_quantity_and_figure_it_covers() {
+    let mut s = setup().await;
+    let qty = s.amzn.row.qty;
+    s.amzn
+        .set_manual_cost_basis(&s.db, dec!(175.50))
+        .await
+        .unwrap();
+
+    let stored = find(&s.db, s.amzn.row.id).await;
+    assert_eq!(Some(qty), stored.row.cost_basis_locked_qty);
+    assert_eq!(Some(dec!(175.50)), stored.row.cost_basis_locked_unit_cost);
+    assert!(stored.row.cost_basis_locked_at.is_some());
+    assert!(!stored.row.cost_basis_carried);
+}
+
+/// Sure: test/models/holding_test.rb: "unlock_cost_basis! clears the quantity and figure the lock was set for"
+#[tokio::test]
+async fn unlock_cost_basis_clears_the_quantity_and_figure_the_lock_was_set_for() {
+    let mut s = setup().await;
+    s.amzn
+        .set_manual_cost_basis(&s.db, dec!(150))
+        .await
+        .unwrap();
+    let stored = find(&s.db, s.amzn.row.id).await;
+    assert!(
+        stored.row.cost_basis_locked_unit_cost.is_some(),
+        "precondition"
+    );
+
+    s.amzn.unlock_cost_basis(&s.db).await.unwrap();
+
+    let stored = find(&s.db, s.amzn.row.id).await;
+    assert_eq!(None, stored.row.cost_basis_locked_qty);
+    assert_eq!(None, stored.row.cost_basis_locked_unit_cost);
+    assert_eq!(None, stored.row.cost_basis_locked_at);
+}
+
+/// Sure: test/models/holding_test.rb: "unlock_cost_basis! leaves the same security's locks in another currency"
+#[tokio::test]
+async fn unlock_cost_basis_leaves_the_same_securitys_locks_in_another_currency() {
+    let mut s = setup().await;
+    let security = s.amzn.row.security_id;
+    let mut eur_lock = find(
+        &s.db,
+        insert_holding(
+            &s.db,
+            &HoldingSpec::new(
+                s.account,
+                security,
+                days_ago(3),
+                dec!(1),
+                dec!(100),
+                dec!(100),
+                "EUR",
+            ),
+        )
+        .await,
+    )
+    .await;
+    eur_lock
+        .set_manual_cost_basis(&s.db, dec!(90))
+        .await
+        .unwrap();
+    let eur_carried = insert_holding(
+        &s.db,
+        &HoldingSpec::new(
+            s.account,
+            security,
+            days_ago(2),
+            dec!(1),
+            dec!(100),
+            dec!(100),
+            "EUR",
+        )
+        .cost_basis(dec!(90), "manual")
+        .carried(),
+    )
+    .await;
+    s.amzn
+        .set_manual_cost_basis(&s.db, dec!(120))
+        .await
+        .unwrap();
+
+    s.amzn.unlock_cost_basis(&s.db).await.unwrap();
+
+    assert!(
+        find(&s.db, eur_lock.row.id).await.row.cost_basis_locked,
+        "the EUR position's own lock was released"
+    );
+    let carried = find(&s.db, eur_carried).await;
+    assert_eq!(
+        (Some(dec!(90)), true),
+        (carried.row.cost_basis, carried.row.cost_basis_locked),
+        "the EUR position's carried row was cleared"
+    );
+}
+
+/// Sure's lock roll-forward: unlocking a row also releases this position's earlier locks and the
+/// rows carried from them, and leaves a later lock the user set, with its carried rows.
+#[tokio::test]
+async fn unlock_cost_basis_releases_earlier_locks_and_their_carried_rows_but_not_a_later_lock() {
+    let s = setup().await;
+    let security = s.amzn.row.security_id;
+    let spec = |day: i64| {
+        HoldingSpec::new(
+            s.account,
+            security,
+            days_ago(day),
+            dec!(1),
+            dec!(100),
+            dec!(100),
+            "USD",
+        )
+    };
+    let earlier = insert_holding(&s.db, &spec(5).cost_basis(dec!(80), "manual").locked()).await;
+    let carried = insert_holding(&s.db, &spec(4).cost_basis(dec!(80), "manual").carried()).await;
+    let later = insert_holding(&s.db, &spec(-3).cost_basis(dec!(95), "manual").locked()).await;
+    let later_carried =
+        insert_holding(&s.db, &spec(-4).cost_basis(dec!(95), "manual").carried()).await;
+    let mut middle = find(&s.db, insert_holding(&s.db, &spec(2)).await).await;
+    middle.set_manual_cost_basis(&s.db, dec!(90)).await.unwrap();
+
+    middle.unlock_cost_basis(&s.db).await.unwrap();
+
+    assert!(
+        !find(&s.db, earlier).await.row.cost_basis_locked,
+        "the earlier lock stays released"
+    );
+    let carried = find(&s.db, carried).await;
+    assert!(!carried.row.cost_basis_locked && carried.row.cost_basis.is_none());
+    assert!(
+        find(&s.db, later).await.row.cost_basis_locked,
+        "a later lock is the user's"
+    );
+    assert!(find(&s.db, later_carried).await.row.cost_basis_locked);
 }
 
 /// Sure: test/models/holding_test.rb: "cost_basis_source_label returns correct translation"

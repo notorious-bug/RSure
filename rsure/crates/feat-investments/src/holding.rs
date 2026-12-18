@@ -160,13 +160,18 @@ impl Holding {
                 account_provider_id: None,
                 amount,
                 cost_basis: None,
+                cost_basis_carried: false,
                 cost_basis_locked: false,
+                cost_basis_locked_at: None,
+                cost_basis_locked_qty: None,
+                cost_basis_locked_unit_cost: None,
                 cost_basis_source: None,
                 created_at: epoch,
                 currency: currency.to_string(),
                 date,
                 external_id: None,
                 price,
+                price_at_parity: false,
                 provider_security_id: None,
                 qty,
                 security_id,
@@ -204,11 +209,19 @@ impl Holding {
 
     /// `save!` of the whole row. A holding that is not in the database has no row to update.
     pub async fn save(&mut self, db: &Db) -> sqlx::Result<()> {
+        let mut conn = db.acquire().await?;
+        self.save_in(&mut conn).await
+    }
+
+    /// [`Holding::save`] on the caller's connection, inside its transaction.
+    pub async fn save_in(&mut self, conn: &mut PgConnection) -> sqlx::Result<()> {
         let row: Row = sqlx::query_as(
             "UPDATE holdings SET account_id = $2, account_provider_id = $3, amount = $4, \
                cost_basis = $5, cost_basis_locked = $6, cost_basis_source = $7, currency = $8, \
                date = $9, external_id = $10, price = $11, provider_security_id = $12, qty = $13, \
-               security_id = $14, security_locked = $15, updated_at = now() \
+               security_id = $14, security_locked = $15, cost_basis_carried = $16, \
+               cost_basis_locked_at = $17, cost_basis_locked_qty = $18, \
+               cost_basis_locked_unit_cost = $19, price_at_parity = $20, updated_at = now() \
              WHERE id = $1 RETURNING *",
         )
         .bind(self.row.id)
@@ -226,7 +239,12 @@ impl Holding {
         .bind(self.row.qty)
         .bind(self.row.security_id)
         .bind(self.row.security_locked)
-        .fetch_one(db)
+        .bind(self.row.cost_basis_carried)
+        .bind(self.row.cost_basis_locked_at)
+        .bind(self.row.cost_basis_locked_qty)
+        .bind(self.row.cost_basis_locked_unit_cost)
+        .bind(self.row.price_at_parity)
+        .fetch_one(conn)
         .await?;
         self.saved = Some(row.clone());
         self.row = row;
@@ -466,18 +484,76 @@ impl Holding {
         }))
     }
 
-    /// `set_manual_cost_basis!`: sets the basis the user typed and locks it.
+    /// `set_manual_cost_basis!`: sets the basis the user typed and locks it. The figure covers
+    /// the units held now; a trade entered later is not covered by it, whatever its date.
     pub async fn set_manual_cost_basis(&mut self, db: &Db, value: Decimal) -> sqlx::Result<()> {
         self.row.cost_basis = Some(value);
         self.row.cost_basis_source = Some("manual".to_string());
         self.row.cost_basis_locked = true;
+        self.row.cost_basis_carried = false;
+        self.row.cost_basis_locked_qty = Some(self.row.qty);
+        self.row.cost_basis_locked_unit_cost = Some(value);
+        self.row.cost_basis_locked_at = Some(chrono::Utc::now().naive_utc());
         self.save(db).await
     }
 
     /// `unlock_cost_basis!`: lets provider and calculated figures replace the basis again.
+    ///
+    /// A lock rolls forward to later rows (the materializer), so unlocking also releases this
+    /// position's earlier locks and the rows they were carried onto. A carried row loses its
+    /// figure too, for the next sync to work out again. A later lock the user set stays, with
+    /// the rows carried from it, and so do other currencies' locks. A released lock keeps no
+    /// trace of the quantity and figure it was set for.
     pub async fn unlock_cost_basis(&mut self, db: &Db) -> sqlx::Result<()> {
+        let mut tx = db.begin().await?;
         self.row.cost_basis_locked = false;
-        self.save(db).await
+        self.row.cost_basis_locked_at = None;
+        self.row.cost_basis_locked_qty = None;
+        self.row.cost_basis_locked_unit_cost = None;
+        if self.row.cost_basis_carried {
+            self.row.cost_basis_carried = false;
+            self.row.cost_basis = None;
+            self.row.cost_basis_source = None;
+        }
+        self.save_in(&mut tx).await?;
+
+        let next_lock: Option<NaiveDate> = sqlx::query_scalar(
+            "SELECT MIN(date) FROM holdings WHERE account_id = $1 AND security_id = $2 \
+               AND currency = $3 AND cost_basis_locked AND NOT cost_basis_carried AND date > $4",
+        )
+        .bind(self.row.account_id)
+        .bind(self.row.security_id)
+        .bind(&self.row.currency)
+        .bind(self.row.date)
+        .fetch_one(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE holdings SET cost_basis_locked = false, cost_basis_carried = false, \
+               cost_basis = NULL, cost_basis_source = NULL, cost_basis_locked_qty = NULL, \
+               cost_basis_locked_unit_cost = NULL, cost_basis_locked_at = NULL, updated_at = now() \
+             WHERE account_id = $1 AND security_id = $2 AND currency = $3 \
+               AND cost_basis_locked AND cost_basis_carried \
+               AND ($4::date IS NULL OR date < $4)",
+        )
+        .bind(self.row.account_id)
+        .bind(self.row.security_id)
+        .bind(&self.row.currency)
+        .bind(next_lock)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE holdings SET cost_basis_locked = false, cost_basis_locked_qty = NULL, \
+               cost_basis_locked_unit_cost = NULL, cost_basis_locked_at = NULL, updated_at = now() \
+             WHERE account_id = $1 AND security_id = $2 AND currency = $3 \
+               AND cost_basis_locked AND NOT cost_basis_carried AND date < $4",
+        )
+        .bind(self.row.account_id)
+        .bind(self.row.security_id)
+        .bind(&self.row.currency)
+        .bind(self.row.date)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await
     }
 
     /// `cost_basis_known?`: a positive basis with a source.
