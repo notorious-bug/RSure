@@ -38,14 +38,7 @@ pub async fn connect(database_url: &str) -> Result<Db, sqlx::Error> {
 /// Brings the database to the schema RSure runs on: loads Sure's baseline into an empty
 /// database, or checks a Sure database is at the supported version, then runs RSure's migrations.
 pub async fn prepare(db: &Db) -> Result<(), PrepareError> {
-    let tables: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM information_schema.tables \
-         WHERE table_schema = 'public' AND table_type = 'BASE TABLE'",
-    )
-    .fetch_one(db)
-    .await?;
-
-    if tables == 0 {
+    if !has_tables(db).await? {
         load_baseline(db).await?;
     } else {
         check_sure_version(db).await?;
@@ -53,6 +46,39 @@ pub async fn prepare(db: &Db) -> Result<(), PrepareError> {
 
     MIGRATOR.run(db).await?;
     Ok(())
+}
+
+/// Whether the database holds any table: a database without one is new, and has nothing to back up.
+pub async fn has_tables(db: &Db) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.tables \
+         WHERE table_schema = 'public' AND table_type = 'BASE TABLE')",
+    )
+    .fetch_one(db)
+    .await
+}
+
+/// Whether [`prepare`] would change the schema of a database that already has tables: RSure's
+/// migrations that are not yet recorded as applied.
+pub async fn migrations_pending(db: &Db) -> sqlx::Result<bool> {
+    if !has_tables(db).await? {
+        return Ok(false);
+    }
+    let recorded: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.tables \
+         WHERE table_schema = 'public' AND table_name = '_sqlx_migrations')",
+    )
+    .fetch_one(db)
+    .await?;
+    if !recorded {
+        return Ok(!MIGRATOR.migrations.is_empty());
+    }
+    let applied: Vec<i64> = sqlx::query_scalar("SELECT version FROM _sqlx_migrations")
+        .fetch_all(db)
+        .await?;
+    Ok(MIGRATOR
+        .iter()
+        .any(|migration| !applied.contains(&migration.version)))
 }
 
 /// Loads Sure's schema into an empty database.

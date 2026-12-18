@@ -6,13 +6,15 @@ use std::path::PathBuf;
 use crate::encryption::Encryption;
 
 mod load;
-pub use load::{ConfigError, DEFAULT_BIND, DEFAULT_DATA_DIR};
+pub use load::{ConfigError, DEFAULT_BACKUP_KEEP_DAYS, DEFAULT_BIND, DEFAULT_DATA_DIR};
 
 #[derive(Debug, Clone)]
 pub struct Config {
     pub bind: SocketAddr,
     pub database_url: String,
     pub data_dir: PathBuf,
+    /// Backups older than this many days are deleted after each new one (`RSURE_BACKUP_KEEP_DAYS`).
+    pub backup_keep_days: u32,
     /// Sure's `SECRET_KEY_BASE`: signs RSure's cookies and, unless the three explicit encryption
     /// keys are set, is where the column encryption keys derive from.
     pub secret_key_base: String,

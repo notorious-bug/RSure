@@ -12,7 +12,7 @@ export DATABASE_URL="postgres://rsure:$RSURE_DB_PASSWORD@127.0.0.1/rsure"
 SECRET_KEY_BASE=$(random_hex)
 db=$(podman run -d --pod "$pod" -e POSTGRES_PASSWORD -e RSURE_DB_PASSWORD \
     --tmpfs /var/lib/postgresql -v "$PWD/init.sql:/docker-entrypoint-initdb.d/rsure.sql:ro,Z" \
-    docker.io/library/postgres:18 postgres -c shared_buffers=32MB -c max_connections=20 -c work_mem=2MB)
+    docker.io/library/postgres:18 postgres -c shared_buffers=32MB -c max_connections=20 -c work_mem=2MB -c max_locks_per_transaction=128)
 wait_ready() {
     for attempt in {1..60}; do
         if "$@" >/dev/null 2>&1; then return; fi
@@ -35,6 +35,15 @@ podman exec "$app" sh -ec '
     test -n "$css"
     wget -qO /tmp/style "http://127.0.0.1:3000$css"
     test -s /tmp/style
+'
+# Backups: take one, restore it over the live data, and keep the user it held.
+podman run --rm --pod "$pod" -e DATABASE_URL -e SECRET_KEY_BASE --entrypoint sh localhost/rsure:local -ec '
+    echo "smoke-password-1A" | rsure user create --email smoke@example.com
+    rsure backup now
+    rsure user create --email extra@example.com --password smoke-password-1A
+    rsure restore --replace /var/lib/rsure/backups/*-manual.dump
+    test "$(psql "$DATABASE_URL" -tAc "select count(*) from users")" = 1
+    ! rsure restore /var/lib/rsure/backups/*-manual.dump
 '
 podman stop "$app" >/dev/null
 test "$(podman inspect -f '{{.State.ExitCode}}' "$app")" = 0

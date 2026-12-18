@@ -2,6 +2,7 @@
 //! The contracts are listed in `rsure/plan/CONVENTIONS.md` under "Kernel contracts".
 
 pub mod auth;
+pub mod backup;
 pub mod config;
 pub mod db;
 pub mod encryption;
