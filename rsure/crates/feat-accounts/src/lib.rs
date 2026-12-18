@@ -41,6 +41,8 @@ pub use cards::{BalanceCard, balance_card};
 /// Sure's `Account#history_start_date` for an account that is not provider-linked.
 pub use chart::history_start_date;
 pub use service::opening_anchor_name;
+/// A loan's own columns, written inside the account edit's transaction under one lock.
+pub use update::{AccountableOutcome, AccountableWrite};
 
 /// The sidebar account list as it reads at a given instant (the layout's hook renders it at the
 /// current time).

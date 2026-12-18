@@ -57,6 +57,20 @@ impl SignedIn {
         .await
     }
 
+    /// `account_page` with the chart card reading its payload from `source`.
+    pub async fn account_page_with_payloads(
+        source: Arc<dyn feat_loans::web::chart::PayloadSource>,
+    ) -> Self {
+        Self::with(
+            feat_accounts::routes().merge(feat_loans::routes()),
+            |hooks| {
+                feat_accounts::register_hooks(hooks);
+                feat_loans::web::register_hooks_with(hooks, source);
+            },
+        )
+        .await
+    }
+
     async fn with(routes: Router<AppState>, register: impl FnOnce(&mut Hooks)) -> Self {
         kernel::i18n::ensure_loaded();
         let db = crate::common::fixture_db().await;

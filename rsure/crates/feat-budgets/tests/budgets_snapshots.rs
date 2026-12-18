@@ -11,20 +11,44 @@ use web_support::{SignedIn, body, redact_volatile};
 
 use common::today;
 
-/// Masks the current month's English name and year, which change with the calendar, and the random
-/// eight-hex ids that the popover and tabs components put after their `popover-` and `tabs-` prefixes.
+/// Masks the current month's English name and year, which change with the calendar, the suggested
+/// daily spend with the days left in the month, and the random eight-hex ids that the popover and tabs
+/// components put after their `popover-` and `tabs-` prefixes.
 fn mask_current_month(html: &str) -> String {
     let today = today();
     let month = today.format("%B").to_string();
     let abbr = today.format("%b").to_string();
     let year = today.year().to_string();
     mask_uuids(&mask_random_ids(
-        &redact_volatile(html),
+        &mask_daily_spend(&redact_volatile(html)),
         &["popover-", "tabs-"],
     ))
     .replace(&month, "MONTH")
     .replace(&abbr, "MON")
     .replace(&year, "YEAR")
+}
+
+/// Masks the figures of "$X suggested per day for N remaining days": the amount is the budget over
+/// the days left, so both change with the date.
+fn mask_daily_spend(html: &str) -> String {
+    const SUFFIX: &str = " suggested per day for ";
+    const UNIT: &str = " remaining days";
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(at) = rest.find(SUFFIX) {
+        let amount_start = rest[..at].rfind('>').map_or(0, |open| open + 1);
+        let days_start = at + SUFFIX.len();
+        let Some(days_len) = rest[days_start..].find(UNIT) else {
+            break;
+        };
+        out.push_str(&rest[..amount_start]);
+        out.push_str("AMOUNT");
+        out.push_str(SUFFIX);
+        out.push_str("DAYS");
+        rest = &rest[days_start + days_len..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Every UUID: sessions, donut segments and budget lines are created anew on each run.

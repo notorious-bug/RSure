@@ -1,12 +1,12 @@
 //! Port of the Extra repayments cases of `test/controllers/loans_controller_test.rb`: the tab, its form,
 //! the extra's cards, the revised schedule and the chart's extra line. Each test names the Sure test it
-//! follows. Not ported here:
+//! follows.
 //!
-//! Skipped (a Mocha expectation on `Loan#payoff_projection` counting its builds, with no seam in the
-//! Rust port): "the baseline and the extra projections are built once each, on the page's one date".
-//! Skipped (needs `travel_to 2026-10-16` with hand-counted weekly periods; the Rust handler reads the
-//! wall clock and the port has no clock seam): "an applied extra adds the revised schedule, with each
-//! period's extra beside its repayment".
+//! The two tests that travel to 2026-10-16 in Sure render the tab through `render_partial`, whose
+//! `today` argument is the page's one date. "the baseline and the extra projections are built once
+//! each, on the page's one date" keeps its dating assertions; its Mocha count of `payoff_projection`
+//! calls is not ported, because the account page's hooks (chart, tab, cards) each load the loan and
+//! build their own projections.
 
 mod common;
 mod web_support;
@@ -17,7 +17,8 @@ use axum::http::StatusCode;
 use chrono::{Months, NaiveDate};
 use common::*;
 use feat_loans::loan::Loan;
-use feat_loans::store::write_loan;
+use feat_loans::store::{self, write_loan};
+use feat_loans::web::tabs::extra_repayments::render_partial;
 use kernel::db::Db;
 use kernel::money::Money;
 use rust_decimal::Decimal;
@@ -877,4 +878,131 @@ async fn an_extra_payment_parameter_adds_the_extra_line_and_leaves_the_rest_of_t
     );
     assert_eq!(difference(&with_sentences, &baseline_sentences).len(), 1);
     assert!(difference(&baseline_sentences, &with_sentences).is_empty());
+}
+
+/// The Extra repayments tab for the fixture loan on `as_of`, as the account page renders it on that day.
+async fn tab_on(db: &Db, account: Uuid, as_of: NaiveDate, query: &[(&str, &str)]) -> String {
+    let query: Vec<(String, String)> = query
+        .iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect();
+    render_partial(db, dylan_family(), account, as_of, &query)
+        .await
+        .expect("the tab renders")
+}
+
+/// The first four cells of every row of the revised schedule's table (`tr.css("td").first(4)`).
+fn revised_schedule_cells(html: &str) -> Vec<Vec<String>> {
+    let document = scraper::Html::parse_fragment(html);
+    let rows = scraper::Selector::parse("[data-testid='revised-schedule'] tbody tr")
+        .expect("valid selector");
+    let cells = scraper::Selector::parse("td").expect("valid selector");
+    document
+        .select(&rows)
+        .map(|row| {
+            row.select(&cells)
+                .take(4)
+                .map(|cell| cell.text().collect::<String>().trim().to_string())
+                .collect()
+        })
+        .collect()
+}
+
+/// Sure: test/controllers/loans_controller_test.rb: "an applied extra adds the revised schedule, with each period's extra beside its repayment"
+///
+/// Weekly from Fri 16 Oct 2026, so the first extra is Sat 17 Oct and one falls every 7 days after.
+/// Repayments are due on the 16th, so the periods to 16 Nov and to 16 Jan hold five extras each and
+/// the others hold four. The figures are counted by hand, not read from the model, so the page cannot
+/// agree with a model that averages.
+#[tokio::test]
+async fn an_applied_extra_adds_the_revised_schedule_with_each_period_s_extra_beside_its_repayment()
+{
+    let app = SignedIn::account_page().await;
+    let account = loan_account();
+    let as_of = date(2026, 10, 16);
+
+    let html = tab_on(&app.db, account, as_of, &[]).await;
+    assert_eq!(count(&html, "[data-testid='revised-schedule']"), 0);
+
+    let html = tab_on(
+        &app.db,
+        account,
+        as_of,
+        &[
+            ("extra_payment[amount]", "100"),
+            ("extra_payment[frequency]", "weekly"),
+        ],
+    )
+    .await;
+
+    let loan = store::load_for_account(&app.db, dylan_family(), account, as_of)
+        .await
+        .expect("the loan is read")
+        .expect("the fixture loan exists");
+    let weekly = loan
+        .payoff_projection(as_of, Some(Decimal::from(100)), "weekly")
+        .expect("the weekly projection builds");
+    let rows = weekly.revised_schedule();
+    let mut headers = schedule_headers();
+    headers.insert(3, i18n_plain("loans.tabs.extra_repayments.extra"));
+    assert_eq!(
+        texts(&html, "[data-testid='revised-schedule'] thead th"),
+        headers
+    );
+    let cells = revised_schedule_cells(&html);
+    assert_eq!(rows.len(), cells.len());
+    let money = |amount: i64| format_money(Money::new(Decimal::from(amount), "USD"));
+    assert_eq!(
+        cells
+            .iter()
+            .take(6)
+            .map(|row| row[3].clone())
+            .collect::<Vec<_>>(),
+        [500, 400, 500, 400, 400, 400].map(money)
+    );
+    let before_last: std::collections::BTreeSet<&String> =
+        cells[..cells.len() - 1].iter().map(|row| &row[3]).collect();
+    assert!(
+        before_last.len() > 1,
+        "periods before the last must differ in length"
+    );
+    let from_model: Vec<Vec<String>> = rows
+        .iter()
+        .map(|row| {
+            vec![
+                row.number.to_string(),
+                long_date(row.date),
+                format_money(row.payment),
+                format_money(row.extra),
+            ]
+        })
+        .collect();
+    assert_eq!(from_model, cells);
+}
+
+/// Sure: test/controllers/loans_controller_test.rb: "the baseline and the extra projections are built once each, on the page's one date"
+///
+/// Only the dating is asserted: the tab's figures are the projections of the page's one date, which
+/// is not the wall clock's. The build count of the Mocha expectation has no counterpart here.
+#[tokio::test]
+async fn the_baseline_and_the_extra_projections_are_built_once_each_on_the_page_s_one_date() {
+    let app = SignedIn::account_page().await;
+    let account = loan_account();
+    let as_of = date(2026, 10, 16);
+
+    let html = tab_on(&app.db, account, as_of, &[("extra_payment[amount]", "500")]).await;
+
+    let loan = store::load_for_account(&app.db, dylan_family(), account, as_of)
+        .await
+        .expect("the loan is read")
+        .expect("the fixture loan exists");
+    let extra = loan
+        .payoff_projection(as_of, Some(Decimal::from(500)), "monthly")
+        .expect("the extra projection builds");
+    let payoff = extra.payoff_date().expect("the extra clears the loan");
+    assert!(has_text(
+        &html,
+        "[data-testid='extra-payoff-date']",
+        &long_date(payoff)
+    ));
 }

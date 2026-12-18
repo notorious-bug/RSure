@@ -54,13 +54,24 @@ async fn replay_or_nil_on(
         .await
         .expect("the loan loads")
         .expect("the account is a loan");
+    replay_loan(db, &loan, account, today).await
+}
+
+/// `Loan::PrincipalPayments.for(loan, entries: Balance::SyncCache.new(account).entries)` for a loan
+/// the caller has read.
+async fn replay_loan(
+    db: &Db,
+    loan: &feat_loans::loan::Loan,
+    account: Uuid,
+    today: chrono::NaiveDate,
+) -> Option<PrincipalPayments> {
     let facts = AccountFacts::load(db, account, today)
         .await
         .expect("the account facts load");
     let cache = SyncCache::load(db, &facts, today, SyncCacheOptions::default())
         .await
         .expect("the sync cache loads");
-    PrincipalPayments::for_loan(db, &loan, cache.entries())
+    PrincipalPayments::for_loan(db, loan, cache.entries())
         .await
         .expect("the payments replay")
 }
@@ -1190,4 +1201,33 @@ async fn a_loan_without_terms_is_left_alone() {
     .await;
 
     assert!(replay_or_nil(&db, account).await.is_none());
+}
+
+/// Sure: test/models/loan/principal_payments_test.rb: "a provider loan is left alone"
+#[tokio::test]
+async fn a_provider_loan_is_left_alone() {
+    let db = fixture_db().await;
+    let account = create_loan_account(
+        &db,
+        "USD",
+        &[opening_anchor(opening_date(), dec("20000"))],
+        &LoanAttrs::ledger_defaults(),
+    )
+    .await;
+    let mut loan = feat_loans::store::load_for_account(&db, empty_family(), account, today())
+        .await
+        .expect("the loan loads")
+        .expect("the account is a loan");
+    assert!(
+        replay_loan(&db, &loan, account, today()).await.is_some(),
+        "precondition: the manual loan is replayed"
+    );
+
+    // `Account.any_instance.stubs(:manual?).returns(false)`
+    loan.account
+        .as_mut()
+        .expect("the loan has an account")
+        .manual = false;
+
+    assert!(replay_loan(&db, &loan, account, today()).await.is_none());
 }

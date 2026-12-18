@@ -222,6 +222,36 @@ async fn a_finished_loan_has_no_current_instalment_to_break_down() {
     );
 }
 
+/// Sure: test/models/loan_progress_test.rb: "a loan whose schedule ended before its term has no current instalment"
+#[tokio::test]
+async fn a_loan_whose_schedule_ended_before_its_term_has_no_current_instalment() {
+    // The schedule is shorter than term_months. Once its last payment is behind the borrower there is no
+    // current instalment, even though the term is still running; the clamp would otherwise present the
+    // final, paid one as current.
+    let db = fixture_db().await;
+    let (_, loan) = setup(&db).await;
+    let schedule = loan.amortization_schedule().expect("the loan amortises");
+    let short = &schedule.payments()[..10];
+
+    assert_eq!(
+        loan.payment_breakdown_over(short, None, date(2026, 10, 20))
+            .expect("on an instalment")
+            .number,
+        10,
+        "still on its last payment"
+    );
+    assert_eq!(
+        loan.is_finished(date(2026, 11, 20)),
+        Some(false),
+        "precondition: the term runs on"
+    );
+    assert!(
+        loan.payment_breakdown_over(short, None, date(2026, 11, 20))
+            .is_none(),
+        "but the schedule has nothing left"
+    );
+}
+
 /// Sure: test/models/loan_progress_test.rb: "the current instalment is the one for the date asked about"
 #[tokio::test]
 async fn the_current_instalment_is_the_one_for_the_date_asked_about() {
