@@ -26,6 +26,7 @@ feat-recurring = { path = "crates/feat-recurring" }
 feat-investments = { path = "crates/feat-investments" }
 feat-loans = { path = "crates/feat-loans" }
 market-data = { path = "crates/market-data" }
+provider-core = { path = "crates/provider-core" }
 
 # Third-party
 anyhow = "1"
