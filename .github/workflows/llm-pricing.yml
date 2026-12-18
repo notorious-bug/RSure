@@ -3,10 +3,8 @@ name: Refresh LLM pricing
 # Opens a pull request that refreshes config/llm_pricing.yml from LiteLLM's
 # price list, unless one is still open. A maintainer checks the changes against
 # the providers' pricing pages before merging.
+# Inherited from Sure and kept for reference: RSure's CI is rsure.yml, so this only runs by hand.
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
 
 concurrency:

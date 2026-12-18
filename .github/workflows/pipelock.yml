@@ -1,8 +1,8 @@
 name: Pipelock Security Scan
 
+# Inherited from Sure and kept for reference: RSure's CI is rsure.yml, so this only runs by hand.
 on:
-  pull_request:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read

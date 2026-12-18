@@ -1,9 +1,8 @@
 name: Update Docs
 
+# Inherited from Sure and kept for reference: RSure's CI is rsure.yml, so this only runs by hand.
 on:
-  push:
-    branches:
-      - main
+  workflow_dispatch:
 
 jobs:
   update-docs:

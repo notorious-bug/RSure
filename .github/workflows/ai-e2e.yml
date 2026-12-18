@@ -9,10 +9,8 @@ name: AI e2e
 # Kilo's free router and Zen's Jev answer without a key; KILO_API_KEY and KILO_ORG_ID, when set as
 # repository secrets, are sent for higher rate limits. Documents (embedding into pgvector and
 # search) and Cohere's OCR run on a free Cohere trial key, COHERE_LIVE_API_KEY, and skip without it.
+# Inherited from Sure and kept for reference: RSure's CI is rsure.yml, so this only runs by hand.
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
 
 permissions:

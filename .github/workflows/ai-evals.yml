@@ -4,20 +4,9 @@ name: AI evals (recorded)
 # against recorded model answers, which catches parsing, coercion and mapping regressions. A
 # changed prompt can't be judged this way, since the model never saw it; the `ai-live` label
 # runs the live evals for that.
+# Inherited from Sure and kept for reference: RSure's CI is rsure.yml, so this only runs by hand.
 on:
-  pull_request:
-    paths:
-      - "app/prompts/**"
-      - "app/models/ai/generations/**"
-      - "app/models/ai/generation.rb"
-      - "app/models/ai/schema.rb"
-      - "app/models/ai/transport/**"
-      - "config/ai/**"
-      - "test/vcr_cassettes/ai/evals/**"
-      - "app/models/eval/**"
-      - "lib/tasks/evals.rake"
-      - "db/eval_data/**"
-      - ".github/workflows/ai-evals.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read
