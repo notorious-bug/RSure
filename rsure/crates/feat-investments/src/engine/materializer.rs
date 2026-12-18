@@ -56,8 +56,217 @@ pub async fn materialize_account(
 
     let strategy = strategy_in(&mut *db.acquire().await?, account_id).await?;
 
-    materialize_holdings(db, account_id, strategy, today, None).await?;
-    holdings_values(db, account_id).await
+    let mut trade_fallback = TradeFallback::default();
+    if strategy == Strategy::Reverse {
+        trade_fallback = materialize_reverse_with_trade_fallback(db, account_id, today).await?;
+    } else {
+        materialize_holdings(db, account_id, strategy, today, None).await?;
+    }
+    let mut values = holdings_values(db, account_id).await?;
+    values.trade_fallback = trade_fallback;
+    Ok(values)
+}
+
+/// What the reverse run learned about the trade fallback, for the balance sync that follows it.
+pub use kernel::hooks::TradeFallback;
+
+/// The reverse holdings calculator works back from a provider's holdings snapshot. A linked
+/// account whose provider sends balances but no positions has none, so its recorded trades would
+/// never become holdings. Those come from the trades instead, as for a manual account, while the
+/// balance stays anchored on the provider's figure. A security whose trade history is incomplete
+/// stays on the reverse path, as it would without the fallback.
+///
+/// Everything runs in one transaction under the account lock.
+async fn materialize_reverse_with_trade_fallback(
+    db: &Db,
+    account_id: Uuid,
+    today: NaiveDate,
+) -> sqlx::Result<TradeFallback> {
+    let mut tx = db.begin().await?;
+    holding_lots::lock_account(&mut tx, account_id).await?;
+
+    let eligible = latest_provider_snapshot_date(&mut tx, account_id)
+        .await?
+        .is_none();
+    let had_derived_position = eligible && derived_position(&mut tx, account_id).await?;
+    let had_calculated_position = eligible && calculated_position(&mut tx, account_id).await?;
+    let has_trades = trades_exist(&mut tx, account_id).await?;
+
+    // The forward calculation over the whole account, run once: it decides which securities are
+    // complete and supplies their holdings.
+    let mut built = None;
+    let mut incomplete: HashSet<Uuid> = HashSet::new();
+    let mut from_trades = false;
+    if eligible {
+        if has_trades {
+            let inputs = load_inputs_in(&mut tx, account_id, today, false, None).await?;
+            let result = ForwardCalculator::new(&inputs, None, today, LotBook::new).calculate();
+            // A provider's trade history can begin after a position was opened (Plaid sends at
+            // most two years), so a sell can arrive without its buy. Built from zero that goes
+            // negative, on the latest day or on any day before a later buy. Judged per security.
+            incomplete = result
+                .holdings
+                .iter()
+                .filter(|holding| holding.qty < Decimal::ZERO)
+                .map(|holding| holding.security_id)
+                .collect();
+            built = Some((inputs, result));
+            let traded: Vec<Uuid> = traded_security_ids(&mut tx, account_id).await?;
+            from_trades = traded.iter().any(|id| !incomplete.contains(id));
+        } else {
+            from_trades = true;
+        }
+    }
+
+    // Where the fallback stands aside for a position it had built, the reverse path would read
+    // that position back as the provider's snapshot and keep it. Clearing the rows first leaves
+    // the account as it reads without the fallback.
+    if from_trades {
+        if !incomplete.is_empty() {
+            let ids: Vec<Uuid> = incomplete.iter().copied().collect();
+            clear_derived_holdings(&mut tx, account_id, Some(&ids)).await?;
+        }
+    } else if had_derived_position {
+        clear_derived_holdings(&mut tx, account_id, None).await?;
+    }
+
+    if from_trades {
+        if let Some((inputs, result)) = built {
+            let kept = CalculationResult {
+                holdings: result
+                    .holdings
+                    .iter()
+                    .filter(|holding| !incomplete.contains(&holding.security_id))
+                    .cloned()
+                    .collect(),
+                ..result
+            };
+            persist_result(&mut tx, &inputs, kept, Strategy::Forward, None, today, true).await?;
+        } else {
+            // No trades left: the fallback's own rows are purged.
+            let inputs = load_inputs_in(&mut tx, account_id, today, false, None).await?;
+            let empty = CalculationResult {
+                holdings: Vec::new(),
+                lots_by_security: HashMap::new(),
+                lot_disposals_by_security: HashMap::new(),
+                clamped_security_ids: HashSet::new(),
+            };
+            persist_result(
+                &mut tx,
+                &inputs,
+                empty,
+                Strategy::Forward,
+                None,
+                today,
+                true,
+            )
+            .await?;
+        }
+        if !incomplete.is_empty() {
+            let ids: Vec<Uuid> = incomplete.iter().copied().collect();
+            materialize_holdings_in(&mut tx, account_id, Strategy::Reverse, today, Some(&ids))
+                .await?;
+        }
+    } else {
+        materialize_holdings_in(&mut tx, account_id, Strategy::Reverse, today, None).await?;
+    }
+    tx.commit().await?;
+
+    Ok(TradeFallback {
+        from_trades,
+        had_derived_position,
+        had_calculated_position,
+        has_trades,
+    })
+}
+
+async fn latest_provider_snapshot_date(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+) -> sqlx::Result<Option<NaiveDate>> {
+    sqlx::query_scalar(
+        "SELECT MAX(date) FROM holdings WHERE account_id = $1 AND account_provider_id IS NOT NULL",
+    )
+    .bind(account_id)
+    .fetch_one(conn)
+    .await
+}
+
+/// A linked account without a provider snapshot holds a position the fallback built: a latest
+/// non-provider row with a quantity (`current_holdings.exists?`).
+async fn derived_position(conn: &mut PgConnection, account_id: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM holdings h JOIN accounts a ON a.id = h.account_id \
+         WHERE h.account_id = $1 AND h.currency = a.currency AND h.qty <> 0 \
+           AND h.id IN (SELECT DISTINCT ON (security_id) id FROM holdings \
+                        WHERE account_id = $1 AND currency = a.currency \
+                        ORDER BY security_id, date DESC))",
+    )
+    .bind(account_id)
+    .fetch_one(conn)
+    .await
+}
+
+/// Any non-provider row with a quantity, on any day. Wider than [`derived_position`]: a position
+/// the fallback built and then closed ends on a zero row it leaves out, yet the cash it wrote came
+/// from a day the position was open.
+async fn calculated_position(conn: &mut PgConnection, account_id: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM holdings WHERE account_id = $1 \
+           AND account_provider_id IS NULL AND qty <> 0)",
+    )
+    .bind(account_id)
+    .fetch_one(conn)
+    .await
+}
+
+async fn trades_exist(conn: &mut PgConnection, account_id: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM entries WHERE account_id = $1 AND entryable_type = 'Trade')",
+    )
+    .bind(account_id)
+    .fetch_one(conn)
+    .await
+}
+
+async fn traded_security_ids(conn: &mut PgConnection, account_id: Uuid) -> sqlx::Result<Vec<Uuid>> {
+    sqlx::query_scalar(
+        "SELECT DISTINCT t.security_id FROM trades t \
+         JOIN entries e ON e.entryable_id = t.id AND e.entryable_type = 'Trade' \
+         WHERE e.account_id = $1",
+    )
+    .bind(account_id)
+    .fetch_all(conn)
+    .await
+}
+
+/// `clear_derived_holdings`: removes the rows the fallback built, for the securities given or the
+/// whole account. A row with a locked cost basis carries a figure the user entered, which nothing
+/// can rebuild: it stays, at a zero quantity so it reads as no position, and the rows later
+/// written onto its date keep that figure.
+async fn clear_derived_holdings(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+    security_ids: Option<&[Uuid]>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE holdings SET qty = 0, amount = 0, updated_at = now() \
+         WHERE account_id = $1 AND account_provider_id IS NULL AND cost_basis_locked \
+           AND ($2::uuid[] IS NULL OR security_id = ANY($2))",
+    )
+    .bind(account_id)
+    .bind(security_ids)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "DELETE FROM holdings WHERE account_id = $1 AND account_provider_id IS NULL \
+           AND NOT cost_basis_locked AND ($2::uuid[] IS NULL OR security_id = ANY($2))",
+    )
+    .bind(account_id)
+    .bind(security_ids)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 /// The strategy an account is materialized with: reverse when it has a provider link (an
@@ -91,22 +300,35 @@ pub async fn holdings_values(db: &Db, account_id: Uuid) -> sqlx::Result<Holdings
     let account_currency =
         account_currency.ok_or_else(|| sqlx::Error::Decode("account without a currency".into()))?;
 
-    let rows: Vec<(NaiveDate, Decimal, String)> =
-        sqlx::query_as("SELECT date, amount, currency FROM holdings WHERE account_id = $1")
-            .bind(account_id)
-            .fetch_all(db)
-            .await?;
-    let mut values = HoldingsValues::new();
-    for (date, amount, currency) in rows {
+    let rows: Vec<(NaiveDate, Decimal, String, bool)> = sqlx::query_as(
+        "SELECT date, amount, currency, price_at_parity FROM holdings WHERE account_id = $1",
+    )
+    .bind(account_id)
+    .fetch_all(db)
+    .await?;
+    let mut values = HoldingsValues::default();
+    for (date, amount, currency, price_at_parity) in rows {
         let converted = if currency == account_currency {
             amount
         } else {
             match fx::rate(db, &currency, &account_currency, date).await? {
                 Some(rate) if rate > Decimal::ZERO => amount * rate,
-                _ => amount,
+                _ => {
+                    // Counted at 1:1, which misstates the date by the FX gap. A zero-amount row,
+                    // such as a sold-out position the calculator still prices, misstates nothing.
+                    if !amount.is_zero() {
+                        values.parity_dates.insert(date);
+                    }
+                    amount
+                }
             }
         };
-        *values.entry(date).or_default() += converted;
+        // A row the holdings calculator priced at 1:1 is stored in the account's currency and
+        // marked.
+        if price_at_parity && !amount.is_zero() {
+            values.parity_dates.insert(date);
+        }
+        *values.totals.entry(date).or_default() += converted;
     }
     Ok(values)
 }
@@ -207,23 +429,52 @@ where
             ReverseCalculator::new(&inputs, &snapshot, security_ids, today, new_book).calculate()
         }
     };
+    persist_result(conn, &inputs, result, strategy, security_ids, today, false).await
+}
 
+/// Persists what a calculator produced, as `Holding::Materializer` does after calculating.
+/// `precalculated` is a caller's calculation persisted in place of running the calculator again:
+/// only the lots of the securities its holdings cover are stored, and any opening lot an earlier
+/// reverse walk left for them goes, since trades alone fully explain them.
+async fn persist_result(
+    conn: &mut PgConnection,
+    inputs: &CalcInputs,
+    result: CalculationResult,
+    strategy: Strategy,
+    security_ids: Option<&[Uuid]>,
+    today: NaiveDate,
+    precalculated: bool,
+) -> sqlx::Result<Vec<HoldingData>> {
+    let account_id = inputs.account.id;
+    let result = if precalculated {
+        let kept: HashSet<Uuid> = result.holdings.iter().map(|h| h.security_id).collect();
+        CalculationResult {
+            lots_by_security: result
+                .lots_by_security
+                .into_iter()
+                .filter(|(security_id, _)| kept.contains(security_id))
+                .collect(),
+            ..result
+        }
+    } else {
+        result
+    };
     let costed = costed_security_ids(&result);
     let lookups = Lookups::load(conn, account_id, &costed).await?;
     let persist = Persist {
-        inputs: &inputs,
+        inputs,
         result: &result,
         lookups: &lookups,
-        strategy,
         security_ids,
         today,
+        openings: strategy == Strategy::Reverse || precalculated,
     };
 
     persist.persist_holdings(conn, &result.holdings).await?;
     persist.persist_lots(conn).await?;
 
     if strategy == Strategy::Forward && security_ids.is_none() {
-        purge_stale_holdings(conn, &inputs).await?;
+        purge_stale_holdings(conn, inputs).await?;
     }
 
     // Clean up only calculated holdings that are directly shadowed by a provider snapshot
@@ -545,9 +796,11 @@ struct Persist<'a> {
     inputs: &'a CalcInputs,
     result: &'a CalculationResult,
     lookups: &'a Lookups,
-    strategy: Strategy,
     security_ids: Option<&'a [Uuid]>,
     today: NaiveDate,
+    /// Whether opening lots are stored: only the reverse walk knows the units held before the
+    /// trades, and holdings built from trades alone leave none.
+    openings: bool,
 }
 
 impl Persist<'_> {
@@ -729,14 +982,7 @@ impl Persist<'_> {
         }
 
         // Only the reverse walk knows the units held before the trades.
-        holding_lots::store_lots(
-            conn,
-            account.id,
-            &rows,
-            self.security_ids,
-            self.strategy == Strategy::Reverse,
-        )
-        .await?;
+        holding_lots::store_lots(conn, account.id, &rows, self.security_ids, self.openings).await?;
 
         self.persist_lot_disposals(conn).await
     }

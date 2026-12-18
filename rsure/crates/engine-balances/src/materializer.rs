@@ -3,6 +3,7 @@
 
 use chrono::{Duration, NaiveDate};
 use kernel::db::Db;
+use kernel::hooks::TradeFallback;
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
@@ -59,6 +60,10 @@ impl Materializer {
             .fetch_optional(&mut *tx)
             .await?;
 
+        let trade_fallback = match &self.holdings {
+            HoldingsSource::Provided(values) => values.trade_fallback,
+            HoldingsSource::Table => TradeFallback::default(),
+        };
         let account = AccountFacts::load(db, self.account_id, self.today).await?;
         let mut calculation = match self.strategy {
             Strategy::Reverse => {
@@ -88,6 +93,10 @@ impl Materializer {
         .await?;
         if self.strategy == Strategy::Forward {
             update_account_info(&mut tx, &account, self.today).await?;
+        } else if trade_fallback.from_trades {
+            update_cash_balance(&mut tx, &account, self.today, trade_fallback).await?;
+        } else if trade_fallback.had_derived_position {
+            set_cash_to_balance(&mut tx, account.id).await?;
         }
         tx.commit().await?;
         calculation.flush_diagnostics(db).await;
@@ -107,18 +116,18 @@ async fn persist_balances(
             "INSERT INTO balances (account_id, date, currency, balance, cash_balance, \
                start_cash_balance, start_non_cash_balance, cash_inflows, cash_outflows, \
                non_cash_inflows, non_cash_outflows, cash_adjustments, non_cash_adjustments, \
-               net_market_flows, flows_factor, created_at, updated_at) \
+               net_market_flows, flows_factor, holdings_valued_at_parity, created_at, updated_at) \
              SELECT account_id, date, currency, balance, cash_balance, start_cash_balance, \
                start_non_cash_balance, cash_inflows, cash_outflows, non_cash_inflows, \
                non_cash_outflows, cash_adjustments, non_cash_adjustments, net_market_flows, \
-               flows_factor, (now() AT TIME ZONE 'utc'), (now() AT TIME ZONE 'utc') \
+               flows_factor, holdings_valued_at_parity, (now() AT TIME ZONE 'utc'), (now() AT TIME ZONE 'utc') \
              FROM UNNEST($1::uuid[], $2::date[], $3::varchar[], $4::numeric[], $5::numeric[], \
                $6::numeric[], $7::numeric[], $8::numeric[], $9::numeric[], $10::numeric[], \
-               $11::numeric[], $12::numeric[], $13::numeric[], $14::numeric[], $15::int[]) \
+               $11::numeric[], $12::numeric[], $13::numeric[], $14::numeric[], $15::int[], $16::bool[]) \
                AS t(account_id, date, currency, balance, cash_balance, start_cash_balance, \
                start_non_cash_balance, cash_inflows, cash_outflows, non_cash_inflows, \
                non_cash_outflows, cash_adjustments, non_cash_adjustments, net_market_flows, \
-               flows_factor) \
+               flows_factor, holdings_valued_at_parity) \
              ON CONFLICT (account_id, date, currency) DO UPDATE SET \
                balance = EXCLUDED.balance, cash_balance = EXCLUDED.cash_balance, \
                start_cash_balance = EXCLUDED.start_cash_balance, \
@@ -129,7 +138,9 @@ async fn persist_balances(
                cash_adjustments = EXCLUDED.cash_adjustments, \
                non_cash_adjustments = EXCLUDED.non_cash_adjustments, \
                net_market_flows = EXCLUDED.net_market_flows, \
-               flows_factor = EXCLUDED.flows_factor, updated_at = EXCLUDED.updated_at",
+               flows_factor = EXCLUDED.flows_factor, \
+               holdings_valued_at_parity = EXCLUDED.holdings_valued_at_parity, \
+               updated_at = EXCLUDED.updated_at",
         )
         .bind(column(slice, |b| b.account_id))
         .bind(column(slice, |b| b.date))
@@ -146,6 +157,7 @@ async fn persist_balances(
         .bind(column(slice, |b| b.non_cash_adjustments))
         .bind(column(slice, |b| b.net_market_flows))
         .bind(column(slice, |b| b.flows_factor))
+        .bind(column(slice, |b| b.holdings_valued_at_parity))
         .execute(&mut *tx)
         .await?;
     }
@@ -249,6 +261,60 @@ pub async fn update_account_info(
     .bind(account.id)
     .bind(balance)
     .bind(cash_balance)
+    .execute(&mut *tx)
+    .await?;
+    Ok(())
+}
+
+/// The provider set `cash_balance` to the whole balance, as it sent no holdings. Once holdings come
+/// from trades, cash is what they leave of the provider's balance. Only cash is written: the
+/// balance stays the provider's. When the last trade goes, the purge has cleared the position it
+/// built, so cash is the provider's whole balance again. An account that never had a calculated
+/// holding keeps the provider's cash untouched.
+async fn update_cash_balance(
+    tx: &mut sqlx::PgConnection,
+    account: &AccountFacts,
+    today: NaiveDate,
+    fallback: TradeFallback,
+) -> sqlx::Result<()> {
+    if !fallback.has_trades {
+        if fallback.had_derived_position || fallback.had_calculated_position {
+            set_cash_to_balance(tx, account.id).await?;
+        }
+        return Ok(());
+    }
+
+    let current: Option<Option<Decimal>> = sqlx::query_scalar(
+        "SELECT end_cash_balance FROM balances \
+         WHERE account_id = $1 AND currency = $2 AND date <= $3 ORDER BY date DESC LIMIT 1",
+    )
+    .bind(account.id)
+    .bind(&account.currency)
+    .bind(today)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(cash) = current else {
+        return Ok(());
+    };
+    tracing::info!(
+        "Cash balance set from trade-derived holdings for account {}",
+        account.id
+    );
+    sqlx::query(
+        "UPDATE accounts SET cash_balance = $2, updated_at = (now() AT TIME ZONE 'utc') WHERE id = $1",
+    )
+    .bind(account.id)
+    .bind(cash.unwrap_or_default())
+    .execute(&mut *tx)
+    .await?;
+    Ok(())
+}
+
+async fn set_cash_to_balance(tx: &mut sqlx::PgConnection, account_id: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE accounts SET cash_balance = balance, updated_at = (now() AT TIME ZONE 'utc') WHERE id = $1",
+    )
+    .bind(account_id)
     .execute(&mut *tx)
     .await?;
     Ok(())

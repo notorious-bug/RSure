@@ -134,6 +134,8 @@ pub struct HoldingSpec {
     pub price: Decimal,
     pub amount: Decimal,
     pub currency: Option<&'static str>,
+    /// `price_at_parity: true`: the holdings calculator priced it at 1:1.
+    pub price_at_parity: bool,
 }
 
 pub fn holding(
@@ -150,6 +152,7 @@ pub fn holding(
         price: d(price),
         amount: d(amount),
         currency: None,
+        price_at_parity: false,
     }
 }
 
@@ -296,8 +299,8 @@ impl World {
     pub async fn holding(&self, account_id: Uuid, account_currency: &str, spec: &HoldingSpec) {
         let security_id = self.security(spec.ticker).await;
         sqlx::query(
-            "INSERT INTO holdings (account_id, security_id, date, qty, price, amount, currency, created_at, updated_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, now(), now())",
+            "INSERT INTO holdings (account_id, security_id, date, qty, price, amount, currency, price_at_parity, created_at, updated_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(), now())",
         )
         .bind(account_id)
         .bind(security_id)
@@ -306,6 +309,7 @@ impl World {
         .bind(spec.price)
         .bind(spec.amount)
         .bind(spec.currency.unwrap_or(account_currency))
+        .bind(spec.price_at_parity)
         .execute(&*self.db)
         .await
         .unwrap();

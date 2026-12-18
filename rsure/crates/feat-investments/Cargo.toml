@@ -25,6 +25,7 @@ ui.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+engine-balances.workspace = true
 feat-entries.workspace = true
 insta = { workspace = true, features = ["filters"] }
 rust_decimal_macros.workspace = true

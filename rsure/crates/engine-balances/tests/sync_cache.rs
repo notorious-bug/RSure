@@ -422,3 +422,98 @@ async fn start_date_leaves_out_entries_dated_before_it() {
     assert_eq!(cache.flow_entries(days_ago(1)).len(), 1);
     assert_eq!(cache.flow_entries(days_ago(1))[0].amount, d(20));
 }
+
+// holdings_valued_at_parity
+
+fn parity_holding(
+    date: NaiveDate,
+    qty: i64,
+    amount: i64,
+    currency: &'static str,
+    price_at_parity: bool,
+) -> HoldingSpec {
+    HoldingSpec {
+        currency: Some(currency),
+        price_at_parity,
+        ..holding(date, "TST", qty, 100, amount)
+    }
+}
+
+#[tokio::test]
+async fn says_which_dates_valued_a_holding_at_1_1() {
+    let (w, account) = setup().await;
+    w.holding(
+        account,
+        "USD",
+        &parity_holding(days_ago(1), 1, 100, "USD", false),
+    )
+    .await;
+    w.holding(
+        account,
+        "USD",
+        &parity_holding(today(), 1, 100, "EUR", false),
+    )
+    .await;
+
+    let cache = load(&w, account, Default::default()).await;
+
+    assert!(
+        !cache.holdings_valued_at_parity(days_ago(1)),
+        "a holding in the account's currency needs no rate"
+    );
+    assert!(cache.holdings_valued_at_parity(today()));
+}
+
+#[tokio::test]
+async fn reports_a_holding_the_calculator_priced_at_1_1() {
+    let (w, account) = setup().await;
+    w.holding(
+        account,
+        "USD",
+        &parity_holding(today(), 1, 100, "USD", true),
+    )
+    .await;
+
+    let cache = load(&w, account, Default::default()).await;
+
+    assert!(cache.holdings_valued_at_parity(today()));
+    let logs = debug_logs(&w).await;
+    assert_eq!(1, logs.len());
+    assert_eq!(json!(1), logs[0].3["priced_at_parity_holding_count"]);
+    assert_eq!(json!(0), logs[0].3["unconvertible_holding_count"]);
+}
+
+#[tokio::test]
+async fn a_zero_amount_holding_at_1_1_marks_no_date() {
+    let (w, account) = setup().await;
+    w.holding(
+        account,
+        "USD",
+        &parity_holding(days_ago(2), 0, 0, "USD", true),
+    )
+    .await;
+    w.holding(
+        account,
+        "USD",
+        &parity_holding(days_ago(1), 0, 0, "EUR", false),
+    )
+    .await;
+    w.holding(
+        account,
+        "USD",
+        &parity_holding(today(), 1, 100, "USD", true),
+    )
+    .await;
+
+    let cache = load(&w, account, Default::default()).await;
+
+    assert!(
+        !cache.holdings_valued_at_parity(days_ago(2)),
+        "priced at 1:1 by the calculator"
+    );
+    assert!(
+        !cache.holdings_valued_at_parity(days_ago(1)),
+        "converted at 1:1 here"
+    );
+    assert!(cache.holdings_valued_at_parity(today()));
+}

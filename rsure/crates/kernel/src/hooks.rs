@@ -5,7 +5,7 @@
 //! `AppState`. Handlers run one after another in registration order, and an error in one doesn't
 //! stop the others: the `fire_*` methods return the errors for the caller to log or act on.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -188,7 +188,30 @@ pub struct HoldingsRequest {
 }
 
 /// The non-cash part of an account's balance on each date of the window.
-pub type HoldingsValues = BTreeMap<NaiveDate, Decimal>;
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HoldingsValues {
+    /// The holdings' value per date, in the account's currency.
+    pub totals: BTreeMap<NaiveDate, Decimal>,
+    /// The dates whose value counted a holding at 1:1: converted so for want of a rate, or priced
+    /// so by the holdings calculator. The balance built from such a date is wrong by the FX gap.
+    pub parity_dates: BTreeSet<NaiveDate>,
+    /// What the reverse run learned about the trade fallback.
+    pub trade_fallback: TradeFallback,
+}
+
+/// What a reverse holdings run learned about building positions from trades, for the balance sync
+/// that follows it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct TradeFallback {
+    /// At least one traded security builds from its trades, or no trade is left and the fallback's
+    /// own rows were purged.
+    pub from_trades: bool,
+    /// A linked account without a provider snapshot held a position the fallback built.
+    pub had_derived_position: bool,
+    /// Any non-provider row with a quantity existed, on any day.
+    pub had_calculated_position: bool,
+    pub has_trades: bool,
+}
 
 type Materializer = Arc<
     dyn Fn(AppState, HoldingsRequest) -> BoxFuture<anyhow::Result<HoldingsValues>> + Send + Sync,
