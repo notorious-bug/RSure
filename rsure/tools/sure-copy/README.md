@@ -171,6 +171,7 @@ data or reference export.
 | --- | --- |
 | `rows` | Row count in each in-scope table in the two databases. |
 | `ws12` | The balance calculator against Sure's persisted balances in a fresh copy. This check uses the WS-12 exact comparison. |
+| `ws24` | Quantity, market value and calculated cost basis of every holding Sure stored for investment accounts without a provider, against the forward calculator. |
 | `ws15` | The RSure income statement against a Sure Rails export. |
 | `ws25` | Every loan's amortisation schedule and payoff date against a Sure Rails export. |
 | `ws23` | Recurring occurrences, allocations and suggested patterns against Sure's persisted rows in a fresh copy. |
