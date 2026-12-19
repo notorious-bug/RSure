@@ -1411,7 +1411,6 @@ dependencies = [
  "anyhow",
  "base64 0.23.1",
  "chrono",
- "kernel",
  "md-5",
  "sqlx",
  "tokio",
