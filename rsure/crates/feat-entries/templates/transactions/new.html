@@ -14,10 +14,14 @@
     {% if editing %}<input type="hidden" name="_method" value="patch">{% endif %}
 
     <div class="grid gap-3 md:grid-cols-2">
+      {% if name_suggestions.is_empty() %}
       <label class="flex flex-col gap-1 text-sm text-secondary">
         <span>{{ labels.description }}</span>
         <input type="text" name="entry[name]" value="{{ name }}" class="input" required>
       </label>
+      {% else %}
+      {{ name_suggestions|safe }}
+      {% endif %}
 
       <label class="flex flex-col gap-1 text-sm text-secondary">
         <span>{{ labels.date }}</span>
@@ -56,25 +60,9 @@
         </select>
       </label>
 
-      <label class="flex flex-col gap-1 text-sm text-secondary">
-        <span>{{ labels.category }}</span>
-        <select name="entry[entryable_attributes][category_id]" class="select">
-          <option value="">{{ labels.none }}</option>
-          {% for category in categories %}
-          <option value="{{ category.value }}"{% if category.selected %} selected{% endif %}>{{ category.label }}</option>
-          {% endfor %}
-        </select>
-      </label>
-
-      <label class="flex flex-col gap-1 text-sm text-secondary">
-        <span>{{ labels.merchant }}</span>
-        <select name="entry[entryable_attributes][merchant_id]" class="select">
-          <option value="">{{ labels.none }}</option>
-          {% for merchant in merchants %}
-          <option value="{{ merchant.value }}"{% if merchant.selected %} selected{% endif %}>{{ merchant.label }}</option>
-          {% endfor %}
-        </select>
-      </label>
+      {{ category|safe }}
+      {{ merchant|safe }}
+      {{ tags|safe }}
 
       <label class="flex flex-col gap-1 text-sm text-secondary md:col-span-2">
         <span>{{ labels.notes }}</span>

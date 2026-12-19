@@ -92,6 +92,7 @@ en:
     set_default:
       depository_only: "Only cash and credit card accounts can be set as default."
     destroy:
+      deleted: "Account deleted."
       success: "%{type} account scheduled for deletion"
       cannot_delete_linked: "Cannot delete a linked account. Please unlink it first."
       failed: "Resource deletion failed. Try again later."

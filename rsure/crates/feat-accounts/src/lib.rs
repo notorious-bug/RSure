@@ -17,6 +17,7 @@ pub mod credit_card_interest;
 pub mod credit_card_overview;
 pub mod credit_card_statement;
 mod decimal_input;
+mod deletion;
 pub mod forms;
 pub mod handlers;
 mod health;
@@ -65,7 +66,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/accounts", get(index::index))
         .route("/accounts/new", get(index::new_account))
-        .route("/accounts/{id}", get(show::show))
+        .route("/accounts/{id}", get(show::show).delete(deletion::destroy))
         .route("/accounts/{id}/sparkline", get(sparkline::account))
         .route(
             "/accountable_sparklines/{accountable_type}",

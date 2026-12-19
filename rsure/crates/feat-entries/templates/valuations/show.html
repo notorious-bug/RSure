@@ -19,6 +19,21 @@
       </div>
     </dl>
 
+    <form method="post" action="/valuations/{{ id }}/confirm_update" class="space-y-3" data-turbo-frame="_top">
+      <input type="hidden" name="authenticity_token" value="{{ csrf_token }}">
+      <div class="grid gap-3 md:grid-cols-2">
+        <label class="flex flex-col gap-1 text-sm text-secondary">
+          <span>{{ date_label }}</span>
+          <input type="date" name="entry[date]" value="{{ date_input }}" class="input" required>
+        </label>
+        <label class="flex flex-col gap-1 text-sm text-secondary">
+          <span>{{ amount_label }}</span>
+          <input type="number" name="entry[amount]" value="{{ amount_input }}" step="any" class="input" required>
+        </label>
+      </div>
+      <button type="submit" class="btn btn--primary">{{ update_label }}</button>
+    </form>
+
     <form method="post" action="/valuations/{{ id }}" class="space-y-3">
       <input type="hidden" name="authenticity_token" value="{{ csrf_token }}">
       <input type="hidden" name="_method" value="patch">

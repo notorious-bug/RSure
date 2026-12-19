@@ -1,6 +1,5 @@
 //! Balance updates (valuations), as in Sure's `ValuationsController`: the new form, creating a
-//! reconciliation valuation, and editing a valuation's notes. Changing a valuation's date or
-//! amount needs the reconciliation manager and is not here yet.
+//! reconciliation valuation, previewing a balance update and editing a valuation.
 
 use askama::Template;
 use axum::extract::{Form, Path, Query, State};
@@ -150,9 +149,37 @@ pub async fn update(
     let notes = field(&pairs, "entry[notes]").trim().to_string();
     let notes = (!notes.is_empty()).then_some(notes);
 
-    let Some(account_id) =
+    let update_balance = pairs
+        .iter()
+        .any(|(name, _)| matches!(name.as_str(), "entry[date]" | "entry[amount]"));
+    let updated = if update_balance {
+        let Some((date, amount)) = value_fields(&pairs) else {
+            return Ok((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                t("errors.messages.invalid"),
+            )
+                .into_response());
+        };
+        match service::update_valuation(
+            &state,
+            family_id,
+            id,
+            date,
+            amount,
+            has_notes.then_some(notes),
+        )
+        .await
+        {
+            Ok(account) => account,
+            Err(error) if error.is::<service::DateTaken>() => {
+                return Ok((StatusCode::UNPROCESSABLE_ENTITY, error.to_string()).into_response());
+            }
+            Err(error) => return Err(error.into()),
+        }
+    } else {
         service::update_valuation_notes(&state, family_id, id, has_notes.then_some(notes)).await?
-    else {
+    };
+    let Some(account_id) = updated else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
 
@@ -160,9 +187,157 @@ pub async fn update(
     Ok((jar, redirect(&format!("/accounts/{account_id}"))).into_response())
 }
 
-/// `GET /valuations/:id`: a balance update's date and amount, with its notes to edit and a delete
-/// button. Changing the date or amount is not here yet. Another family's valuation, or an id that
-/// is not one, is a 404.
+fn value_fields(pairs: &[(String, String)]) -> Option<(NaiveDate, Decimal)> {
+    Some((
+        NaiveDate::parse_from_str(field(pairs, "entry[date]"), "%Y-%m-%d").ok()?,
+        Decimal::from_str(field(pairs, "entry[amount]").trim()).ok()?,
+    ))
+}
+
+pub async fn confirm_create(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Form(pairs): Form<Vec<(String, String)>>,
+) -> Result<Response, kernel::AppError> {
+    let account = Uuid::parse_str(field(&pairs, "entry[account_id]")).ok();
+    preview(&state, &current, &pairs, account, None).await
+}
+
+pub async fn confirm_update(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path(id): Path<Uuid>,
+    Form(pairs): Form<Vec<(String, String)>>,
+) -> Result<Response, kernel::AppError> {
+    let account = sqlx::query_scalar(
+        "SELECT a.id FROM entries e JOIN accounts a ON a.id = e.account_id
+         WHERE e.id = $1 AND a.family_id = $2 AND e.entryable_type = 'Valuation'",
+    )
+    .bind(id)
+    .bind(current.family.id)
+    .fetch_optional(&state.db)
+    .await?;
+    preview(&state, &current, &pairs, account, Some(id)).await
+}
+
+async fn preview(
+    state: &AppState,
+    current: &CurrentUser,
+    pairs: &[(String, String)],
+    account: Option<Uuid>,
+    entry: Option<Uuid>,
+) -> Result<Response, kernel::AppError> {
+    let Some(account) = account else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    let Some((date, amount)) = value_fields(pairs) else {
+        let error = if field(pairs, "entry[amount]").trim().is_empty() {
+            t("valuations.errors.amount_required")
+        } else {
+            t("errors.messages.invalid")
+        };
+        return Ok((StatusCode::UNPROCESSABLE_ENTITY, error).into_response());
+    };
+    let row: Option<(String, String, Option<String>, Option<Decimal>)> = sqlx::query_as(
+        "SELECT a.name, a.currency, a.accountable_type, b.end_non_cash_balance
+         FROM accounts a LEFT JOIN balances b ON b.account_id = a.id
+            AND b.date = $3 AND b.currency = a.currency
+         WHERE a.id = $1 AND a.family_id = $2",
+    )
+    .bind(account)
+    .bind(current.family.id)
+    .bind(date)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some((name, currency, kind, holdings)) = row else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    let breakdown = if kind.as_deref() == Some("Investment") {
+        holdings.map(|holdings| {
+            (
+                Money::new(holdings, &currency).format(),
+                Money::new(amount - holdings, &currency).format(),
+            )
+        })
+    } else {
+        None
+    };
+    let (title, submit, action) = if let Some(entry) = entry {
+        (
+            t("valuations.confirm_update.title"),
+            t("valuations.confirm_update.update"),
+            format!("/valuations/{entry}"),
+        )
+    } else {
+        (
+            t("valuations.confirm_create.title"),
+            t("valuations.confirm_create.confirm"),
+            "/valuations".into(),
+        )
+    };
+    let view = Preview {
+        title: title.clone(),
+        submit,
+        action,
+        back: entry.map_or_else(
+            || format!("/valuations/new?account_id={account}"),
+            |entry| format!("/valuations/{entry}"),
+        ),
+        editing: entry.is_some(),
+        account,
+        name,
+        date,
+        amount,
+        cash_label: t("valuations.confirmation_contents.brokerage_cash"),
+        holdings_label: t("valuations.confirmation_contents.holdings_value"),
+        breakdown,
+        displayed_amount: Money::new(amount, &currency).format(),
+        displayed_date: kernel::i18n::l_date(date, &t("date.formats.long")),
+        recalculate: ui::i18n::t_with(
+            "valuations.confirmation_contents.recalculate_notice",
+            &[(
+                "change_or_update",
+                &t(if entry.is_some() {
+                    "valuations.confirmation_contents.change"
+                } else {
+                    "valuations.confirmation_contents.update"
+                }),
+            )],
+        ),
+        cancel: t("transactions.bulk_updates.new.cancel"),
+        csrf: ui::context::csrf_token().unwrap_or_default(),
+    };
+    let content = view.render().map_err(anyhow::Error::from)?;
+    let page = Page::new(Html::raw(content)).title(&title);
+    let layout = Layout::for_request(state, current)
+        .await
+        .path("/valuations");
+    Ok(HtmlResponse(layout.application(&page).0).into_response())
+}
+
+#[derive(Template)]
+#[template(path = "valuations/preview.html")]
+struct Preview {
+    title: String,
+    submit: String,
+    action: String,
+    back: String,
+    editing: bool,
+    account: Uuid,
+    name: String,
+    date: NaiveDate,
+    amount: Decimal,
+    cash_label: String,
+    holdings_label: String,
+    breakdown: Option<(String, String)>,
+    displayed_date: String,
+    displayed_amount: String,
+    recalculate: String,
+    cancel: String,
+    csrf: String,
+}
+
+/// `GET /valuations/:id`: the recorded amount and the forms to edit or delete the valuation.
 pub async fn show(
     State(state): State<AppState>,
     current: CurrentUser,
@@ -190,12 +365,15 @@ pub async fn show(
         name,
         date_label: t("valuations.show.date_label"),
         date: kernel::i18n::l_date(date, &t("date.formats.long")),
+        date_input: date,
         amount_label: t("valuations.show.amount_label"),
         amount: Money::new(amount, &currency).format(),
+        amount_input: amount.normalize(),
         note_label: t("valuations.show.note_label"),
         note_placeholder: t("valuations.show.note_placeholder"),
         notes: notes.unwrap_or_default(),
         save_label: t("transactions.bulk_updates.new.save"),
+        update_label: t("valuations.show.update_value"),
         delete_label: t("valuations.show.delete"),
         delete_subtitle: t("valuations.show.delete_subtitle"),
     };
@@ -222,12 +400,15 @@ struct ShowView {
     name: String,
     date_label: String,
     date: String,
+    date_input: NaiveDate,
     amount_label: String,
     amount: String,
+    amount_input: Decimal,
     note_label: String,
     note_placeholder: String,
     notes: String,
     save_label: String,
+    update_label: String,
     delete_label: String,
     delete_subtitle: String,
 }

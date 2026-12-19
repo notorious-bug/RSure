@@ -1,0 +1,10 @@
+<turbo-frame id="merchant_filter_options">
+  <div class="max-h-40 overflow-y-auto space-y-1">
+    {% for option in options %}
+    <label class="flex items-center gap-2 text-sm text-primary">
+      <input type="checkbox" class="checkbox" name="q[merchants][]" value="{{ option.value }}"{% if option.selected %} checked{% endif %}>
+      {{ option.label }}
+    </label>
+    {% endfor %}
+  </div>
+</turbo-frame>

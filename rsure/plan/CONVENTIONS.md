@@ -76,6 +76,7 @@ pub fn register_hooks(h: &mut kernel::hooks::Hooks) {}       // optional: react 
 ```
 app ─► every crate
 feat-* ─► kernel, ui, analytics, engine-balances (read API only)
+feat-accounts ─► feat-transfers (release transfer legs when deleting an account)
 feat-entries ─► feat-transfers (transfer match partial, transfer hint candidates, destroying a deleted leg's transfer)
 feat-investments ─► feat-entries (activity feed rows), feat-accounts (account page shell, shared account form), feat-transfers (a deposit or withdrawal trade creates its transfer), market-data (holdings#sync_prices, the securities combobox search, the trade form's resolver); dev only: engine-balances
 feat-reports ─► feat-investments (cost basis and holding gains)

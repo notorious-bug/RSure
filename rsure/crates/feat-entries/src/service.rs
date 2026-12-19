@@ -2,6 +2,8 @@
 //! Each one writes its rows, requests the account sync in the same database transaction and
 //! fires `hooks::EntryChanged` once the write has committed.
 
+use std::collections::BTreeSet;
+
 use chrono::{NaiveDate, NaiveDateTime, Utc};
 use kernel::AppState;
 use kernel::hooks::{EntryChange, EntryChanged};
@@ -52,6 +54,15 @@ pub async fn create_transaction(
     state: &AppState,
     family_id: Uuid,
     input: NewTransaction,
+) -> anyhow::Result<Uuid> {
+    create_transaction_with_tags(state, family_id, input, &[]).await
+}
+
+pub(crate) async fn create_transaction_with_tags(
+    state: &AppState,
+    family_id: Uuid,
+    input: NewTransaction,
+    tag_ids: &[Uuid],
 ) -> anyhow::Result<Uuid> {
     let now = Utc::now().naive_utc();
     let mut tx = state.db.begin().await?;
@@ -131,6 +142,10 @@ pub async fn create_transaction(
     .execute(&mut *tx)
     .await?;
 
+    if !tag_ids.is_empty() {
+        replace_tags(&mut tx, family_id, transaction_id, tag_ids, now).await?;
+    }
+
     sync::request_in(&mut tx, input.account_id, Some(input.date), now).await?;
     tx.commit().await?;
 
@@ -156,6 +171,16 @@ pub async fn update_transaction(
     family_id: Uuid,
     entry_id: Uuid,
     input: NewTransaction,
+) -> anyhow::Result<()> {
+    update_transaction_with_tags(state, family_id, entry_id, input, None).await
+}
+
+pub(crate) async fn update_transaction_with_tags(
+    state: &AppState,
+    family_id: Uuid,
+    entry_id: Uuid,
+    input: NewTransaction,
+    tag_ids: Option<&[Uuid]>,
 ) -> anyhow::Result<()> {
     let now = Utc::now().naive_utc();
     let mut tx = state.db.begin().await?;
@@ -252,6 +277,10 @@ pub async fn update_transaction(
     .execute(&mut *tx)
     .await?;
 
+    if let Some(tag_ids) = tag_ids {
+        replace_tags(&mut tx, family_id, stored.transaction_id, tag_ids, now).await?;
+    }
+
     let earliest = stored.date.min(input.date);
     sync::request_in(&mut tx, stored.account_id, Some(earliest), now).await?;
     tx.commit().await?;
@@ -266,6 +295,115 @@ pub async fn update_transaction(
     )
     .await;
     Ok(())
+}
+
+/// Changes the taggings inside the same transaction as the entry. Hold the tag rows against
+/// concurrent deletion because the Sure schema has no foreign key from taggings to tags.
+async fn replace_tags(
+    conn: &mut PgConnection,
+    family_id: Uuid,
+    transaction_id: Uuid,
+    tag_ids: &[Uuid],
+    now: NaiveDateTime,
+) -> anyhow::Result<()> {
+    let owned: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM tags WHERE family_id = $1 AND id = ANY($2) ORDER BY id FOR UPDATE",
+    )
+    .bind(family_id)
+    .bind(tag_ids)
+    .fetch_all(&mut *conn)
+    .await?;
+    if owned.len() != tag_ids.len() {
+        return Err(TagNotFound.into());
+    }
+    sqlx::query(
+        "DELETE FROM taggings WHERE taggable_type = 'Transaction' AND taggable_id = $1
+           AND NOT (tag_id = ANY($2))",
+    )
+    .bind(transaction_id)
+    .bind(&owned)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "INSERT INTO taggings (tag_id, taggable_type, taggable_id, created_at, updated_at)
+         SELECT id, 'Transaction', $1, $2, $2 FROM unnest($3::uuid[]) AS id ON CONFLICT DO NOTHING",
+    )
+    .bind(transaction_id)
+    .bind(now)
+    .bind(&owned)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "UPDATE transactions SET locked_attributes = COALESCE(locked_attributes, '{}'::jsonb)
+            || jsonb_build_object('tag_ids', $2::text), updated_at = $3 WHERE id = $1",
+    )
+    .bind(transaction_id)
+    .bind(now.to_string())
+    .bind(now)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+pub(crate) enum TagEdit {
+    Replace(BTreeSet<Uuid>),
+    Merge {
+        selected: BTreeSet<Uuid>,
+        previous: BTreeSet<Uuid>,
+    },
+    Toggle(Uuid),
+}
+
+pub(crate) async fn update_tags(
+    state: &AppState,
+    family_id: Uuid,
+    entry_id: Uuid,
+    edit: TagEdit,
+) -> anyhow::Result<Option<Vec<Uuid>>> {
+    let mut tx = state.db.begin().await?;
+    let Some(stored) = find_transaction_entry(&mut tx, family_id, entry_id).await? else {
+        return Ok(None);
+    };
+    let current: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT g.tag_id FROM taggings g JOIN tags ON tags.id = g.tag_id
+         WHERE g.taggable_type = 'Transaction' AND g.taggable_id = $1 AND tags.family_id = $2",
+    )
+    .bind(stored.transaction_id)
+    .bind(family_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut tags: BTreeSet<_> = current.into_iter().collect();
+    match edit {
+        TagEdit::Replace(selected) => tags = selected,
+        TagEdit::Merge { selected, previous } => {
+            tags.retain(|tag| !previous.contains(tag) || selected.contains(tag));
+            tags.extend(selected.difference(&previous));
+        }
+        TagEdit::Toggle(tag) => {
+            if !tags.remove(&tag) {
+                tags.insert(tag);
+            }
+        }
+    }
+    let tags: Vec<_> = tags.into_iter().collect();
+    let now = Utc::now().naive_utc();
+    replace_tags(&mut tx, family_id, stored.transaction_id, &tags, now).await?;
+    sqlx::query("UPDATE entries SET user_modified = TRUE, updated_at = $2 WHERE id = $1")
+        .bind(entry_id)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    publish(
+        state,
+        family_id,
+        stored.account_id,
+        entry_id,
+        EntryChange::Updated,
+        stored.date,
+    )
+    .await;
+    Ok(Some(tags))
 }
 
 /// Deletes a manual transaction together with its entry, and requests a sync from its date.
@@ -291,6 +429,10 @@ pub async fn delete_transaction(
 
     sqlx::query("DELETE FROM entries WHERE id = $1")
         .bind(entry_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM taggings WHERE taggable_type = 'Transaction' AND taggable_id = $1")
+        .bind(stored.transaction_id)
         .execute(&mut *tx)
         .await?;
     sqlx::query("DELETE FROM transactions WHERE id = $1")
@@ -321,6 +463,7 @@ pub struct BulkChanges {
     pub notes: Option<String>,
     pub name: Option<String>,
     pub date: Option<NaiveDate>,
+    pub tag_ids: Option<Vec<Uuid>>,
     /// `unreconciled`, `cleared` or `reconciled`. Applies to manual accounts only.
     pub reconciled_status: Option<String>,
 }
@@ -333,6 +476,7 @@ impl BulkChanges {
             && self.notes.is_none()
             && self.name.is_none()
             && self.date.is_none()
+            && self.tag_ids.is_none()
     }
 }
 
@@ -346,7 +490,8 @@ async fn family_transaction_ids(
     Ok(sqlx::query_scalar(
         "SELECT e.id FROM entries e \
          JOIN accounts a ON a.id = e.account_id \
-         WHERE e.id = ANY($1) AND a.family_id = $2 AND e.entryable_type = 'Transaction'",
+         WHERE e.id = ANY($1) AND a.family_id = $2 AND e.entryable_type = 'Transaction'
+         ORDER BY e.id",
     )
     .bind(entry_ids)
     .bind(family_id)
@@ -372,6 +517,9 @@ pub async fn bulk_update_transactions(
     let mut changed = Vec::with_capacity(ids.len());
     for entry_id in ids {
         let stored = lock_transaction_entry(&mut tx, family_id, entry_id).await?;
+        if let Some(tag_ids) = &changes.tag_ids {
+            replace_tags(&mut tx, family_id, stored.transaction_id, tag_ids, now).await?;
+        }
         if changes.category_id.is_some() || changes.merchant_id.is_some() {
             sqlx::query(
                 "UPDATE transactions \
@@ -491,6 +639,19 @@ impl std::fmt::Display for DateTaken {
 
 impl std::error::Error for DateTaken {}
 
+/// A tag id that is not one of the family's tags, or was deleted meanwhile. Sure's tag lookup
+/// through the family raises `RecordNotFound`, which is a 404.
+#[derive(Debug)]
+pub struct TagNotFound;
+
+impl std::fmt::Display for TagNotFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Tag not found")
+    }
+}
+
+impl std::error::Error for TagNotFound {}
+
 /// Creates a reconciliation valuation and returns the entry id. An account can hold one valuation
 /// per date (Sure's entry validation). The amount is the balance itself, not a flow, so it is
 /// stored as given. A second valuation on the same date fails with `DateTaken`.
@@ -503,7 +664,7 @@ pub async fn create_valuation(
     let mut tx = state.db.begin().await?;
 
     let owner: Option<Option<String>> = sqlx::query_scalar(
-        "SELECT accountable_type FROM accounts WHERE id = $1 AND family_id = $2",
+        "SELECT accountable_type FROM accounts WHERE id = $1 AND family_id = $2 FOR UPDATE",
     )
     .bind(input.account_id)
     .bind(family_id)
@@ -593,6 +754,16 @@ async fn lock_transaction_entry(
     family_id: Uuid,
     entry_id: Uuid,
 ) -> anyhow::Result<StoredEntry> {
+    find_transaction_entry(conn, family_id, entry_id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("no transaction entry {entry_id} in family {family_id}"))
+}
+
+async fn find_transaction_entry(
+    conn: &mut PgConnection,
+    family_id: Uuid,
+    entry_id: Uuid,
+) -> anyhow::Result<Option<StoredEntry>> {
     let row: Option<(Uuid, Option<Uuid>, Option<NaiveDate>)> = sqlx::query_as(
         "SELECT e.account_id, e.entryable_id, e.date FROM entries e \
          JOIN accounts a ON a.id = e.account_id \
@@ -603,14 +774,88 @@ async fn lock_transaction_entry(
     .bind(family_id)
     .fetch_optional(&mut *conn)
     .await?;
-    let (account_id, transaction_id, date) = row
-        .ok_or_else(|| anyhow::anyhow!("no transaction entry {entry_id} in family {family_id}"))?;
-    Ok(StoredEntry {
+    let Some((account_id, transaction_id, date)) = row else {
+        return Ok(None);
+    };
+    Ok(Some(StoredEntry {
         account_id,
         transaction_id: transaction_id
             .ok_or_else(|| anyhow::anyhow!("entry {entry_id} has no transaction"))?,
         date: date.ok_or_else(|| anyhow::anyhow!("entry {entry_id} has no date"))?,
-    })
+    }))
+}
+
+/// Moves a valuation and changes its amount while preserving its type. Sync from the older
+/// date so the balance engine rebuilds both the removed and the new balance anchor.
+pub(crate) async fn update_valuation(
+    state: &AppState,
+    family_id: Uuid,
+    entry_id: Uuid,
+    date: NaiveDate,
+    amount: Decimal,
+    notes: Option<Option<String>>,
+) -> anyhow::Result<Option<Uuid>> {
+    let mut tx = state.db.begin().await?;
+    let previous: Option<(Uuid, NaiveDate, String, Option<String>, String)> = sqlx::query_as(
+        "SELECT a.id, e.date, a.currency, a.accountable_type, v.kind FROM entries e
+         JOIN accounts a ON a.id = e.account_id
+         JOIN valuations v ON v.id = e.entryable_id
+         WHERE e.id = $1 AND e.entryable_type = 'Valuation' AND a.family_id = $2
+         FOR UPDATE OF a, e",
+    )
+    .bind(entry_id)
+    .bind(family_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((account_id, previous_date, currency, kind, valuation_kind)) = previous else {
+        return Ok(None);
+    };
+    if date != previous_date {
+        let taken: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM entries WHERE account_id = $1 AND date = $2
+                            AND entryable_type = 'Valuation' AND id <> $3)",
+        )
+        .bind(account_id)
+        .bind(date)
+        .bind(entry_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if taken {
+            return Err(DateTaken.into());
+        }
+    }
+
+    let name = (valuation_kind == "reconciliation").then(|| reconciliation_name(kind.as_deref()));
+    let now = Utc::now().naive_utc();
+    sqlx::query(
+        "UPDATE entries SET date = $2, amount = $3, currency = $4, name = COALESCE($5, name),
+             notes = CASE WHEN $6 THEN $7 ELSE notes END, user_modified = TRUE,
+             locked_attributes = COALESCE(locked_attributes, '{}'::jsonb)
+                 || jsonb_build_object('date', $8::text, 'amount', $8::text),
+             updated_at = $8 WHERE id = $1",
+    )
+    .bind(entry_id)
+    .bind(date)
+    .bind(amount)
+    .bind(currency)
+    .bind(name)
+    .bind(notes.is_some())
+    .bind(notes.flatten())
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+    kernel::sync::request_in(&mut tx, account_id, Some(date.min(previous_date)), now).await?;
+    tx.commit().await?;
+    publish(
+        state,
+        family_id,
+        account_id,
+        entry_id,
+        EntryChange::Updated,
+        date,
+    )
+    .await;
+    Ok(Some(account_id))
 }
 
 /// Sets the notes of a valuation of `family_id`: `Some(None)` clears them, and `None` leaves them

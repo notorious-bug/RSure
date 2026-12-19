@@ -113,13 +113,22 @@ pub async fn replace_and_destroy(
         ));
     }
     let mut tx = db.begin().await?;
-    if !owned(&mut tx, family_id, id).await? {
+    let ids = [Some(id), replacement]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    // Serialize deletion with transaction tag edits before touching any taggings.
+    let locked: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM tags WHERE family_id = $1 AND id = ANY($2) ORDER BY id FOR UPDATE",
+    )
+    .bind(family_id)
+    .bind(&ids)
+    .fetch_all(&mut *tx)
+    .await?;
+    if locked.len() != ids.len() {
         return Err(TaxonomyError::NotFound);
     }
     if let Some(replacement) = replacement {
-        if !owned(&mut tx, family_id, replacement).await? {
-            return Err(TaxonomyError::NotFound);
-        }
         // A row whose transaction already carries the replacement stays where it is: moving it
         // would tag the same object twice. The unique index folds a missing taggable type to '',
         // so the comparison does too.
@@ -172,16 +181,6 @@ pub async fn ids_with_transactions(
         .fetch_all(db)
         .await?;
     Ok(ids.into_iter().collect())
-}
-
-async fn owned(conn: &mut PgConnection, family_id: Uuid, id: Uuid) -> Result<bool> {
-    Ok(
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM tags WHERE id = $1 AND family_id = $2)")
-            .bind(id)
-            .bind(family_id)
-            .fetch_one(conn)
-            .await?,
-    )
 }
 
 async fn validate(

@@ -1,0 +1,26 @@
+<div class="space-y-4">
+  <h1 class="text-xl font-medium text-primary">{{ title }}</h1>
+  <div class="bg-container rounded-xl shadow-border-xs p-4 space-y-4">
+    <div>
+      <p class="text-primary">{{ name }}</p>
+      <p class="text-sm text-secondary">{{ displayed_date }}</p>
+      <p class="text-lg font-medium text-primary privacy-sensitive">{{ displayed_amount }}</p>
+    </div>
+    {% if let Some((holdings, cash)) = breakdown %}
+    <dl class="grid grid-cols-2 gap-2 text-sm">
+      <dt class="text-secondary">{{ holdings_label }}</dt><dd class="privacy-sensitive">{{ holdings }}</dd>
+      <dt class="text-secondary">{{ cash_label }}</dt><dd class="privacy-sensitive">{{ cash }}</dd>
+    </dl>
+    {% endif %}
+    <p class="text-sm text-secondary">{{ recalculate }}</p>
+    <form method="post" action="{{ action }}" data-turbo-frame="_top" class="flex gap-2">
+      <input type="hidden" name="authenticity_token" value="{{ csrf }}">
+      {% if editing %}<input type="hidden" name="_method" value="patch">{% endif %}
+      <input type="hidden" name="entry[account_id]" value="{{ account }}">
+      <input type="hidden" name="entry[date]" value="{{ date }}">
+      <input type="hidden" name="entry[amount]" value="{{ amount }}">
+      <a href="{{ back }}" class="btn btn--ghost">{{ cancel }}</a>
+      <button type="submit" class="btn btn--primary">{{ submit }}</button>
+    </form>
+  </div>
+</div>

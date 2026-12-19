@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{Context, Result, ensure};
 use chrono::NaiveDate;
 use engine_balances::{calc::Strategy, facts::AccountFacts, materializer::Materializer, parity};
+use feat_investments::engine::materializer as holdings;
 use kernel::db::Db;
 use rust_decimal::Decimal;
 use sqlx::PgConnection;
@@ -40,15 +41,24 @@ impl Check for Recompute<'_> {
             } else {
                 Strategy::Forward
             };
-            accounts.push((id, strategy));
+            accounts.push((id, strategy, facts.accountable_type == "Investment"));
         }
         let stored = balances(sure)
             .await
             .context("reading stored Sure balances")?;
         sqlx::query("TRUNCATE public.balances").execute(rs).await?;
-        for (id, strategy) in accounts {
-            // The account sync already uses this materializer. Its holdings provider is still
-            // pending, so stored Sure holdings remain inputs until the WS-24 hook is available.
+        let mut mismatches = Vec::new();
+        for (id, strategy, investment) in accounts {
+            if investment {
+                let holding_strategy = match strategy {
+                    Strategy::Forward => holdings::Strategy::Forward,
+                    Strategy::Reverse => holdings::Strategy::Reverse,
+                };
+                holdings::materialize_holdings(rs, id, holding_strategy, self.today, None)
+                    .await
+                    .with_context(|| format!("recomputing holdings for {id}; restore the disposable copy before retrying"))?;
+                mismatches.extend(compare_holdings(sure, rs, id, self.today).await?);
+            }
             Materializer::new(id, strategy, self.today)
                 .materialize_balances(rs)
                 .await
@@ -59,10 +69,76 @@ impl Check for Recompute<'_> {
         let recomputed = balances(rs)
             .await
             .context("reading recomputed RSure balances")?;
-        let mismatches = compare(&stored, &recomputed);
+        mismatches.extend(compare(&stored, &recomputed));
         guard.commit().await?;
         Ok(mismatches)
     }
+}
+
+async fn compare_holdings(
+    sure: &Db,
+    rs: &Db,
+    account: Uuid,
+    today: NaiveDate,
+) -> Result<Vec<Mismatch>> {
+    type Key = (Uuid, NaiveDate, String);
+    type Values = (Decimal, Decimal, Option<Decimal>);
+    async fn read(db: &Db, account: Uuid, today: NaiveDate) -> Result<BTreeMap<Key, Values>> {
+        let rows: Vec<(Uuid, NaiveDate, String, Decimal, Decimal, Option<Decimal>)> = sqlx::query_as(
+            "SELECT security_id, date, currency, qty, amount,
+                    CASE WHEN NOT cost_basis_locked AND (cost_basis_source IS NULL OR cost_basis_source = 'calculated')
+                         THEN cost_basis END
+             FROM holdings WHERE account_id = $1 AND account_provider_id IS NULL AND date <= $2",
+        ).bind(account).bind(today).fetch_all(db).await?;
+        Ok(rows
+            .into_iter()
+            .map(|(security, date, currency, qty, amount, basis)| {
+                ((security, date, currency), (qty, amount, basis))
+            })
+            .collect())
+    }
+    let before = read(sure, account, today).await?;
+    let after = read(rs, account, today).await?;
+    let mut differences = Vec::new();
+    for key in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
+        let (security, date, currency) = key;
+        let label = format!("{account} {security} {currency}");
+        let (Some(a), Some(b)) = (before.get(key), after.get(key)) else {
+            let present = |rows: &BTreeMap<Key, Values>| {
+                if rows.contains_key(key) {
+                    "present"
+                } else {
+                    "missing"
+                }
+            };
+            differences.push(
+                Mismatch::values("holdings", label, present(&before), present(&after)).on(*date),
+            );
+            continue;
+        };
+        for (column, old, new, tolerance) in [
+            ("quantity", Some(a.0), Some(b.0), super::ws24::QTY_TOLERANCE),
+            ("amount", Some(a.1), Some(b.1), TOLERANCE),
+            ("cost basis", a.2, b.2, TOLERANCE),
+        ] {
+            if let (Some(old), Some(new)) = (old, new)
+                && old
+                    .checked_sub(new)
+                    .is_none_or(|delta| delta.abs() > tolerance)
+            {
+                differences.push(
+                    Mismatch::values(
+                        "holdings",
+                        format!("{label} {column}"),
+                        old.to_string(),
+                        new.to_string(),
+                    )
+                    .on(*date),
+                );
+            }
+        }
+    }
+    Ok(differences)
 }
 
 async fn check_target(guard: &mut PgConnection, expected: &str) -> Result<()> {
@@ -211,6 +287,17 @@ fn compare(sure: &Balances, rs: &Balances) -> Vec<Mismatch> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn holdings_comparison_accepts_identical_fixture_rows() {
+        let db = kernel::test_support::test_db().await;
+        kernel::test_support::fixtures(&db).await.unwrap();
+        let account = kernel::test_support::identify("investment");
+        let differences = compare_holdings(&db, &db, account, chrono::Utc::now().date_naive())
+            .await
+            .unwrap();
+        assert!(differences.is_empty());
+    }
 
     #[test]
     fn compares_first_difference_per_column_with_an_inclusive_cent_tolerance() {

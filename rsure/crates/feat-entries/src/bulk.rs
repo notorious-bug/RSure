@@ -1,14 +1,18 @@
 //! Bulk actions on the transactions index. The selection bar posts the checked rows and the bulk
 //! fields here; the family scope of the service functions decides which rows are touched.
 
+use askama::Template;
 use axum::extract::{Form, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::response::{Html as HtmlResponse, IntoResponse, Response};
 use axum_extra::extract::cookie::SignedCookieJar;
 use chrono::NaiveDate;
 use kernel::AppState;
 use kernel::auth::CurrentUser;
 use kernel::auth::flash::{self, Flash};
+use ui::ds::overlays::{Dialog, DialogHeader};
+use ui::html::Html;
+use ui::i18n::t;
 use uuid::Uuid;
 
 use crate::service::{self, BulkChanges};
@@ -19,14 +23,28 @@ fn selection(pairs: &[(String, String)]) -> (Vec<Uuid>, BulkChanges) {
     let mut ids = Vec::new();
     let mut changes = BulkChanges::default();
     for (key, value) in pairs {
-        match key.as_str() {
-            "entry_ids[]" => ids.extend(Uuid::parse_str(value).ok()),
+        let key = key
+            .strip_prefix("bulk_update[")
+            .and_then(|key| key.strip_suffix("][]").or_else(|| key.strip_suffix(']')))
+            .unwrap_or(key);
+        match key {
+            "entry_ids[]" | "entry_ids" => ids.extend(Uuid::parse_str(value).ok()),
             "category_id" if !value.is_empty() => changes.category_id = Uuid::parse_str(value).ok(),
             "merchant_id" if !value.is_empty() => changes.merchant_id = Uuid::parse_str(value).ok(),
             "notes" if !value.trim().is_empty() => changes.notes = Some(value.clone()),
             "name" if !value.trim().is_empty() => changes.name = Some(value.trim().to_string()),
             "date" if !value.is_empty() => {
                 changes.date = NaiveDate::parse_from_str(value, "%Y-%m-%d").ok();
+            }
+            "tag_ids[]" | "tag_ids" => {
+                if let Ok(id) = Uuid::parse_str(value) {
+                    let tags = changes.tag_ids.get_or_insert_with(Vec::new);
+                    if !tags.contains(&id) {
+                        tags.push(id);
+                    }
+                } else if value.is_empty() {
+                    changes.tag_ids.get_or_insert_with(Vec::new);
+                }
             }
             // An unknown status is ignored, as Sure ignores an invalid reconciled_status.
             "reconciled_status"
@@ -40,6 +58,41 @@ fn selection(pairs: &[(String, String)]) -> (Vec<Uuid>, BulkChanges) {
     (ids, changes)
 }
 
+pub async fn new(
+    State(state): State<AppState>,
+    current: CurrentUser,
+) -> Result<Response, kernel::AppError> {
+    let tags = feat_taxonomy::models::tag::list(&state.db, current.family.id)
+        .await
+        .map_err(anyhow::Error::from)?;
+    let form = TagEditForm {
+        csrf: ui::context::csrf_token().unwrap_or_default(),
+        label: t("transactions.bulk_updates.new.tags_label"),
+        none: t("transactions.bulk_updates.new.none"),
+        save: t("transactions.bulk_updates.new.save"),
+        tags,
+    }
+    .render()
+    .map_err(anyhow::Error::from)?;
+    let dialog = Dialog::new()
+        .variant("drawer")
+        .frame("bulk_transaction_edit_drawer")
+        .header(DialogHeader::new().title(&t("transactions.bulk_updates.new.header_title")))
+        .body(Html::raw(form))
+        .render();
+    Ok(HtmlResponse(dialog.0).into_response())
+}
+
+#[derive(Template)]
+#[template(path = "transactions/bulk_tags.html")]
+struct TagEditForm {
+    csrf: String,
+    label: String,
+    none: String,
+    save: String,
+    tags: Vec<kernel::models::Tag>,
+}
+
 /// `POST /transactions/bulk_update`: applies the chosen category, merchant or notes to the rows,
 /// then returns to the index the user came from, with its filters and page.
 pub async fn update(
@@ -49,7 +102,18 @@ pub async fn update(
     headers: HeaderMap,
     Form(pairs): Form<Vec<(String, String)>>,
 ) -> Result<Response, kernel::AppError> {
-    let (ids, changes) = selection(&pairs);
+    let (ids, mut changes) = selection(&pairs);
+    if let Some(tags) = &changes.tag_ids
+        && !tags.is_empty()
+    {
+        let owned: Vec<Uuid> =
+            sqlx::query_scalar("SELECT id FROM tags WHERE family_id = $1 AND id = ANY($2)")
+                .bind(current.family.id)
+                .bind(tags)
+                .fetch_all(&state.db)
+                .await?;
+        changes.tag_ids = (!owned.is_empty()).then_some(owned);
+    }
     let count =
         service::bulk_update_transactions(&state, current.family.id, &ids, &changes).await?;
     // Sure's notice, English and not pluralised.

@@ -4,92 +4,25 @@
   </header>
 
   <div id="transactions" class="flex flex-col bg-container rounded-xl shadow-border-xs px-3 py-4 lg:p-4 relative group">
-    <form method="get" action="/transactions" class="flex flex-wrap items-center gap-3 pb-4" data-turbo-frame="_top">
+    <div class="flex items-center gap-3 pb-4">
+    <form method="get" action="/transactions" class="grow" data-turbo-frame="_top">
       <label class="flex flex-col gap-1 text-sm text-secondary grow min-w-[12rem]">
         <span class="sr-only">{{ search_placeholder }}</span>
         <input type="search" name="q[search]" value="{{ search }}" class="input" placeholder="{{ search_placeholder }}">
       </label>
 
-      <details class="relative">
-        <summary class="btn btn--outline cursor-pointer list-none">{{ filter_label }}</summary>
-        <div class="absolute right-0 z-10 mt-2 w-[min(540px,calc(100vw-2rem))] bg-surface shadow-border-lg rounded-lg p-4 space-y-3">
-          <div class="grid gap-3 md:grid-cols-2">
-            <label class="flex flex-col gap-1 text-sm text-secondary">
-              <span>{{ start_date_label }}</span>
-              <input type="date" name="q[start_date]" value="{{ start_date }}" class="input">
-            </label>
-            <label class="flex flex-col gap-1 text-sm text-secondary">
-              <span>{{ end_date_label }}</span>
-              <input type="date" name="q[end_date]" value="{{ end_date }}" class="input">
-            </label>
-            <label class="flex flex-col gap-1 text-sm text-secondary">
-              <span>{{ accounts_label }}</span>
-              <select name="q[accounts][]" multiple class="select">
-                {% for account in accounts %}
-                <option value="{{ account.name }}"{% if account.selected %} selected{% endif %}>{{ account.name }}</option>
-                {% endfor %}
-              </select>
-            </label>
-            <label class="flex flex-col gap-1 text-sm text-secondary">
-              <span>{{ types_label }}</span>
-              <select name="q[types][]" multiple class="select">
-                {% for option in type_options %}
-                <option value="{{ option.value }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>
-                {% endfor %}
-              </select>
-            </label>
-            <div class="flex flex-col gap-1 text-sm text-secondary">
-              <span>{{ amount_filter_label }}</span>
-              <div class="flex gap-2">
-                <select name="q[amount_operator]" class="select">
-                  {% for option in amount_operators %}
-                  <option value="{{ option.value }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>
-                  {% endfor %}
-                </select>
-                <input type="number" step="0.01" name="q[amount]" value="{{ amount_value }}" class="input">
-              </div>
-            </div>
-            <label class="flex flex-col gap-1 text-sm text-secondary">
-              <span>{{ category_label_filter }}</span>
-              <select name="q[categories][]" multiple class="select">
-                {% for option in category_options %}
-                <option value="{{ option.value }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>
-                {% endfor %}
-              </select>
-            </label>
-            <label class="flex flex-col gap-1 text-sm text-secondary">
-              <span>{{ merchant_label_filter }}</span>
-              <select name="q[merchants][]" multiple class="select">
-                {% for option in merchant_options %}
-                <option value="{{ option.value }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>
-                {% endfor %}
-              </select>
-            </label>
-            <label class="flex flex-col gap-1 text-sm text-secondary">
-              <span>{{ reconcile_label }}</span>
-              <select name="q[reconcile_status][]" multiple class="select">
-                {% for option in reconcile_options %}
-                <option value="{{ option.value }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>
-                {% endfor %}
-              </select>
-            </label>
-            {% if !active_accounts_only %}
-            <input type="hidden" name="q[active_accounts_only]" value="false">
-            {% endif %}
-          </div>
-          <div class="flex justify-between items-center gap-2 pt-2">
-            {% if has_filters %}
-            <a href="/transactions" class="text-sm text-secondary hover:text-primary">{{ clear_label }}</a>
-            {% else %}
-            <span></span>
-            {% endif %}
-            <div class="flex gap-2">
-              <button type="submit" class="btn btn--primary">{{ apply_label }}</button>
-            </div>
-          </div>
-        </div>
-      </details>
+      {% for (key, value) in search_filters %}
+      <input type="hidden" name="{{ key }}" value="{{ value }}">
+      {% endfor %}
+      <input type="hidden" name="per_page" value="{{ per_page }}">
     </form>
+    <details class="relative">
+      <summary class="btn btn--outline cursor-pointer list-none">{{ filter_label }}</summary>
+      <div class="absolute right-0 z-10 mt-2 w-[min(540px,calc(100vw-2rem))] bg-surface shadow-border-lg rounded-lg p-4">
+        <turbo-frame id="transaction_filters" src="{{ filter_url }}" loading="lazy"></turbo-frame>
+      </div>
+    </details>
+  </div>
 
     <div class="flex flex-wrap items-center justify-between gap-4 pb-4 text-sm">
       <div class="flex gap-6">
@@ -101,13 +34,14 @@
         {% for badge in badges %}
         <a href="{{ badge.href }}" class="inline-flex items-center rounded-full bg-container-inset px-3 py-1 text-xs text-primary">{{ badge.label }} &times;</a>
         {% endfor %}
-        <a href="/transactions" class="text-xs text-secondary underline">{{ clear_label }}</a>
+        <a href="/transactions/clear_filter" data-turbo-method="delete" data-turbo-frame="_top" class="text-xs text-secondary underline">{{ clear_label }}</a>
       </div>
       {% endif %}
     </div>
 
     {% if count > 0 %}
-    <form id="transactions-bulk" method="post" action="/transactions/bulk_update" data-turbo-frame="_top" data-controller="bulk-select" data-bulk-select-singular-label-value="{{ selection_singular_label }}" data-bulk-select-plural-label-value="{{ selection_plural_label }}" data-bulk-select-selected-label-value="{{ selected_label }}">
+    <div data-controller="bulk-select" data-bulk-select-singular-label-value="{{ selection_singular_label }}" data-bulk-select-plural-label-value="{{ selection_plural_label }}" data-bulk-select-selected-label-value="{{ selected_label }}">
+    <form id="transactions-bulk" method="post" action="/transactions/bulk_update" data-turbo-frame="_top">
     <input type="hidden" name="authenticity_token" value="{{ csrf_token }}">
     <div class="grid-cols-12 bg-container-inset rounded-xl px-5 py-3 text-xs uppercase font-medium text-secondary items-center mb-4 grid">
       <div class="pl-0.5 col-span-5 flex items-center gap-4">
@@ -161,9 +95,12 @@
       </label>
       <input type="text" name="notes" class="input" placeholder="{{ bulk_notes_placeholder }}">
       <button type="submit" class="btn btn--primary">{{ bulk_save_label }}</button>
+      <a href="/transactions/bulk_update/new" data-turbo-frame="bulk_transaction_edit_drawer" class="btn btn--outline">{{ bulk_tag_label }}</a>
       <button type="submit" formaction="/transactions/bulk_deletion" class="btn btn--destructive">{{ delete_label }}</button>
     </div>
     </form>
+    <turbo-frame id="bulk_transaction_edit_drawer"></turbo-frame>
+    </div>
     {% else %}
     <p class="text-sm text-secondary py-8 text-center">{{ empty_label }}</p>
     {% endif %}

@@ -40,6 +40,14 @@ async fn the_new_form_offers_the_family_accounts_and_a_csrf_token() {
     assert!(html.contains("name=\"entry[name]\""), "{html}");
     assert!(html.contains("name=\"authenticity_token\""), "{html}");
     assert!(html.contains("Checking Account"), "{html}");
+    for (field, controller) in [
+        ("category_id", "category-select"),
+        ("merchant_id", "merchant-select"),
+    ] {
+        assert!(html.contains(&format!("data-controller=\"{controller}\"")));
+        assert!(html.contains(&format!("name=\"entry[entryable_attributes][{field}]\"")));
+    }
+    assert!(html.contains("name=\"entry[entryable_attributes][tag_ids][]\""));
 }
 
 #[tokio::test]
@@ -59,6 +67,50 @@ async fn a_valid_outflow_is_created_and_redirects_to_its_account() {
         stored_amount(&app, "Lunch").await,
         Some(Decimal::from_str("12.50").unwrap())
     );
+}
+
+#[tokio::test]
+async fn transaction_form_can_save_and_clear_tags() {
+    let app = SignedIn::new().await;
+    let tag = identify("one");
+    let form = lunch(&checking());
+    let field = "entry%5Bentryable_attributes%5D%5Btag_ids%5D%5B%5D";
+    let response = app
+        .send(
+            Method::POST,
+            "/transactions",
+            &format!("{form}&{field}={tag}"),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::FOUND);
+    let (entry, transaction): (uuid::Uuid, uuid::Uuid) =
+        sqlx::query_as("SELECT id, entryable_id FROM entries WHERE name = 'Lunch'")
+            .fetch_one(&*app.db)
+            .await
+            .unwrap();
+    let stored_tags =
+        "SELECT tag_id FROM taggings WHERE taggable_type = 'Transaction' AND taggable_id = $1";
+    let tags: Vec<uuid::Uuid> = sqlx::query_scalar(stored_tags)
+        .bind(transaction)
+        .fetch_all(&*app.db)
+        .await
+        .unwrap();
+    assert_eq!(tags, [tag]);
+
+    let response = app
+        .send(
+            Method::PATCH,
+            &format!("/transactions/{entry}"),
+            &format!("{form}&{field}="),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::FOUND);
+    let tags: Vec<uuid::Uuid> = sqlx::query_scalar(stored_tags)
+        .bind(transaction)
+        .fetch_all(&*app.db)
+        .await
+        .unwrap();
+    assert!(tags.is_empty());
 }
 
 #[tokio::test]
@@ -102,6 +154,25 @@ async fn an_account_outside_the_family_is_rejected_with_422() {
 
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(stored_amount(&app, "Lunch").await, None);
+}
+
+#[tokio::test]
+async fn name_suggestions_return_matching_history_as_combobox_options() {
+    let app = SignedIn::new().await;
+    app.send(Method::POST, "/transactions", &lunch(&checking()))
+        .await;
+    let response = app
+        .get("/transactions/name_suggestions?q=lun&for_id=entry_name")
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[axum::http::header::CONTENT_TYPE],
+        "text/vnd.turbo-stream.html"
+    );
+    let html = body(response).await;
+    assert!(html.contains("target=\"entry_name__hw_combobox_pagination__wrapper\""));
+    assert!(html.contains("data-value=\"Lunch\""));
+    assert!(!html.contains("data-value=\"Starbucks\""));
 }
 
 #[tokio::test]

@@ -1,0 +1,15 @@
+<form action="/transactions/bulk_update" method="post" data-turbo-frame="_top" class="space-y-4">
+  <input type="hidden" name="authenticity_token" value="{{ csrf }}">
+  <label class="flex flex-col gap-1">
+    <span>{{ label }}</span>
+    <select name="bulk_update[tag_ids][]" multiple class="select">
+      <option value="">{{ none }}</option>
+      {% for tag in tags %}
+      {% if let Some(name) = tag.name %}
+      <option value="{{ tag.id }}">{{ name }}</option>
+      {% endif %}
+      {% endfor %}
+    </select>
+  </label>
+  <button type="button" class="btn btn--primary" data-action="bulk-select#submitBulkRequest" data-bulk-select-scope-param="bulk_update">{{ save }}</button>
+</form>
