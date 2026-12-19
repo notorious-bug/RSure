@@ -1,7 +1,8 @@
 //! Ported from `test/models/ibkr_account_processor_test.rb` and `test/models/ibkr_account/funds_and_bonds_test.rb`,
 //! the tests that only need the activities: trades, their commissions and cash transactions. They
 //! call `activities_processor::process` directly. The tests that also assert holdings, the balance
-//! anchor or the statement totals are left for the integration step.
+//! anchor or the materialized history are in `funds_and_bonds.rs`, `holdings_processor.rs` and
+//! `processor.rs`.
 
 mod common;
 
@@ -799,4 +800,33 @@ async fn accrued_interest_paid_on_a_bond_lands_on_the_bond_security() {
         json!(w.security_id_for_ticker(BOND_TICKER).await.to_string()),
         transaction.extra["security_id"]
     );
+}
+
+// Trade Republic books dividends net of the tax withheld; IBKR reports the tax as a row of its own,
+// which nets into the dividend through its label.
+#[tokio::test]
+async fn withholding_tax_reduces_dividend_income() {
+    let mut w = World::basic().await;
+    let today = w.today;
+    w.set_activities(json!({
+        "trades": [],
+        "cash_transactions": [
+            cash_row(today, "6101", "Dividends", "2.50", Some("265598"), None),
+            cash_row(today, "6102", "Withholding Tax", "-0.38", Some("265598"), None)
+        ]
+    }))
+    .await;
+    w.process().await;
+
+    let scope = analytics::scope::FamilyScope::load(w.pool(), w.family_id, today)
+        .await
+        .expect("family scope");
+    let statement =
+        analytics::investment_statement::InvestmentStatement::new(w.pool().clone(), scope)
+            .with_account_ids([w.account.id]);
+    let period = kernel::period::Period::custom(today, today).expect("period");
+
+    let totals = statement.totals(&period).await.expect("totals");
+
+    assert_eq!(dec!(2.12), totals.dividends.amount());
 }
