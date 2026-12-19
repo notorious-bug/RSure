@@ -1,7 +1,6 @@
 //! WS-24 integration: a trade entered over HTTP is reflected in holdings, balances and portfolio.
 
-mod trade_web_support;
-
+use crate::trade_web_support::{SignedIn, body, form};
 use chrono::Utc;
 use engine_balances::cache::HoldingsSource;
 use engine_balances::calc::Strategy as BalanceStrategy;
@@ -10,7 +9,6 @@ use feat_investments::engine::materializer::materialize_account;
 use feat_investments::security::{self, NewSecurity};
 use kernel::test_support::identify;
 use rust_decimal::Decimal;
-use trade_web_support::{SignedIn, body, form};
 
 #[tokio::test]
 async fn posting_a_trade_recomputes_holdings_balance_and_portfolio() {
@@ -33,7 +31,7 @@ async fn posting_a_trade_recomputes_holdings_balance_and_portfolio() {
     .await
     .unwrap();
     let now = Utc::now();
-    let date = now.date_naive();
+    let date = kernel::period::today_in_at("UTC", now);
     let mut tx = db.begin().await.unwrap();
     let opening = feat_accounts::BalanceAccount {
         id: account,

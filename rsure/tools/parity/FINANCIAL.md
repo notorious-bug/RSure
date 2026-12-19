@@ -36,7 +36,7 @@ RAILS_ENV=test bin/rails runner rsure/tools/parity/ruby/ws31_export.rb > /tmp/su
 Set `DATABASE_URL` to the PostgreSQL test server where Rust may create temporary databases.
 
 ```sh
-WS31_OUTPUT=/tmp/rsure-flex.json cargo test -p feat-ibkr --test fixture_export
+WS31_OUTPUT=/tmp/rsure-flex.json cargo test -p feat-ibkr --test processor fixture_export::
 cargo run -p parity -- ws31 /tmp/sure-flex.json /tmp/rsure-flex.json
 ```
 
@@ -54,8 +54,8 @@ and 2 for invalid input. A supervised live-account check remains separate.
 ## Ledger integration tests
 
 ```sh
-cargo test -p app --test transfer_balances
-cargo test -p feat-investments --test web_trade_lifecycle
+cargo test -p app --test app transfer_balances::
+cargo test -p feat-investments --test web_trades web_trade_lifecycle::
 ```
 
 The first test recomputes both sides of a transfer. The second posts a buy through

@@ -6,6 +6,9 @@
 //! sync has run, so only the write under test fails. The real code path runs, and its failure is a
 //! database error, which the processor captures and rolls back as it would any other.
 
+#[path = "processor/fixture_export.rs"]
+mod fixture_export;
+
 #[path = "common/activities_helpers.rs"]
 mod activities_helpers;
 mod common;
