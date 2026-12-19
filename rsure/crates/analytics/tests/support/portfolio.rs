@@ -257,16 +257,17 @@ impl World {
     /// One child of a split parent: a transaction entry whose `parent_entry_id` is the parent and
     /// whose label is its own (or none).
     pub async fn split_child(&self, parent: Uuid, label: Option<&str>, amount: &str) -> Uuid {
-        let account: Uuid = sqlx::query_scalar("SELECT account_id FROM entries WHERE id = $1")
-            .bind(parent)
-            .fetch_one(&*self.db)
-            .await
-            .unwrap();
+        let (account, date): (Uuid, NaiveDate) =
+            sqlx::query_as("SELECT account_id, date FROM entries WHERE id = $1")
+                .bind(parent)
+                .fetch_one(&*self.db)
+                .await
+                .unwrap();
         let transaction = self.bare_transaction("standard", label).await;
         let child = self
             .insert_entry(
                 account,
-                today(),
+                date,
                 dec(amount),
                 false,
                 "Transaction",
