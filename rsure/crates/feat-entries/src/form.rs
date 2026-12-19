@@ -99,6 +99,10 @@ impl Draft {
     }
 }
 
+fn invalid_message(label: &str) -> String {
+    format!("{label} {}", t("errors.messages.invalid"))
+}
+
 fn blank_message(label: &str) -> String {
     format!("{label} {}", t("errors.messages.blank"))
 }
@@ -190,12 +194,12 @@ async fn validate(
                 .fetch_one(&state.db)
                 .await?;
                 if owned != ids.len() as i64 {
-                    errors.push(blank_message(&t("transactions.form.tags_label")));
+                    errors.push(invalid_message(&t("transactions.form.tags_label")));
                 }
                 Some(ids)
             }
             Err(_) => {
-                errors.push(blank_message(&t("transactions.form.tags_label")));
+                errors.push(invalid_message(&t("transactions.form.tags_label")));
                 None
             }
         }

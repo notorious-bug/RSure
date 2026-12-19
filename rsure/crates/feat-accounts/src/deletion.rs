@@ -109,6 +109,10 @@ async fn remove_account(
         "DELETE FROM taggings WHERE taggable_type = 'Transaction' AND (
              taggable_id = ANY($1) OR taggable_id IN (
                  SELECT id FROM transactions WHERE transfer_id = ANY($2)
+                   AND id NOT IN (
+                       SELECT inflow_transaction_id FROM transfers WHERE id = ANY($2)
+                       UNION SELECT outflow_transaction_id FROM transfers WHERE id = ANY($2)
+                   )
              )
          )",
     )

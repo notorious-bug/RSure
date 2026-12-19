@@ -817,7 +817,10 @@ pub(crate) async fn update_valuation(
     let now = Utc::now().naive_utc();
     sqlx::query(
         "UPDATE entries SET date = $2, amount = $3, currency = $4, name = COALESCE($5, name),
-             notes = CASE WHEN $6 THEN $7 ELSE notes END, updated_at = $8 WHERE id = $1",
+             notes = CASE WHEN $6 THEN $7 ELSE notes END, user_modified = TRUE,
+             locked_attributes = COALESCE(locked_attributes, '{}'::jsonb)
+                 || jsonb_build_object('date', $8::text, 'amount', $8::text),
+             updated_at = $8 WHERE id = $1",
     )
     .bind(entry_id)
     .bind(date)

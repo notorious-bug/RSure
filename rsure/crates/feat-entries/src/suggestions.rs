@@ -27,7 +27,15 @@ pub async fn index(
     .fetch_all(&state.db)
     .await?;
     let categories: HashMap<_, _> = categories.into_iter().collect();
-    let id = escape(params.get("for_id").map_or("entry_name", String::as_str));
+    let id = params
+        .get("for_id")
+        .filter(|id| {
+            !id.is_empty()
+                && id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        })
+        .map_or("entry_name", String::as_str);
     let items = names
         .iter()
         .enumerate()
