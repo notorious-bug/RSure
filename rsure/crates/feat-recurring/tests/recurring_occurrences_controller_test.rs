@@ -1200,9 +1200,12 @@ async fn confirming_and_rejecting_suggestions_from_the_queue() {
         OccurrenceStatus::Paid
     );
 
-    client
-        .delete(&format!("/recurring_allocations/{}", suggestion.id))
-        .await;
+    // Removed without a rejection (Unlink would record one), so the rejection asserted below comes
+    // from rejecting the suggestion.
+    feat_recurring::engine::allocator::Allocator::new(ctx.family, ctx.occurrence.id, clock())
+        .unallocate(&ctx.app.db, suggestion.id)
+        .await
+        .expect("unallocated");
     let other = suggest(&ctx.app.db, ctx.family, ctx.occurrence.id, charge.id).await;
     client
         .post(&format!("/recurring_allocations/{}/reject", other.id), "")

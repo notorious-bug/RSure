@@ -4,7 +4,7 @@
 //! close those that real entries anchor, and prunes the open past occurrences nothing paid. Re-runnable
 //! by construction.
 
-use chrono::Months;
+use chrono::{Months, NaiveDate};
 use kernel::db::Db;
 use kernel::models::{RecurrenceRule as Row, RecurringTransaction};
 use thiserror::Error;
@@ -32,6 +32,7 @@ pub struct HistoryBackfiller<'a> {
     clock: Clock,
     months: u32,
     series_scope: Option<Vec<Uuid>>,
+    as_of: NaiveDate,
 }
 
 impl<'a> HistoryBackfiller<'a> {
@@ -43,7 +44,16 @@ impl<'a> HistoryBackfiller<'a> {
             clock,
             months,
             series_scope: None,
+            as_of: clock.today,
         }
+    }
+
+    /// Bounds the prune and the start of the backfill window. A deferred run passes the day its
+    /// caller wanted, so a backfill that waited on the family lock deletes no more than an
+    /// immediate run would have. Generation and matching still run for today.
+    pub fn with_as_of(mut self, as_of: NaiveDate) -> Self {
+        self.as_of = as_of;
+        self
     }
 
     /// Narrows the generation to these series. The matcher pass stays family-wide, as in Sure.
@@ -55,10 +65,9 @@ impl<'a> HistoryBackfiller<'a> {
     /// Sure's `run!`: returns the number of pruned occurrences.
     pub async fn run(&self) -> Result<u64, BackfillError> {
         let from = self
-            .clock
-            .today
+            .as_of
             .checked_sub_months(Months::new(self.months))
-            .unwrap_or(self.clock.today);
+            .unwrap_or(self.as_of);
 
         let series = self.series().await?;
         let mut conn = self.db.acquire().await?;
@@ -111,25 +120,50 @@ impl<'a> HistoryBackfiller<'a> {
 
     /// Sure's `prune_uncovered_past!`: open occurrences before the current cycle that no payment
     /// covers are deleted, not marked missed. Backfill reconstructs what happened, it does not
-    /// fabricate debt.
+    /// fabricate debt. A declared bill whose first due date is still ahead owes nothing before it,
+    /// even inside the current cycle: an anchor after the declaration day is a declared first due
+    /// date and keeps bounding every later run (an anchor on or before it may come from the last
+    /// payment, and is bounded by the cycle). A bill declared after its schedule ended owes nothing
+    /// scheduled before the declaration.
     async fn prune_uncovered_past(
         &self,
         series: &[(RecurringTransaction, Vec<Row>)],
     ) -> Result<u64, BackfillError> {
         let mut pruned = 0;
         for (row, rules) in series {
-            let Some(cycle) = Schedule::from_row(row, rules)?.cycle_for(self.clock.today)? else {
-                continue;
+            let schedule = Schedule::from_row(row, rules)?;
+            let cycle_start = schedule.cycle_for(self.as_of)?.map(|cycle| cycle.start);
+            let declared_on = row.declared_on;
+            let anchor = match (declared_on, row.anchor_date) {
+                (Some(declared), Some(anchor)) if row.manual && anchor > declared => Some(anchor),
+                _ => None,
             };
+            let ended_before_declaration = match declared_on {
+                Some(declared) if cycle_start.is_none() => {
+                    schedule.first_occurrence_after(declared)?.is_none()
+                }
+                _ => false,
+            };
+            if cycle_start.is_none() && anchor.is_none() && !ended_before_declaration {
+                continue;
+            }
             let deleted = sqlx::query(
                 "DELETE FROM recurring_occurrences o \
                  WHERE o.recurring_transaction_id = $1 AND o.status = 'scheduled' \
-                   AND o.due_on < $2 \
                    AND NOT EXISTS (SELECT 1 FROM recurring_allocations a \
-                                   WHERE a.recurring_occurrence_id = o.id)",
+                                   WHERE a.recurring_occurrence_id = o.id) \
+                   AND (($2::date IS NOT NULL AND o.due_on < $2) \
+                     OR ($3::date IS NOT NULL AND o.original_due_on < $3) \
+                     OR ($4::date IS NOT NULL AND o.original_due_on < $4))",
             )
             .bind(row.id)
-            .bind(cycle.start)
+            .bind(cycle_start)
+            .bind(anchor)
+            .bind(if ended_before_declaration {
+                declared_on
+            } else {
+                None
+            })
             .execute(self.db)
             .await?
             .rows_affected();

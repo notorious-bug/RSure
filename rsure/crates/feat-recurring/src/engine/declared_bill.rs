@@ -175,6 +175,7 @@ pub async fn build(
         },
         created_at: clock.now,
         currency,
+        declared_on: None,
         dedup_scope: String::new(),
         destination_account_id: None,
         end_after_count: None,
@@ -311,6 +312,7 @@ pub async fn save_under(
         .map(|rule| rule.to_row(Uuid::new_v4(), bill.row.id, clock.now))
         .collect();
 
+    super::series_create::record_declaration_day(&mut bill.row, clock);
     match insert_series(&mut tx, &bill.row).await {
         Ok(()) => {}
         Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
@@ -323,6 +325,7 @@ pub async fn save_under(
     insert_rules(&mut tx, &rule_rows).await?;
     tx.commit().await?;
 
+    super::series_create::reconstruct_history_on_declaration(db, &bill.row, clock).await;
     let mut conn = db.acquire().await?;
     after_create(&mut conn, &bill.row, &rule_rows, clock).await?;
     Ok(true)
@@ -342,11 +345,11 @@ pub async fn insert_series(
             holiday_calendar, last_occurrence_date, manual, match_days_early, match_days_late, \
             matcher_hints, merchant_id, name, next_expected_date, notes, notify_days_before, \
             occurrence_count, overdue_grace_days, payment_url, renews_on, replaced_by_id, status, \
-            trial_ends_on, upcoming_window_days, updated_at, weekend_adjust) \
+            trial_ends_on, upcoming_window_days, updated_at, weekend_adjust, declared_on) \
          VALUES (\
             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, \
             $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, \
-            $37, $38, $39, $40, $41, $42, $43)",
+            $37, $38, $39, $40, $41, $42, $43, $44)",
     )
     .bind(row.id)
     .bind(row.account_id)
@@ -391,6 +394,7 @@ pub async fn insert_series(
     .bind(row.upcoming_window_days)
     .bind(row.updated_at)
     .bind(row.weekend_adjust)
+    .bind(row.declared_on)
     .execute(conn)
     .await?;
     Ok(())

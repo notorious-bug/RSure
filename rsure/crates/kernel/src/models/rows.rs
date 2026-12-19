@@ -533,6 +533,9 @@ pub struct RecurringTransaction {
     pub category_id: Option<Uuid>,
     pub created_at: NaiveDateTime,
     pub currency: String,
+    /// The day a bill was declared active, by hand or any route that creates one already active. A
+    /// confirmed detection keeps none: its past was observed.
+    pub declared_on: Option<NaiveDate>,
     pub dedup_scope: String,
     pub destination_account_id: Option<Uuid>,
     pub end_after_count: Option<i32>,
