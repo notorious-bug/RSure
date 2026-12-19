@@ -64,9 +64,9 @@ podman run --rm --pod "$pod" docker.io/library/alpine:3.23 sh -ec '
 '
 
 # Backups: take one, restore it over the live data, and keep the user it held.
-echo "smoke-password-1A" | rsure user create --email smoke@example.com >/dev/null
+echo "smoke-password-1A!" | rsure user create --email smoke@example.com >/dev/null
 rsure backup now
-rsure user create --email extra@example.com --password smoke-password-1A >/dev/null
+rsure user create --email extra@example.com --password smoke-password-1A! >/dev/null
 dump=$(rsure backup list | awk '/-manual\.dump$/ { print $NF; exit }')
 test -n "$dump"
 rsure restore --replace "$dump"

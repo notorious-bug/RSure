@@ -1,0 +1,64 @@
+---
+source: crates/market-data/tests/web_hosting.rs
+expression: mask_token(&section)
+---
+Sync Settings</h2>
+  </div>
+  <div class="space-y-4">
+    <div class="flex items-center justify-between">
+  <div class="space-y-1">
+    <p class="text-sm">Enable automatic sync</p>
+    <p class="text-secondary text-sm">When enabled, all accounts will be automatically synced daily at the specified time.</p>
+  </div>
+
+  <form action="/settings/hosting" method="post" data-controller="auto-submit-form" data-auto-submit-form-trigger-event-value="change">
+    <input type="hidden" name="_method" value="patch">
+    <input type="hidden" name="authenticity_token" value="TOKEN">
+    <div class="relative inline-block select-none"><input type="hidden" name="setting[auto_sync_enabled]" value="0"><input type="checkbox" name="setting[auto_sync_enabled]" id="setting_auto_sync_enabled" value="1" checked="checked" class="sr-only peer" role="switch" data-auto-submit-form-target="auto"><label for="setting_auto_sync_enabled" class="relative block w-9 h-5 cursor-pointer rounded-full bg-toggle-track motion-safe:transition-colors motion-safe:duration-300 after:content-[&#39;&#39;] after:block after:bg-white after:absolute after:rounded-full after:top-0.5 after:left-0.5 after:w-4 after:h-4 after:shadow-sm motion-safe:after:transition-transform motion-safe:after:duration-300 motion-safe:after:ease-in-out peer-checked:bg-success peer-checked:after:translate-x-4 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-focus-ring peer-disabled:opacity-70 peer-disabled:cursor-not-allowed">&nbsp;</label></div>
+  </form>
+</div>
+
+<div class="flex items-center justify-between">
+  <div class="space-y-1">
+    <p class="text-sm">Sync time (HH:MM)</p>
+    <p class="text-secondary text-sm">Specify the time of day when automatic sync should occur.</p>
+  </div>
+
+  <form action="/settings/hosting" method="post" data-controller="auto-submit-form" data-auto-submit-form-trigger-event-value="change">
+    <input type="hidden" name="_method" value="patch">
+    <input type="hidden" name="authenticity_token" value="TOKEN">
+    <input type="time" name="setting[auto_sync_time]" id="setting_auto_sync_time" value="02:22" class="rounded-lg border border-primary px-3 py-2 text-sm bg-container text-primary w-full" data-auto-submit-form-target="auto">
+  </form>
+</div>
+
+<div class="flex items-center justify-between">
+  <div class="space-y-1">
+    <p class="text-sm">Enable daily market data import</p>
+    <p class="text-secondary text-sm">When enabled, security prices are imported automatically once a day (Monday-Friday) at the specified time.</p>
+  </div>
+
+  <form action="/settings/hosting" method="post" data-controller="auto-submit-form" data-auto-submit-form-trigger-event-value="change">
+    <input type="hidden" name="_method" value="patch">
+    <input type="hidden" name="authenticity_token" value="TOKEN">
+    <div class="relative inline-block select-none"><input type="hidden" name="setting[market_data_sync_enabled]" value="0"><input type="checkbox" name="setting[market_data_sync_enabled]" id="setting_market_data_sync_enabled" value="1" checked="checked" class="sr-only peer" role="switch" data-auto-submit-form-target="auto"><label for="setting_market_data_sync_enabled" class="relative block w-9 h-5 cursor-pointer rounded-full bg-toggle-track motion-safe:transition-colors motion-safe:duration-300 after:content-[&#39;&#39;] after:block after:bg-white after:absolute after:rounded-full after:top-0.5 after:left-0.5 after:w-4 after:h-4 after:shadow-sm motion-safe:after:transition-transform motion-safe:after:duration-300 motion-safe:after:ease-in-out peer-checked:bg-success peer-checked:after:translate-x-4 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-focus-ring peer-disabled:opacity-70 peer-disabled:cursor-not-allowed">&nbsp;</label></div>
+  </form>
+</div>
+
+<div class="flex items-center justify-between">
+  <div class="space-y-1">
+    <p class="text-sm">Market data import time (HH:MM)</p>
+    <p class="text-secondary text-sm">Specify the time of day when the daily security price import should run — e.g. shortly after your primary exchange closes.</p>
+  </div>
+
+  <form action="/settings/hosting" method="post" data-controller="auto-submit-form" data-auto-submit-form-trigger-event-value="change">
+    <input type="hidden" name="_method" value="patch">
+    <input type="hidden" name="authenticity_token" value="TOKEN">
+    <label for="setting_market_data_sync_time" class="sr-only">Market data import time (HH:MM)</label>
+    <input type="time" name="setting[market_data_sync_time]" id="setting_market_data_sync_time" value="22:00" class="rounded-lg border border-primary px-3 py-2 text-sm bg-container text-primary w-full" data-auto-submit-form-target="auto">
+  </form>
+</div>
+  </div>
+</section>
+<section class="bg-container shadow-border-xs rounded-xl p-4 space-y-4">
+  <div>
+    <h2 class="text-lg font-medium text-primary">

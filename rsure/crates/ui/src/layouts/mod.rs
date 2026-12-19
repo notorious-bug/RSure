@@ -10,6 +10,7 @@
 
 mod pages;
 pub mod parts;
+pub mod settings_nav;
 
 use chrono::Datelike;
 use kernel::{

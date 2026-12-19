@@ -35,9 +35,9 @@ The gaps below come from reading the code on `main` (routes, module notes and th
 | [WS-21](workstreams/WS-21-reports.md) | Reports page and CSV export | 2 | ✅ Done | 2026-12-18 | `feat-reports` | |
 | [WS-22](workstreams/WS-22-budgets.md) | Budgets | 2 | ✅ Done | 2026-12-17 | `feat-budgets` | |
 | [WS-23](workstreams/WS-23-recurring-bills.md) | Recurring transactions and bills | 2 | ✅ Done | 2026-12-15 | `feat-recurring` | The largest crate (about 62k lines) |
-| [WS-24](workstreams/WS-24-investments.md) | Investments: trades, holdings, cost basis, portfolio | 2 | ✅ Done | 2026-12-16 | `feat-investments` | Price sync hidden until WS-30 |
+| [WS-24](workstreams/WS-24-investments.md) | Investments: trades, holdings, cost basis, portfolio | 2 | ✅ Done | 2026-12-16 | `feat-investments` | Price sync added by WS-30 |
 | [WS-25](workstreams/WS-25-loans.md) | Loans: amortization, payoff, simulator | 2 | ✅ Done | 2026-12-18 | `feat-loans` | Parity check for the loan schedule not written |
-| [WS-30](workstreams/WS-30-market-data.md) | Market data: exchange rates and prices | 3 | 🔜 v1, not built | — | `market-data` | Empty stub |
+| [WS-30](workstreams/WS-30-market-data.md) | Market data: exchange rates and prices | 3 | 🟡 In review | 2026-12-19 | `market-data` | PR open. The investment statement tests waiting for it (WS-15) and the parity check are still to do |
 | [WS-90](workstreams/WS-90-release-cutover.md) | Packaging, backups, switch-over | 3 | 🟠 Gaps | — | `packaging/`, `kernel::backup` | Build, image, compose, systemd, backups and measured memory are in; the Sure switch-over rehearsal is not |
 | [WS-91](workstreams/WS-91-distroless-image.md) | Distroless container image (build option) | 3 | 🟠 Gaps | — | `packaging/`, `rsure healthcheck`, `rsure backup list` | Static PostgreSQL client tools on distroless `static`; shell-free smoke test and CI `package` job. Alpine stays the default image; its build and the CI job are not yet run end to end |
 | [WS-31](workstreams/WS-31-interactive-brokers.md) | Interactive Brokers (Flex Query sync) | 4 | 🗓 Planned, post-v1 | — | `provider-core`, `feat-ibkr` | Plan only. Needs WS-24 and WS-30 first, and builds the shared provider plumbing |
@@ -215,10 +215,10 @@ Every area of Sure, in or out of v1. Sure paths are relative to the repository r
 | Holdings engine (calculators, lot book, splits, snapshot) | `Holding::*` | Ported | ✅ WS-24 |
 | Securities search (local), custom securities, manual prices | `securities`, `Security::ManualPriceImport` | Ported | ✅ WS-24 |
 | Portfolio page | `portfolios#show` | Ported | ✅ WS-24 |
-| Sync prices button | `holdings#sync_prices` | Hidden until WS-30 | 🔜 WS-30 |
-| Daily exchange rates (Frankfurter) | `Provider::Frankfurter` | — | 🔜 WS-30 |
-| Daily security prices and ticker search (Yahoo Finance) | `Provider::YahooFinance`, `Security::Resolver` | — | 🔜 WS-30 |
-| Hosting settings page (market data schedule) | `settings/hostings` | — | 🔜 WS-30 |
+| Sync prices button | `holdings#sync_prices` | — | 🟡 WS-30 |
+| Daily exchange rates (Frankfurter) | `Provider::Frankfurter` | — | 🟡 WS-30 |
+| Daily security prices and ticker search (Yahoo Finance) | `Provider::YahooFinance`, `Security::Resolver` | — | 🟡 WS-30 |
+| Hosting settings page (market data schedule) | `settings/hostings` | Sync and market data rows, reset market data | 🟡 WS-30 |
 | Paid price providers (Alpha Vantage, Twelve Data, Tiingo, EODHD, MFAPI, MOEX, Tinkoff) | `app/models/provider` | — | 📋 integration |
 
 ### Loans
@@ -239,7 +239,7 @@ Every area of Sure, in or out of v1. Sure paths are relative to the repository r
 | Preferences (currency, locale, date format, time zone, month start, toggles) | `settings/preferences` | Ported | ✅ WS-16 |
 | Appearance (theme, layout) | `settings/appearances` | Ported | ✅ WS-16 |
 | Exchange-rate and currency helpers for forms | `exchange_rates`, `currencies` | Ported | ✅ WS-16 |
-| Hosting (market data) | `settings/hostings` | — | 🔜 WS-30 |
+| Hosting (market data) | `settings/hostings` | — | 🟡 WS-30 |
 | Debug logs page | `settings/debugs` | The engine writes `debug_log_entries`; no page | 📋 |
 | Background jobs page | `settings/background_jobs` | — | 📋 |
 | Providers page (bank connections) | `settings/providers` | — | 📋 integration |

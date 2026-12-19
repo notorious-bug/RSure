@@ -588,7 +588,7 @@ pub fn today_in_at(timezone: &str, now: DateTime<Utc>) -> NaiveDate {
 
 /// `ActiveSupport::TimeZone[name]`: an IANA name, or one of Rails' friendly names
 /// (`ActiveSupport::TimeZone::MAPPING`, in `data/time_zone_mapping.txt`).
-fn resolve_zone(name: &str) -> Option<chrono_tz::Tz> {
+pub fn resolve_zone(name: &str) -> Option<chrono_tz::Tz> {
     let name = name.trim();
     let iana = include_str!("../data/time_zone_mapping.txt")
         .lines()

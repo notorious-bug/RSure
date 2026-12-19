@@ -76,13 +76,14 @@ pub fn register_hooks(h: &mut kernel::hooks::Hooks) {}       // optional: react 
 app ─► every crate
 feat-* ─► kernel, ui, analytics, engine-balances (read API only)
 feat-entries ─► feat-transfers (transfer match partial, transfer hint candidates, destroying a deleted leg's transfer)
-feat-investments ─► feat-entries (activity feed rows), feat-accounts (account page shell, shared account form), feat-transfers (a deposit or withdrawal trade creates its transfer); dev only: engine-balances
+feat-investments ─► feat-entries (activity feed rows), feat-accounts (account page shell, shared account form), feat-transfers (a deposit or withdrawal trade creates its transfer), market-data (holdings#sync_prices, the securities combobox search, the trade form's resolver); dev only: engine-balances
 feat-reports ─► feat-investments (cost basis and holding gains)
 feat-loans ─► feat-accounts (account page shell), engine-balances (read API: balance series, facts); dev-only: feat-transfers, feat-entries
 feat-budgets ─► feat-recurring (open bills due for a line's reserved bills), feat-taxonomy (category display names)
 feat-recurring ─► feat-entries (transaction row partials), feat-taxonomy (category badge); dev only: feat-transfers (confirming and unlinking transfers in tests)
 parity (tool) ─► feat-recurring (ws23 check: Schedule, Matcher::explain, Identifier), feat-investments (ws24 check: the forward calculator), feat-budgets (ws22 check: the rollover calculator)
 provider-core ─► feat-investments (cost basis reconciler, securities), feat-transfers (a matched leg's kind)
+market-data ─► kernel, ui (never a feat-* crate: feat-investments and the provider crates depend on it)
 analytics, engine-balances ─► kernel
 ui ─► kernel
 ```

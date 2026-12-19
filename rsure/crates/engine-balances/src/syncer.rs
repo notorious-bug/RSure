@@ -253,6 +253,23 @@ async fn perform_account_sync(
         if linked { "reverse" } else { "forward" }
     );
 
+    // `Account::Syncer#import_market_data`: a supplemental fetch of the rates and prices this
+    // account needs. The daily import has usually filled them already, and the sync has fallbacks
+    // for missing ones, so a failure is logged and the sync carries on.
+    if let Some(Err(error)) = state
+        .hooks
+        .import_market_data(
+            state.clone(),
+            kernel::hooks::MarketDataRequest {
+                family_id,
+                account_id,
+            },
+        )
+        .await
+    {
+        tracing::error!("Error syncing market data for account {account_id}: {error:#}");
+    }
+
     // The investment engine (WS-24), when registered, materializes the holdings first and supplies
     // their values; otherwise the holdings rows already in the database are read.
     let holdings = match state
