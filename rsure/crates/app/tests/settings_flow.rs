@@ -33,11 +33,12 @@ async fn first_registration_onboarding_logout_and_login_use_the_app_router() {
         "{:?}",
         registered.status()
     );
-    assert_eq!(rejected.status(), StatusCode::NOT_FOUND);
+    // The same address cannot sign up twice, however the requests interleave.
+    assert_eq!(rejected.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(registered.headers()[header::LOCATION], "/onboarding");
     let session = cookie(&registered, "session_token");
-    let closed = request(&app, "GET", "/registration/new", "", "").await;
-    assert_eq!(closed.status(), StatusCode::NOT_FOUND);
+    let still_open = request(&app, "GET", "/registration/new", "", "").await;
+    assert_eq!(still_open.status(), StatusCode::OK);
 
     let onboarding = request(&app, "GET", "/onboarding", &session, "").await;
     assert_eq!(onboarding.status(), StatusCode::OK);

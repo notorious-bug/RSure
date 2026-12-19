@@ -32,6 +32,7 @@ provider-core = { path = "crates/provider-core" }
 feat-ibkr = { path = "crates/feat-ibkr" }
 file-storage = { path = "crates/file-storage" }
 feat-splits = { path = "crates/feat-splits" }
+feat-household = { path = "crates/feat-household" }
 
 # Third-party
 anyhow = "1"

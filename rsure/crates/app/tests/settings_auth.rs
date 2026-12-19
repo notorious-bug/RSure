@@ -6,7 +6,7 @@ use kernel::test_support;
 use settings_support::{body, cookie, csrf, request};
 
 #[tokio::test]
-async fn first_run_auth_pages_close_registration_after_account_creation() {
+async fn first_run_auth_pages_follow_onboarding_state_after_account_creation() {
     let db = test_support::test_db().await;
     let app = app(test_support::app_state(&db));
 
@@ -26,8 +26,15 @@ async fn first_run_auth_pages_close_registration_after_account_creation() {
     assert_eq!(registered.status(), StatusCode::SEE_OTHER);
     assert_eq!(registered.headers()[header::LOCATION], "/onboarding");
 
+    // Registration follows `onboarding_state`: it stays open until an admin closes it.
+    let open = request(&app, "GET", "/registration/new", "", "").await;
+    assert_eq!(open.status(), StatusCode::OK);
+    kernel::models::Settings::set_onboarding_state(&db, "closed")
+        .await
+        .unwrap();
     let closed = request(&app, "GET", "/registration/new", "", "").await;
-    assert_eq!(closed.status(), StatusCode::NOT_FOUND);
+    assert_eq!(closed.status(), StatusCode::SEE_OTHER);
+    assert_eq!(closed.headers()[header::LOCATION], "/sessions/new");
     let login = request(&app, "GET", "/sessions/new", "", "").await;
     assert_eq!(login.status(), StatusCode::OK);
     let login_cookie = cookie(&login, "csrf_token");
