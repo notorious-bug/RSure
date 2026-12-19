@@ -1,0 +1,87 @@
+pt-BR:
+  settings:
+    providers:
+      not_authorized: Não autorizado
+      ibkr_panel:
+        add_connection: Adicionar conexão com a Interactive Brokers
+        connection_name_label: Nome da conexão
+        connection_name_placeholder: 'ex.: IBKR Irlanda, IBKR EUA'
+        disconnect: Desconectar
+        disconnect_confirm_named: Desconectar %{name}?
+        setup_accounts: Configurar contas
+        steps:
+          step_1: No IBKR Client Portal, acesse "Performance & Reports" > "Flex Queries".
+          step_2: Clique no ícone "+" na seção "Activity Flex Query" para criar uma
+            nova consulta.
+          step_3: Dê um nome à consulta (por exemplo, "Sure Sync"), depois revise
+            os detalhes da Flex Query abaixo e ative as seções, campos e opções de
+            configuração listados.
+          step_4: Salve a consulta, anote o "Query ID" e use o ícone de engrenagem
+            na seção "Flex Web Service Configuration" para gerar um token de acesso.
+          step_5: Cole o Query ID e o token abaixo, salve a configuração e depois
+            vá para Contas para vincular as contas IBKR encontradas.
+        flex_query_details:
+          eyebrow: Flex Query
+          title: Seções, campos e configuração
+          summary: Expanda para ver exatamente as seções, os campos e as configurações
+            que sua Activity Flex Query do IBKR deve incluir.
+          sections_heading: Ative estas seções e campos
+          configuration_heading: Defina estas opções da consulta
+        sections:
+          account_information: 'Account Information: Account ID, Currency'
+          cash_report: 'Cash Report:'
+          cash_report_options: 'Opções: None'
+          cash_report_fields: 'Campos: Currency, Ending Cash'
+          cash_transactions: 'Cash Transactions:'
+          cash_transactions_options: 'Opções: Deposits & Withdrawals, Dividends, Payment
+            In Lieu Of Dividends, Withholding Tax, Broker Interest Paid, Broker Interest
+            Received, Bond Interest Paid, Bond Interest Received, Other Fees, Commission
+            Adjustments, Detail'
+          cash_transactions_fields: 'Campos: Amount, Conid, Currency, FX Rate To Base,
+            Report Date, Transaction ID, Type'
+          change_in_position_value_summary: 'Change In Position Value Summary: Currency,
+            End Of Period Value'
+          net_asset_value: 'Net Asset Value (NAV) in Base:'
+          net_asset_value_options: 'Opções: None'
+          net_asset_value_fields: 'Campos: Currency, Report Date, Total'
+          open_positions: 'Open Positions:'
+          open_positions_options: 'Opções: Summary'
+          open_positions_fields: 'Campos: Asset Class, Conid, Cost Basis Price, Currency,
+            FX Rate To Base, Mark Price, Quantity, Report Date, Security ID, Security
+            ID Type, Side, Symbol'
+          trades: 'Trades:'
+          trades_options: 'Opções: Execution'
+          trades_fields: 'Campos: Asset Class, Buy/Sell, Conid, Currency, FX Rate
+            To Base, IB Commission, IB Commission Currency, Quantity, Symbol, Trade
+            Date, Trade ID, TradePrice, Transaction ID'
+        configuration:
+          models: 'Models: Optional'
+          format: 'Format: XML'
+          period: 'Period: Last 365 Calendar Days'
+          date_format: 'Date Format: yyyy-MM-dd'
+          time_format: 'Time Format: HH:mm:ss'
+          date_time_separator: 'Date/Time Separator: ; (ponto e vírgula)'
+          profit_and_loss: 'Profit and Loss: Default'
+          all_other_options: 'Todas as outras opções de configuração: "No"'
+        report_window_note: Os relatórios Flex do IBKR são limitados à janela de consulta
+          configurada no IBKR. O Sure importará todas as posições atuais e até os
+          últimos 365 dias de movimentações deste relatório.
+        sync: Sincronizar
+        query_id_label: Query ID
+        query_id_placeholder_new: Insira o Query ID da sua Flex Query do IBKR
+        query_id_placeholder_existing: Deixe em branco para manter o Query ID atual
+        token_label: Token
+        token_placeholder_new: Insira o token do Flex Web Service do IBKR
+        token_placeholder_existing: Deixe em branco para manter o token atual
+        update_configuration: Atualizar configuração
+        not_configured: Não configurado.
+      sync_provider_in_progress: Sincronização iniciada.
+      bank_sync:
+        page_title: Sincronização bancária
+        lede: Conecte contas externas para que transações, saldos e posições cheguem
+          ao Sure automaticamente.
+      encryption_error:
+        title: Chaves de criptografia ausentes
+        message: A sincronização bancária precisa que a criptografia do Active Record
+          esteja configurada. Defina primary_key, deterministic_key e key_derivation_salt
+          nas suas credenciais do Rails ou em variáveis de ambiente.

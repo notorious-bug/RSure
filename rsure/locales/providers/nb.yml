@@ -1,0 +1,87 @@
+nb:
+  settings:
+    providers:
+      not_authorized: Ikke autorisert
+      ibkr_panel:
+        add_connection: Legg til Interactive Brokers-tilkobling
+        connection_name_label: Navn på tilkoblingen
+        connection_name_placeholder: f.eks. IBKR Irland, IBKR USA
+        disconnect: Koble fra
+        disconnect_confirm_named: Vil du koble fra %{name}?
+        setup_accounts: Sett opp kontoer
+        steps:
+          step_1: Gå til «Performance & Reports» > «Flex Queries» i IBKR Client Portal.
+          step_2: Klikk på «+»-ikonet i seksjonen «Activity Flex Query» for å opprette
+            en ny spørring.
+          step_3: Gi spørringen et navn (f.eks. «Sure Sync»), gå deretter gjennom
+            Flex Query-detaljene nedenfor og aktiver seksjonene, feltene og konfigurasjonsvalgene
+            som er oppført.
+          step_4: Lagre spørringen, noter «Query ID», og bruk deretter tannhjulikonet
+            i seksjonen «Flex Web Service Configuration» for å generere et tilgangstoken.
+          step_5: Lim inn Query ID og token nedenfor, lagre konfigurasjonen, og gå
+            deretter til Kontoer for å koble til IBKR-kontoene som er funnet.
+        flex_query_details:
+          eyebrow: Flex Query
+          title: Seksjoner, felt og konfigurasjon
+          summary: Utvid for å se nøyaktig hvilke seksjoner, felt og innstillinger
+            IBKR Activity Flex Query må inneholde.
+          sections_heading: Aktiver disse seksjonene og feltene
+          configuration_heading: Angi disse spørringsvalgene
+        sections:
+          account_information: 'Account Information: Account ID, Currency'
+          cash_report: 'Cash Report:'
+          cash_report_options: 'Valg: None'
+          cash_report_fields: 'Felt: Currency, Ending Cash'
+          cash_transactions: 'Cash Transactions:'
+          cash_transactions_options: 'Valg: Deposits & Withdrawals, Dividends, Payment
+            In Lieu Of Dividends, Withholding Tax, Broker Interest Paid, Broker Interest
+            Received, Bond Interest Paid, Bond Interest Received, Other Fees, Commission
+            Adjustments, Detail'
+          cash_transactions_fields: 'Felt: Amount, Conid, Currency, FX Rate To Base,
+            Report Date, Transaction ID, Type'
+          change_in_position_value_summary: 'Change In Position Value Summary: Currency,
+            End Of Period Value'
+          net_asset_value: 'Net Asset Value (NAV) in Base:'
+          net_asset_value_options: 'Valg: None'
+          net_asset_value_fields: 'Felt: Currency, Report Date, Total'
+          open_positions: 'Open Positions:'
+          open_positions_options: 'Valg: Summary'
+          open_positions_fields: 'Felt: Asset Class, Conid, Cost Basis Price, Currency,
+            FX Rate To Base, Mark Price, Quantity, Report Date, Security ID, Security
+            ID Type, Side, Symbol'
+          trades: 'Trades:'
+          trades_options: 'Valg: Execution'
+          trades_fields: 'Felt: Asset Class, Buy/Sell, Conid, Currency, FX Rate To
+            Base, IB Commission, IB Commission Currency, Quantity, Symbol, Trade Date,
+            Trade ID, TradePrice, Transaction ID'
+        configuration:
+          models: 'Models: Optional'
+          format: 'Format: XML'
+          period: 'Period: Last 365 Calendar Days'
+          date_format: 'Date Format: yyyy-MM-dd'
+          time_format: 'Time Format: HH:mm:ss'
+          date_time_separator: 'Date/Time Separator: ; (semikolon)'
+          profit_and_loss: 'Profit and Loss: Default'
+          all_other_options: 'Alle andre konfigurasjonsvalg: «No»'
+        report_window_note: IBKR Flex-rapporter er begrenset til spørringsperioden
+          du har konfigurert i IBKR. Sure importerer alle nåværende beholdninger og
+          aktivitet for opptil de siste 365 dagene fra denne rapporten.
+        sync: Synkroniser
+        query_id_label: Query ID
+        query_id_placeholder_new: Skriv inn IBKR Flex Query ID
+        query_id_placeholder_existing: La stå tomt for å beholde gjeldende Query ID
+        token_label: Token
+        token_placeholder_new: Skriv inn IBKR Flex Web Service-tokenet ditt
+        token_placeholder_existing: La stå tomt for å beholde gjeldende token
+        update_configuration: Oppdater konfigurasjon
+        not_configured: Ikke konfigurert.
+      sync_provider_in_progress: Synkronisering startet.
+      bank_sync:
+        page_title: Banksynkronisering
+        lede: Koble til eksterne kontoer slik at transaksjoner, saldoer og beholdninger
+          hentes inn i Sure automatisk.
+      encryption_error:
+        title: Krypteringsnøkler mangler
+        message: Banksynkronisering krever at Active Record-kryptering er konfigurert.
+          Angi primary_key, deterministic_key og key_derivation_salt i Rails credentials
+          eller i miljøvariablene.

@@ -1,0 +1,90 @@
+tr:
+  settings:
+    providers:
+      not_authorized: Yetkiniz yok
+      ibkr_panel:
+        add_connection: Interactive Brokers bağlantısı ekle
+        connection_name_label: Bağlantı adı
+        connection_name_placeholder: ör. IBKR İrlanda, IBKR ABD
+        disconnect: Bağlantıyı kes
+        disconnect_confirm_named: '%{name} bağlantısı kesilsin mi?'
+        setup_accounts: Hesapları kur
+        steps:
+          step_1: IBKR Client Portal'ınızda "Performance & Reports" > "Flex Queries"
+            bölümüne gidin.
+          step_2: Yeni bir sorgu oluşturmak için "Activity Flex Query" bölümündeki
+            "+" simgesine tıklayın.
+          step_3: Sorgunuza bir ad verin (ör. "Sure Sync"), ardından aşağıdaki Flex
+            Query ayrıntılarını inceleyin ve listelenen bölümleri, alanları ve yapılandırma
+            seçeneklerini etkinleştirin.
+          step_4: Sorguyu kaydedin, "Query ID"nizi not edin, ardından bir erişim Token'ı
+            oluşturmak için "Flex Web Service Configuration" bölümündeki dişli simgesini
+            kullanın.
+          step_5: Sorgu ID'nizi ve Token'ınızı aşağıya yapıştırın, yapılandırmayı
+            kaydedin, ardından keşfedilen IBKR hesaplarını bağlamak için Hesaplar'a
+            gidin.
+        flex_query_details:
+          eyebrow: Flex Query
+          title: Bölümler, alanlar ve yapılandırma
+          summary: IBKR Activity Flex Query'nizin içermesi gereken tam bölümleri,
+            alanları ve ayarları görmek için genişletin.
+          sections_heading: Bu bölümleri ve alanları etkinleştirin
+          configuration_heading: Bu sorgu seçeneklerini ayarlayın
+        sections:
+          account_information: 'Hesap Bilgileri: Account ID, Currency'
+          cash_report: 'Nakit Raporu:'
+          cash_report_options: 'Seçenekler: None'
+          cash_report_fields: 'Alanlar: Currency, Ending Cash'
+          cash_transactions: 'Nakit İşlemleri:'
+          cash_transactions_options: 'Seçenekler: Dividends, Deposits & Withdrawals,
+            Payment In Lieu Of Dividends, Withholding Tax, Broker Interest Paid, Broker
+            Interest Received, Bond Interest Paid, Bond Interest Received, Other Fees,
+            Commission Adjustments, Detail'
+          cash_transactions_fields: 'Alanlar: Amount, Conid, Currency, FX Rate To
+            Base, Report Date, Transaction ID, Type'
+          change_in_position_value_summary: 'Pozisyon Değeri Değişim Özeti: Currency,
+            End Of Period Value'
+          net_asset_value: 'Ana Para Biriminde Net Varlık Değeri (NAV):'
+          net_asset_value_options: 'Seçenekler: None'
+          net_asset_value_fields: 'Alanlar: Currency, Report Date, Total'
+          open_positions: 'Açık Pozisyonlar:'
+          open_positions_options: 'Seçenekler: Summary'
+          open_positions_fields: 'Alanlar: Asset Class, Conid, Cost Basis Price, Currency,
+            FX Rate To Base, Mark Price, Quantity, Report Date, Security ID, Security
+            ID Type, Side, Symbol'
+          trades: 'İşlemler:'
+          trades_options: 'Seçenekler: Execution'
+          trades_fields: 'Alanlar: Asset Class, Buy/Sell, Conid, Currency, FX Rate
+            To Base, IB Commission, IB Commission Currency, Quantity, Symbol, Trade
+            Date, Trade ID, TradePrice, Transaction ID'
+        configuration:
+          models: 'Modeller: İsteğe Bağlı'
+          format: 'Format: XML'
+          period: 'Dönem: Son 365 Takvim Günü'
+          date_format: 'Tarih Formatı: yyyy-MM-dd'
+          time_format: 'Saat Formatı: HH:mm:ss'
+          date_time_separator: 'Tarih/Saat Ayırıcı: ; (noktalı virgül)'
+          profit_and_loss: 'Kar ve Zarar: Varsayılan'
+          all_other_options: 'Diğer tüm yapılandırma seçenekleri: "No"'
+        report_window_note: IBKR Flex raporları, IBKR'de yapılandırdığınız sorgu penceresiyle
+          sınırlıdır. Sure, bu rapordan mevcut tüm varlıkları ve son 365 güne kadar
+          olan işlem geçmişini içe aktaracaktır.
+        sync: Senkronize et
+        query_id_label: Sorgu ID
+        query_id_placeholder_new: IBKR Flex Query ID'nizi girin
+        query_id_placeholder_existing: Mevcut Sorgu ID'sini korumak için boş bırakın
+        token_label: Token
+        token_placeholder_new: IBKR Flex Web Service Token'ınızı girin
+        token_placeholder_existing: Mevcut Token'ı korumak için boş bırakın
+        update_configuration: Yapılandırmayı Güncelle
+        not_configured: Yapılandırılmadı.
+      sync_provider_in_progress: Senkronizasyon başladı.
+      bank_sync:
+        page_title: Banka senkronizasyonu
+        lede: İşlemlerin, bakiyelerin ve varlıkların otomatik olarak Sure'a akması
+          için harici hesapları bağlayın.
+      encryption_error:
+        title: Şifreleme anahtarları eksik
+        message: Banka senkronizasyonu için Active Record şifrelemesinin yapılandırılması
+          gerekir. Rails kimlik bilgilerinizde veya ortam değişkenlerinizde primary_key,
+          deterministic_key ve key_derivation_salt değerlerini ayarlayın.
