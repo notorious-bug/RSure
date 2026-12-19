@@ -33,4 +33,13 @@ pub fn register_jobs(registry: &mut kernel::jobs::Registry) {
     syncer::register_jobs(registry);
 }
 
-pub fn register_hooks(_hooks: &mut kernel::hooks::Hooks) {}
+pub fn register_hooks(hooks: &mut kernel::hooks::Hooks) {
+    hooks.add_provider_item(
+        syncer::KIND,
+        |state, family_id| async move { syncer::syncable_ids(&state, family_id).await },
+        |state, request| async move { syncer::perform_sync(&state, request).await },
+    );
+    hooks.add_balance_override(|state, request| async move {
+        syncer::apply_balance_override(&state, request).await
+    });
+}
