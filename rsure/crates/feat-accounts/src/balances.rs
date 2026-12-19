@@ -3,7 +3,7 @@
 //! follow `Valuation::Name`.
 //!
 //! The linked-account side of the current-balance manager (the `current_anchor`, ledger explanation,
-//! stale-anchor rotation) belongs to the provider workstreams and is not here.
+//! stale-anchor rotation) is in `linked_balance`, and reuses the helpers below.
 
 use chrono::{Duration, Months, NaiveDate, NaiveDateTime};
 use kernel::models::AccountableType;
@@ -171,7 +171,7 @@ pub async fn set_manual_current_balance(
         outcome.changes_made = true;
         outcome
     } else {
-        reconcile_today(conn, account, balance, today, now).await?
+        reconcile_on(conn, account, balance, today, now).await?
     };
 
     // A refused opening balance writes nothing, the cached balance included.
@@ -188,7 +188,7 @@ pub async fn set_manual_current_balance(
     Ok(outcome)
 }
 
-fn is_cash(kind: AccountableType) -> bool {
+pub(crate) fn is_cash(kind: AccountableType) -> bool {
     matches!(
         kind,
         AccountableType::Depository | AccountableType::CreditCard
@@ -196,7 +196,7 @@ fn is_cash(kind: AccountableType) -> bool {
 }
 
 /// Sure's `Valuation::Name#recon_name`.
-fn reconciliation_name(kind: AccountableType) -> &'static str {
+pub(crate) fn reconciliation_name(kind: AccountableType) -> &'static str {
     match kind {
         AccountableType::Property
         | AccountableType::Investment
@@ -216,13 +216,13 @@ fn default_date(oldest: Option<NaiveDate>, today: NaiveDate) -> NaiveDate {
     })
 }
 
-/// Records `balance` as today's reconciliation, reusing any valuation already dated today (Sure's
-/// `ReconciliationManager#reconcile_balance` for today).
-async fn reconcile_today(
+/// Records `balance` as a reconciliation dated `date`, reusing any valuation already on that day
+/// (Sure's `ReconciliationManager#reconcile_balance`).
+pub(crate) async fn reconcile_on(
     conn: &mut PgConnection,
     account: &Account,
     balance: Decimal,
-    today: NaiveDate,
+    date: NaiveDate,
     now: NaiveDateTime,
 ) -> anyhow::Result<Outcome> {
     let existing: Option<(Uuid, String)> = sqlx::query_as(
@@ -230,7 +230,7 @@ async fn reconcile_today(
           WHERE e.account_id = $1 AND e.entryable_type = 'Valuation' AND e.date = $2 LIMIT 1",
     )
     .bind(account.id)
-    .bind(today)
+    .bind(date)
     .fetch_optional(&mut *conn)
     .await?;
 
@@ -238,21 +238,20 @@ async fn reconcile_today(
         Some((entry_id, kind)) => {
             // A reconciliation takes the default name again; other valuation kinds keep theirs.
             let name = (kind == "reconciliation").then(|| reconciliation_name(account.kind));
-            update_entry(conn, entry_id, balance, today, name, now).await?;
+            update_entry(conn, entry_id, balance, date, name, now).await?;
             Written {
                 entry_id,
-                date: today,
+                date,
                 created: false,
             }
         }
         None => {
             let name = reconciliation_name(account.kind);
             let entry_id =
-                insert_valuation(conn, account, "reconciliation", name, balance, today, now)
-                    .await?;
+                insert_valuation(conn, account, "reconciliation", name, balance, date, now).await?;
             Written {
                 entry_id,
-                date: today,
+                date,
                 created: true,
             }
         }
@@ -267,7 +266,10 @@ async fn reconcile_today(
 
 /// Row-locks the account for the rest of the transaction and returns its cached balance. Sure
 /// serialises balance writes per account the same way.
-async fn lock_account(conn: &mut PgConnection, account_id: Uuid) -> anyhow::Result<Decimal> {
+pub(crate) async fn lock_account(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+) -> anyhow::Result<Decimal> {
     let balance: Decimal =
         sqlx::query_scalar("SELECT balance FROM accounts WHERE id = $1 FOR UPDATE")
             .bind(account_id)
@@ -313,7 +315,7 @@ pub(crate) async fn opening_anchor(
 }
 
 /// The oldest entry date of the account, leaving out `except` (the opening anchor, when there is one).
-async fn oldest_entry_date(
+pub(crate) async fn oldest_entry_date(
     conn: &mut PgConnection,
     account_id: Uuid,
     except: Option<Uuid>,
@@ -348,7 +350,7 @@ async fn update_entry(
 }
 
 /// Writes a valuation of `kind` and the entry that carries it, returning the entry id.
-async fn insert_valuation(
+pub(crate) async fn insert_valuation(
     conn: &mut PgConnection,
     account: &Account,
     kind: &str,
