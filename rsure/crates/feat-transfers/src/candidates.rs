@@ -85,6 +85,9 @@ pub struct CandidateOptions {
     pub exclude_same_connection_pairs: bool,
     pub require_compatible_categories: bool,
     pub displace_pending_cross_currency: bool,
+    /// Only pairs with a leg on or after this date: for a sync that changed nothing earlier. The
+    /// pair's other leg is at most `date_window` days before it.
+    pub on_or_after: Option<NaiveDate>,
 }
 
 impl Default for CandidateOptions {
@@ -102,6 +105,7 @@ impl Default for CandidateOptions {
             exclude_same_connection_pairs: false,
             require_compatible_categories: false,
             displace_pending_cross_currency: false,
+            on_or_after: None,
         }
     }
 }
@@ -177,8 +181,14 @@ pub async fn transfer_match_candidates(
     } else {
         transfer_match_window(&mut *conn, &transaction_ids, options.date_window).await?
     };
-    let (window_start, window_end) =
+    let (mut window_start, window_end) =
         window.map_or((None, None), |(start, end)| (Some(start), Some(end)));
+    if let Some(on_or_after) = options.on_or_after {
+        // A pair with a leg on or after the date has its other leg at most `date_window` days
+        // earlier, so both legs start there at the latest.
+        let earliest = on_or_after - chrono::Duration::days(i64::from(options.date_window));
+        window_start = Some(window_start.map_or(earliest, |start| start.max(earliest)));
+    }
 
     let lower = 1.0 - options.exchange_rate_tolerance;
     let upper = 1.0 + options.exchange_rate_tolerance;
@@ -200,6 +210,7 @@ pub async fn transfer_match_candidates(
         .bind(options.displace_pending_cross_currency)
         .bind(lower)
         .bind(upper)
+        .bind(options.on_or_after)
         .fetch_all(&mut *conn)
         .await?;
     Ok(rows)
@@ -249,7 +260,7 @@ fn linked_account_sql(alias: &str) -> String {
 /// currency, $4 inflow_transaction_id, $5 outflow_transaction_id, $6 account_id, $7 filter by
 /// transaction ids, $8 transaction ids, $9/$10 window start/end, $11 include_rejected,
 /// $12 restrict cross-currency to linked accounts, $13 require_compatible_categories,
-/// $14 displace_pending_cross_currency, $15/$16 tolerance bounds.
+/// $14 displace_pending_cross_currency, $15/$16 tolerance bounds, $17 on_or_after.
 fn candidates_sql() -> String {
     let displaceable_existing = displaceable_transfer_sql("existing_transfers");
     let linked_inflow = linked_account_sql("inflow_accounts");
@@ -310,10 +321,9 @@ FROM (
     ($4::uuid IS NULL OR inflow_candidates.entryable_id = $4) AND
     ($5::uuid IS NULL OR outflow_candidates.entryable_id = $5) AND
     ($7 = FALSE OR inflow_candidates.entryable_id = ANY($8) OR outflow_candidates.entryable_id = ANY($8)) AND
-    ($9::date IS NULL OR (
-      inflow_candidates.date BETWEEN $9 AND $10 AND
-      outflow_candidates.date BETWEEN $9 AND $10
-    )) AND
+    ($9::date IS NULL OR (inflow_candidates.date >= $9 AND outflow_candidates.date >= $9)) AND
+    ($10::date IS NULL OR (inflow_candidates.date <= $10 AND outflow_candidates.date <= $10)) AND
+    ($17::date IS NULL OR inflow_candidates.date >= $17 OR outflow_candidates.date >= $17) AND
     ($11 = TRUE OR rejected_transfers.id IS NULL)
   UNION ALL
   SELECT
@@ -398,10 +408,9 @@ FROM (
     ($4::uuid IS NULL OR inflow_candidates.entryable_id = $4) AND
     ($5::uuid IS NULL OR outflow_candidates.entryable_id = $5) AND
     ($7 = FALSE OR inflow_candidates.entryable_id = ANY($8) OR outflow_candidates.entryable_id = ANY($8)) AND
-    ($9::date IS NULL OR (
-      inflow_candidates.date BETWEEN $9 AND $10 AND
-      outflow_candidates.date BETWEEN $9 AND $10
-    )) AND
+    ($9::date IS NULL OR (inflow_candidates.date >= $9 AND outflow_candidates.date >= $9)) AND
+    ($10::date IS NULL OR (inflow_candidates.date <= $10 AND outflow_candidates.date <= $10)) AND
+    ($17::date IS NULL OR inflow_candidates.date >= $17 OR outflow_candidates.date >= $17) AND
     ($11 = TRUE OR rejected_transfers.id IS NULL) AND
     (
       $12 = FALSE OR
@@ -410,13 +419,16 @@ FROM (
     ) AND
     (
       $13 = FALSE OR
-      confirmed_routes.outflow_account_id IS NOT NULL OR
       inflow_txns.category_id IS NULL OR
       outflow_txns.category_id IS NULL OR
       inflow_txns.category_id = outflow_txns.category_id
     )
 ) transfer_match_candidates
-ORDER BY transfer_match_candidates.match_rank ASC, transfer_match_candidates.date_diff ASC
+ORDER BY
+  transfer_match_candidates.match_rank ASC,
+  transfer_match_candidates.date_diff ASC,
+  transfer_match_candidates.inflow_transaction_id ASC,
+  transfer_match_candidates.outflow_transaction_id ASC
 "#
     )
 }

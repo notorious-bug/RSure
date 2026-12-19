@@ -806,3 +806,151 @@ async fn transfer_with_kinds(
         outflow,
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Principal-only loans: the link decides how the loan's balance replays a payment.
+
+async fn principal_only(db: &Db, loan: Uuid) {
+    sqlx::query(
+        "UPDATE loans SET principal_only_transfers = TRUE \
+          WHERE id = (SELECT accountable_id FROM accounts WHERE id = $1)",
+    )
+    .bind(loan)
+    .execute(db)
+    .await
+    .expect("the loan opts in");
+}
+
+async fn pending_transfer_on(db: &Db, from: Uuid, to: Uuid, date: NaiveDate) -> common::Pair {
+    let outflow = leg(db, from, Decimal::from(500), date, "standard").await;
+    let inflow = leg(db, to, Decimal::from(-500), date, "standard").await;
+    let mut tx = db.begin().await.expect("transaction begins");
+    let transfer = model::create(
+        &mut tx,
+        inflow,
+        outflow,
+        TransferStatus::Pending,
+        Decimal::from(500),
+    )
+    .await
+    .expect("transfer created");
+    tx.commit().await.expect("commit");
+    common::Pair {
+        transfer: transfer.id,
+        inflow,
+        outflow,
+    }
+}
+
+async fn sync_count(db: &Db, account: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM syncs WHERE syncable_id = $1")
+        .bind(account)
+        .fetch_one(db)
+        .await
+        .expect("sync count")
+}
+
+async fn latest_window_start(db: &Db, account: Uuid) -> Option<NaiveDate> {
+    sqlx::query_scalar(
+        "SELECT window_start_date FROM syncs WHERE syncable_id = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(account)
+    .fetch_one(db)
+    .await
+    .expect("a sync")
+}
+
+/// Sure: test/models/transfer_test.rb: "removing a principal-only loan payment re-syncs the loan from the payment date"
+#[tokio::test]
+async fn removing_a_principal_only_loan_payment_re_syncs_the_loan_from_the_payment_date() {
+    let db = fixture_db().await;
+    let loan = label("loan");
+    principal_only(&db, loan).await;
+    let on = today() - chrono::Duration::days(5);
+    let pair = pending_transfer_on(&db, label("depository"), loan, on).await;
+    let before = sync_count(&db, loan).await;
+
+    destroy(&db, pair.transfer).await.unwrap();
+
+    assert_eq!(sync_count(&db, loan).await, before + 1);
+    assert!(
+        latest_window_start(&db, loan)
+            .await
+            .is_some_and(|start| start <= on)
+    );
+}
+
+/// Sure: test/models/transfer_test.rb: "rejecting a principal-only loan payment re-syncs the loan"
+#[tokio::test]
+async fn rejecting_a_principal_only_loan_payment_re_syncs_the_loan() {
+    let db = fixture_db().await;
+    let loan = label("loan");
+    principal_only(&db, loan).await;
+    let on = today() - chrono::Duration::days(5);
+    let pair = pending_transfer_on(&db, label("depository"), loan, on).await;
+    let before = sync_count(&db, loan).await;
+
+    reject(&db, pair.transfer).await.unwrap();
+
+    assert_eq!(sync_count(&db, loan).await, before + 1);
+}
+
+/// Sure: test/models/transfer_test.rb: "removing a loan payment without principal-only transfers syncs neither account"
+#[tokio::test]
+async fn removing_a_loan_payment_without_principal_only_transfers_syncs_neither_account() {
+    let db = fixture_db().await;
+    let (loan, depository) = (label("loan"), label("depository"));
+    let pair = pending_transfer(&db, depository, loan).await;
+    let before = (
+        sync_count(&db, loan).await,
+        sync_count(&db, depository).await,
+    );
+
+    destroy(&db, pair.transfer).await.unwrap();
+
+    assert_eq!(
+        (
+            sync_count(&db, loan).await,
+            sync_count(&db, depository).await
+        ),
+        before
+    );
+}
+
+/// Sure: test/models/transfer_test.rb: "removing a transfer between two non-loan accounts syncs neither account"
+#[tokio::test]
+async fn removing_a_transfer_between_two_non_loan_accounts_syncs_neither_account() {
+    let db = fixture_db().await;
+    let (depository, card) = (label("depository"), label("credit_card"));
+    let pair = pending_transfer(&db, depository, card).await;
+    let before = (
+        sync_count(&db, depository).await,
+        sync_count(&db, card).await,
+    );
+
+    destroy(&db, pair.transfer).await.unwrap();
+
+    assert_eq!(
+        (
+            sync_count(&db, depository).await,
+            sync_count(&db, card).await
+        ),
+        before
+    );
+}
+
+/// Sure: test/models/transfer_test.rb: "deleting the loan leg of a principal-only loan payment does not sync the deleted entry"
+#[tokio::test]
+async fn deleting_the_loan_leg_of_a_principal_only_loan_payment_does_not_sync_the_deleted_entry() {
+    let db = fixture_db().await;
+    let loan = label("loan");
+    principal_only(&db, loan).await;
+    let pair = pending_transfer(&db, label("depository"), loan).await;
+    let transfers = count(&db, "transfers").await;
+    let before = sync_count(&db, loan).await;
+
+    destroy_entry_of(&db, pair.inflow).await;
+
+    assert_eq!(count(&db, "transfers").await, transfers - 1);
+    assert_eq!(sync_count(&db, loan).await, before);
+}
