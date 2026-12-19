@@ -166,3 +166,17 @@ async fn every_pinned_url_is_served() {
         assert_eq!(response.status(), StatusCode::OK, "{key} -> {url}");
     }
 }
+
+// The category pickers import `utils/category_create` from `controllers/taxonomy/utils/`.
+#[test]
+fn category_create_helper_is_pinned_and_both_pickers_import_it() {
+    let imports = imports();
+    assert!(imports.contains_key("utils/category_create"));
+    for controller in ["category_select", "category_quick_create"] {
+        let path = static_dir().join(format!(
+            "js/controllers/taxonomy/{controller}_controller.js"
+        ));
+        let source = fs::read_to_string(path).unwrap();
+        assert!(source.contains("\"utils/category_create\""), "{controller}");
+    }
+}

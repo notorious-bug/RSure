@@ -54,7 +54,10 @@ pub(super) fn routes() -> Router<AppState> {
             get(appearance).patch(update_appearance),
         )
         .route("/users/{id}", patch(update_user).delete(delete_user))
-        .route("/users/{id}/reset", axum::routing::delete(super::reset::reset))
+        .route(
+            "/users/{id}/reset",
+            axum::routing::delete(super::reset::reset),
+        )
 }
 
 async fn render(
@@ -1020,24 +1023,35 @@ mod tests {
 
         let users = count("users").await;
         crate::reset::reset_family(&db, family_id).await.unwrap();
-        for table in ["accounts", "categories", "tags", "merchants", "budgets", "rules"] {
+        for table in [
+            "accounts",
+            "categories",
+            "tags",
+            "merchants",
+            "budgets",
+            "rules",
+        ] {
             assert_eq!(count(table).await, 0, "{table}");
         }
         assert_eq!(count("users").await, users);
-        for table in ["entries", "transactions", "balances", "holdings", "taggings"] {
-            let left: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "SELECT count(*) FROM {table}"
-            )))
-            .fetch_one(&*db)
-            .await
-            .unwrap();
-            let other_family: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM accounts WHERE family_id <> $1",
-            )
-            .bind(family_id)
-            .fetch_one(&*db)
-            .await
-            .unwrap();
+        for table in [
+            "entries",
+            "transactions",
+            "balances",
+            "holdings",
+            "taggings",
+        ] {
+            let left: i64 =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+                    .fetch_one(&*db)
+                    .await
+                    .unwrap();
+            let other_family: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM accounts WHERE family_id <> $1")
+                    .bind(family_id)
+                    .fetch_one(&*db)
+                    .await
+                    .unwrap();
             if other_family == 0 {
                 assert_eq!(left, 0, "{table}");
             }

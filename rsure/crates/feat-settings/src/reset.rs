@@ -204,7 +204,12 @@ async fn delete_entries(conn: &mut PgConnection, family_id: Uuid) -> sqlx::Resul
             .execute(&mut *conn)
             .await?;
     }
-    for table in ["holdings", "balances", "account_shares", "account_providers"] {
+    for table in [
+        "holdings",
+        "balances",
+        "account_shares",
+        "account_providers",
+    ] {
         let sql = format!(
             "DELETE FROM {table} WHERE account_id IN (SELECT id FROM accounts WHERE family_id = $1)"
         );
@@ -289,7 +294,9 @@ async fn run_until_settled(
         let mut blocked = Vec::new();
         let mut last_error = None;
         for statement in &pending {
-            sqlx::query("SAVEPOINT reset_step").execute(&mut *conn).await?;
+            sqlx::query("SAVEPOINT reset_step")
+                .execute(&mut *conn)
+                .await?;
             let result = sqlx::query(sqlx::AssertSqlSafe(statement.clone()))
                 .bind(family_id)
                 .execute(&mut *conn)
