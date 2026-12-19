@@ -34,6 +34,7 @@ struct AuthForm {
     password_placeholder: String,
     registration: bool,
     button_html: String,
+    forgot_password: Option<String>,
     requirement_length: String,
     requirement_case: String,
     requirement_number: String,
@@ -190,6 +191,8 @@ fn auth_form(
             "sessions.new.password_placeholder"
         }),
         registration,
+        forgot_password: (!registration && crate::recovery::password_reset_enabled())
+            .then(|| t("sessions.new.forgot_password")),
         requirement_length: t("registrations.new.password_requirements.length"),
         requirement_case: t("registrations.new.password_requirements.case"),
         requirement_number: t("registrations.new.password_requirements.number"),

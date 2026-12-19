@@ -30,7 +30,7 @@ Not in v2: anything in [v3](../v3/README.md), AI ([BACKLOG.md](../BACKLOG.md)), 
 
 | ID | Workstream | Hard deps | Sure source (starting points) |
 |---|---|---|---|
-| WS-40 | Email delivery, password reset, email confirmation | WS-00, WS-16 | `password_resets`, `email_confirmations`, mailers |
+| WS-40 | [Email delivery, password reset, email confirmation](../workstreams/WS-40-email.md) | WS-00, WS-16 | `password_resets`, `email_confirmations`, mailers |
 | WS-41 | 2FA (TOTP, backup codes) and passkeys | WS-00, WS-16 | `mfa`, `webauthn_credentials`, `passkey_sessions`, `settings/securities`, [webauthn.md](../../../docs/hosting/webauthn.md) |
 | WS-42 | SSO: OIDC and SAML, SSO identities | WS-00, WS-16 | `oidc_accounts`, `settings/sso_identities`, [oidc.md](../../../docs/hosting/oidc.md) |
 | WS-43 | Household: members, invitations, invite codes, roles, account sharing | WS-10, WS-16 | `invitations`, `invite_codes`, `bulk_invitation`, `account_sharings` |

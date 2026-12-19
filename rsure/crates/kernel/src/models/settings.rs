@@ -227,6 +227,13 @@ impl Settings {
         Self::bool_or(db, "require_invite_for_signup", false).await
     }
 
+    /// Whether a changed email address must be confirmed from the new inbox first. Sure's default
+    /// comes from `REQUIRE_EMAIL_CONFIRMATION` and is on unless that says otherwise.
+    pub async fn require_email_confirmation(db: &Db) -> sqlx::Result<bool> {
+        let default = std::env::var("REQUIRE_EMAIL_CONFIRMATION").map_or(true, |v| v == "true");
+        Self::bool_or(db, "require_email_confirmation", default).await
+    }
+
     /// A blank stored state reads as `invite_only` when invites are required, else `open`.
     pub async fn onboarding_state(db: &Db) -> sqlx::Result<String> {
         let stored = Self::string_or(db, "onboarding_state", "").await?;

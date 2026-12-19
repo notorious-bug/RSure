@@ -78,7 +78,7 @@ Every area of Sure, in or out of v1. Sure paths are relative to the repository r
 | Change password | `passwords_controller` | Ported | ✅ WS-16 |
 | Onboarding (preferences step) | `onboardings_controller` | Ported; trial, goals and tools steps skipped | ✅ WS-16 |
 | CLI user create and password reset | — | `rsure user create`, `rsure user reset-password` | ✅ WS-00 |
-| Password reset by email, email confirmation | `password_resets`, `email_confirmations` | — | 📋 needs SMTP |
+| Password reset by email, email confirmation | `password_resets`, `email_confirmations` | Email, reset and confirmation pages, `send_mail` job | 🗓 WS-40, built on the `v2` branch |
 | 2FA (TOTP) and passkeys | `mfa`, `webauthn_credentials`, `passkey_sessions`, `settings/securities` | — | 📋 |
 | SSO (OIDC, SAML) and SSO identities | `oidc_accounts`, `settings/sso_identities`, `admin/sso_*` | — | 📋 |
 | Household members, invitations, invite codes, roles | `invitations`, `invite_codes`, `bulk_invitation` | — | 📋 |
