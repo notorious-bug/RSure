@@ -24,6 +24,7 @@ macro_rules! for_each_crate {
         $m!(feat_accounts);
         $m!(feat_entries);
         $m!(feat_splits);
+        $m!(feat_household);
         $m!(feat_taxonomy);
         $m!(feat_transfers);
         $m!(feat_settings);
@@ -86,6 +87,7 @@ pub fn app(state: AppState) -> Router {
         .merge(ui::context::layer(
             ui::routes()
                 .merge(public_settings)
+                .merge(feat_household::public_routes())
                 .merge(feat_reports::public_routes()),
             &state,
         ))

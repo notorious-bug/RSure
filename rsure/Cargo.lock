@@ -168,6 +168,7 @@ dependencies = [
  "feat-budgets",
  "feat-dashboard",
  "feat-entries",
+ "feat-household",
  "feat-ibkr",
  "feat-investments",
  "feat-loans",
@@ -1172,6 +1173,26 @@ dependencies = [
  "serde_json",
  "sqlx",
  "thiserror",
+ "tokio",
+ "tower",
+ "tracing",
+ "ui",
+ "uuid",
+]
+
+[[package]]
+name = "feat-household"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "axum-extra",
+ "chrono",
+ "http-body-util",
+ "kernel",
+ "scraper",
+ "serde_json",
+ "sqlx",
  "tokio",
  "tower",
  "tracing",
