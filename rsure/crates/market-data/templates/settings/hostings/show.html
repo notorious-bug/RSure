@@ -1,0 +1,16 @@
+<section class="bg-container shadow-border-xs rounded-xl p-4 space-y-4">
+  <div>
+    <h2 class="text-lg font-medium text-primary">{{ sync_title }}</h2>
+  </div>
+  <div class="space-y-4">
+    {% include "settings/hostings/_sync_settings.html" %}
+  </div>
+</section>
+<section class="bg-container shadow-border-xs rounded-xl p-4 space-y-4">
+  <div>
+    <h2 class="text-lg font-medium text-primary">{{ danger_title }}</h2>
+  </div>
+  <div class="space-y-4">
+    {% include "settings/hostings/_danger_zone_settings.html" %}
+  </div>
+</section>

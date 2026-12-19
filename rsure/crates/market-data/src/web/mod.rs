@@ -1,7 +1,10 @@
-//! The Hosting settings page, market data and sync parts. TASK J fills this in.
+//! The Hosting settings page, market data and sync parts (`Settings::HostingsController`).
 
+pub mod hosting;
+
+use axum::Router;
 use kernel::AppState;
 
-pub fn routes() -> axum::Router<AppState> {
-    axum::Router::new()
+pub fn routes() -> Router<AppState> {
+    hosting::routes()
 }
