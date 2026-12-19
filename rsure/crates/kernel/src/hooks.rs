@@ -80,6 +80,13 @@ pub struct LayoutContext {
     pub mobile: bool,
 }
 
+/// What a section of the profile page is rendered for.
+#[derive(Debug, Clone)]
+pub struct ProfileContext {
+    pub family_id: Uuid,
+    pub user_id: Uuid,
+}
+
 type Renderer<C> = Arc<dyn Fn(AppState, C) -> BoxFuture<anyhow::Result<String>> + Send + Sync>;
 type Visibility =
     Arc<dyn Fn(AppState, AccountContext) -> BoxFuture<anyhow::Result<bool>> + Send + Sync>;
@@ -343,6 +350,7 @@ pub struct Hooks {
     provider_items: Vec<ProviderItemSyncer>,
     balance_overrides: Vec<BalanceOverride>,
     provider_cards: Vec<ProviderCardsRenderer>,
+    profile_sections: Vec<Renderer<ProfileContext>>,
 }
 
 fn handler<E, F, Fut>(f: F) -> Handler<E>
@@ -682,6 +690,30 @@ impl Hooks {
     ) -> Vec<anyhow::Result<Vec<ProviderCard>>> {
         let mut rendered = Vec::new();
         for render in &self.provider_cards {
+            rendered.push(render(state.clone(), context.clone()).await);
+        }
+        rendered
+    }
+
+    /// Adds a section to the profile page, shown between the profile form and the danger zone:
+    /// the household members and invitations of WS-43.
+    pub fn add_profile_section<F, Fut>(&mut self, render: F)
+    where
+        F: Fn(AppState, ProfileContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = anyhow::Result<String>> + Send + 'static,
+    {
+        self.profile_sections
+            .push(Arc::new(move |s, c| Box::pin(render(s, c))));
+    }
+
+    /// Each profile section's HTML, in registration order.
+    pub async fn render_profile_sections(
+        &self,
+        state: &AppState,
+        context: &ProfileContext,
+    ) -> Vec<anyhow::Result<String>> {
+        let mut rendered = Vec::new();
+        for render in &self.profile_sections {
             rendered.push(render(state.clone(), context.clone()).await);
         }
         rendered

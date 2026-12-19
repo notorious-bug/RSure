@@ -280,3 +280,31 @@ fn the_family_stream_is_named_by_the_family() {
         "family:00000000-0000-0000-0000-000000000000"
     );
 }
+
+#[tokio::test]
+async fn profile_sections_render_in_registration_order() {
+    use kernel::hooks::ProfileContext;
+    let mut hooks = kernel::hooks::Hooks::default();
+    hooks.add_profile_section(|_, _| async { Ok("<p>one</p>".to_string()) });
+    hooks.add_profile_section(|_, context: ProfileContext| async move {
+        Ok(format!("<p>{}</p>", context.user_id))
+    });
+    let db = kernel::test_support::empty_db().await;
+    let state = kernel::test_support::app_state(&db);
+    let context = ProfileContext {
+        family_id: uuid::Uuid::nil(),
+        user_id: uuid::Uuid::nil(),
+    };
+
+    let rendered: Vec<String> = hooks
+        .render_profile_sections(&state, &context)
+        .await
+        .into_iter()
+        .map(Result::unwrap)
+        .collect();
+
+    assert_eq!(
+        rendered,
+        ["<p>one</p>", "<p>00000000-0000-0000-0000-000000000000</p>"]
+    );
+}
