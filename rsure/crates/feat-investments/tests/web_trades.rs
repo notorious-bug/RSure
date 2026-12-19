@@ -2,6 +2,9 @@
 //! follows. Sure tests that need features RSure does not serve yet are left out; the report lists
 //! them with the reason.
 
+#[path = "web_trades/web_trade_lifecycle.rs"]
+mod web_trade_lifecycle;
+
 mod trade_web_support;
 
 use axum::http::{Method, StatusCode};

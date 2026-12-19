@@ -1,5 +1,8 @@
 //! The assembled app: panic handling, `/up`, the command line and a real server.
 
+#[path = "app/transfer_balances.rs"]
+mod transfer_balances;
+
 use app::cli::{Cli, Command, UserCommand};
 use axum::Router;
 use axum::body::Body;

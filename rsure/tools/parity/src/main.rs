@@ -41,6 +41,10 @@ struct Args {
     #[arg(long)]
     ws15_export: Option<PathBuf>,
 
+    /// Include category amounts from the Sure WS-22 Rails export alongside rollover.
+    #[arg(long)]
+    ws22_export: Option<PathBuf>,
+
     /// File created by the Sure WS-25 Rails export.
     #[arg(long)]
     ws25_export: Option<PathBuf>,
@@ -52,6 +56,8 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Compare persisted IBKR data for both bundled Flex statements.
+    Ws31 { sure: PathBuf, rsure: PathBuf },
     /// Compare dashboard sections and chart data from two HTML files.
     Dashboard { sure: PathBuf, rsure: PathBuf },
     /// Compare two directories of report, print and CSV captures for the same ledger.
@@ -90,6 +96,10 @@ async fn connect(var: &str, read_only: bool) -> Result<Db> {
 async fn run(args: Args) -> Result<u8> {
     if let Some(command) = args.command {
         match command {
+            Command::Ws31 { sure, rsure } => {
+                let differences = checks::ws31::compare(&sure, &rsure)?;
+                return Ok(u8::from(report("WS-31 IBKR", differences) > 0));
+            }
             Command::Dashboard { sure, rsure } => {
                 checks::ws20::compare(&sure, &rsure)?;
                 println!("Dashboard sections and chart data match");
@@ -103,6 +113,10 @@ async fn run(args: Args) -> Result<u8> {
     }
 
     let selected = |check| args.check.contains(&check);
+    ensure!(
+        args.ws22_export.is_none() || selected(Selection::Ws22),
+        "use --check ws22 with --ws22-export"
+    );
     let dated = [
         Selection::Recompute,
         Selection::Ws12,
@@ -186,6 +200,10 @@ async fn run(args: Args) -> Result<u8> {
         }
         if selected(Selection::Ws22) {
             let check = checks::ws22::Rollover(today);
+            total += report(check.name(), check.run(&sure, &rs).await?);
+        }
+        if let Some(path) = args.ws22_export {
+            let check = checks::ws22::Amounts(today, path);
             total += report(check.name(), check.run(&sure, &rs).await?);
         }
         if selected(Selection::Ws23) {
