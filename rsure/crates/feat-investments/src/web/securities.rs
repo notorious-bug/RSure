@@ -1,7 +1,8 @@
-//! `SecuritiesController#index`: the options of the security combobox, as a Turbo Stream. Sure's
-//! search is the provider's; this one searches the local `securities` table (WS-30 adds the
-//! provider). The option markup follows Sure's `securities/_combobox_security` partial and the
-//! listbox that hotwire_combobox's `async_combobox_options` appends to.
+//! `SecuritiesController#index`: the options of the security combobox, as a Turbo Stream. The
+//! options are `Security.search_provider`'s results, so a search for a listing the family has not
+//! yet stored finds it at the provider. The option markup follows Sure's
+//! `securities/_combobox_security` partial and the listbox that hotwire_combobox's
+//! `async_combobox_options` appends to.
 
 use axum::Router;
 use axum::extract::{Query, State};
@@ -11,15 +12,15 @@ use axum::routing::get;
 use kernel::AppState;
 use kernel::auth::CurrentUser;
 use kernel::i18n::{t_or, t_with};
-use kernel::models::Security as Row;
+use market_data::provider::Providers;
+use market_data::search::{SearchResult, search_provider};
 use serde::Deserialize;
 use ui::html::escape;
 
 use crate::security::ComboboxOption;
 use crate::security::exchanges::exchange_name_for;
-use crate::security::search;
 
-/// The combobox's search: Sure's `securities#index`.
+/// The combobox's search: Sure's `securities#index`, which searches providers only.
 pub fn routes() -> Router<AppState> {
     Router::new().route("/securities", get(index))
 }
@@ -38,8 +39,16 @@ async fn index(
     Query(params): Query<SearchParams>,
 ) -> Result<Response, kernel::AppError> {
     let country = params.country_code.as_deref().filter(|c| !c.is_empty());
-    let rows = search::search_local(&state.db, params.q.as_deref().unwrap_or(""), country).await?;
-    let options: Vec<ComboboxOption> = rows.iter().map(to_combobox_option).collect();
+    let providers = Providers::from_settings(&state.db).await?;
+    let results = search_provider(
+        &state.db,
+        &providers,
+        params.q.as_deref().unwrap_or(""),
+        country,
+        None,
+    )
+    .await?;
+    let options: Vec<ComboboxOption> = results.iter().map(to_combobox_option).collect();
     let stream = async_combobox_options(params.for_id.as_deref().unwrap_or(""), &options);
     Ok((
         [(
@@ -51,18 +60,17 @@ async fn index(
         .into_response())
 }
 
-/// `Security#to_combobox_option`. The provider-only fields (the search's currency and ISIN) stay
-/// empty for a local row.
-fn to_combobox_option(row: &Row) -> ComboboxOption {
+/// `Security#to_combobox_option` for a search result.
+fn to_combobox_option(result: &SearchResult) -> ComboboxOption {
     ComboboxOption {
-        symbol: Some(row.ticker.clone()),
-        name: row.name.clone(),
-        logo_url: row.logo_url.clone(),
-        exchange_operating_mic: row.exchange_operating_mic.clone(),
-        country_code: row.country_code.clone(),
-        price_provider: row.price_provider.clone(),
-        currency: None,
-        isin: None,
+        symbol: Some(result.ticker.clone()),
+        name: result.name.clone(),
+        logo_url: result.logo_url.clone(),
+        exchange_operating_mic: result.exchange_operating_mic.clone(),
+        country_code: result.country_code.clone(),
+        price_provider: result.price_provider.clone(),
+        currency: result.currency.clone(),
+        isin: result.isin.clone(),
     }
 }
 

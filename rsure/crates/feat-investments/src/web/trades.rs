@@ -35,7 +35,7 @@ use uuid::Uuid;
 
 use crate::security;
 use crate::trade::conversion::{self, ConvertInput, ConvertOutcome};
-use crate::trade::create_form::resolve_offline;
+use crate::trade::create_form::resolve_with_providers;
 use crate::trade::entry_writes::{self, TradeEntryState, WriteError};
 use crate::trade::{self, TradeRecord, create_form};
 
@@ -518,7 +518,6 @@ async fn create(
         ticker: present(&fields, "model[ticker]").map(str::to_string),
         manual_ticker: present(&fields, "model[manual_ticker]").map(str::to_string),
         transfer_account_id,
-        country: current.family.country.clone(),
     };
     match create_form::create(&state, current.family.id, input).await {
         Ok(create_form::Outcome::Created(_)) => {
@@ -1462,7 +1461,7 @@ async fn resolve_conversion_security(
 }
 
 /// The ticker branch of the resolution: a combobox pick (`SYMBOL|MIC|provider`) or a typed ticker,
-/// resolved offline on the exchange the form gives.
+/// resolved on the exchange the form gives, as Sure's `resolve_security_for_conversion` does.
 async fn resolve_typed_security(
     db: &Db,
     fields: &[(String, String)],
@@ -1480,10 +1479,14 @@ async fn resolve_typed_security(
             return Ok(Err("enter_ticker"));
         };
         let mic = parsed.exchange_operating_mic.as_deref().or(exchange);
-        return resolve_offline(db, ticker, mic, country).await.map(Ok);
+        return resolve_with_providers(db, ticker, mic, country, parsed.price_provider.as_deref())
+            .await
+            .map(Ok);
     }
     if let Some(custom) = present(fields, "custom_ticker") {
-        return resolve_offline(db, custom, exchange, country).await.map(Ok);
+        return resolve_with_providers(db, custom, exchange, country, None)
+            .await
+            .map(Ok);
     }
     Ok(Err("enter_ticker"))
 }

@@ -3,18 +3,20 @@
 //! A deposit or withdrawal that names a transfer account books a transfer, an unlinked one a
 //! transaction.
 //!
-//! A security is looked up on the exchange the combobox names, or created offline when no listed
-//! one matches. Provider lookups are not ported (WS-30), so the offline path is the only one.
+//! A security is resolved as `Trade::CreateForm#security` does: `Security::Resolver` on the
+//! exchange and price provider the combobox names, which may search the providers.
 
 use chrono::NaiveDate;
 use feat_transfers::creator::{Creator, CreatorError};
 use kernel::db::Db;
 use kernel::i18n::t;
 use kernel::models::Security as SecurityRow;
+use market_data::provider::Providers;
+use market_data::resolver::Resolver;
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
-use crate::security::{self, NewSecurity};
+use crate::security;
 use crate::trade::build_name;
 use crate::trade::entry_writes::{self, NewTradeEntry, NewTransactionEntry, WriteError};
 
@@ -33,8 +35,6 @@ pub struct CreateInput {
     pub ticker: Option<String>,
     pub manual_ticker: Option<String>,
     pub transfer_account_id: Option<Uuid>,
-    /// The family's country, which narrows the security lookup.
-    pub country: Option<String>,
 }
 
 /// `Trade::CreateForm::SECURITY_TRADE_LABELS`.
@@ -161,50 +161,51 @@ async fn resolve_security(
     state: &kernel::AppState,
     input: &CreateInput,
 ) -> Result<Option<SecurityRow>, WriteError> {
-    let (ticker, mic) = match input.ticker.as_deref().filter(|t| !t.trim().is_empty()) {
-        Some(combobox) => {
-            let parsed = security::parse_combobox_id(combobox);
-            (
-                parsed.ticker.unwrap_or_default(),
-                parsed.exchange_operating_mic,
-            )
-        }
-        None => (input.manual_ticker.clone().unwrap_or_default(), None),
-    };
+    let (ticker, mic, price_provider) =
+        match input.ticker.as_deref().filter(|t| !t.trim().is_empty()) {
+            Some(combobox) => {
+                let parsed = security::parse_combobox_id(combobox);
+                (
+                    parsed.ticker.unwrap_or_default(),
+                    parsed.exchange_operating_mic,
+                    parsed.price_provider,
+                )
+            }
+            None => (input.manual_ticker.clone().unwrap_or_default(), None, None),
+        };
     let ticker = ticker.trim().to_string();
     if ticker.is_empty() {
         return Ok(None);
     }
-    resolve_offline(&state.db, &ticker, mic.as_deref(), input.country.as_deref())
-        .await
-        .map(Some)
-}
-
-/// `Security::Resolver#resolve` with no providers: the listed security on the venue, or an offline
-/// one created for it.
-pub async fn resolve_offline(
-    db: &Db,
-    ticker: &str,
-    mic: Option<&str>,
-    country: Option<&str>,
-) -> Result<SecurityRow, WriteError> {
-    if let Some(found) =
-        security::find_by_ticker_and_exchange(db, ticker, mic, country, false).await?
-    {
-        return Ok(found);
-    }
-    security::create(
-        db,
-        NewSecurity {
-            ticker: ticker.to_string(),
-            name: None,
-            exchange_operating_mic: mic.map(str::to_string),
-            kind: None,
-            offline: true,
-        },
+    resolve_with_providers(
+        &state.db,
+        &ticker,
+        mic.as_deref(),
+        None,
+        price_provider.as_deref(),
     )
     .await
-    .map_err(|error| WriteError::Other(format!("{error:?}")))
+    .map(Some)
+}
+
+/// `Security::Resolver.new(ticker, exchange_operating_mic:, country_code:, price_provider:).resolve`
+/// with the providers the settings give. The trade form passes no country, as Sure's
+/// `Trade::CreateForm` does; the transaction conversion passes the family's.
+pub async fn resolve_with_providers(
+    db: &Db,
+    ticker: &str,
+    exchange_operating_mic: Option<&str>,
+    country: Option<&str>,
+    price_provider: Option<&str>,
+) -> Result<SecurityRow, WriteError> {
+    let providers = Providers::from_settings(db)
+        .await
+        .map_err(|error| WriteError::Other(error.to_string()))?;
+    Resolver::new(ticker, exchange_operating_mic, country, price_provider)
+        .map_err(|error| WriteError::Other(error.to_string()))?
+        .resolve(db, &providers)
+        .await
+        .map_err(|error| WriteError::Other(error.to_string()))
 }
 
 /// The security an interest or fee is booked on: the ticker when one was given, else the account's

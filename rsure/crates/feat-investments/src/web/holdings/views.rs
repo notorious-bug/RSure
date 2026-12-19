@@ -501,15 +501,81 @@ fn section(title: &str, content: &str) -> String {
         .0
 }
 
+/// The current price cell's content: the quote in the holding's currency, or unknown.
+pub(crate) fn current_price_html(view: &Drawer) -> String {
+    match view.current_quote.as_ref() {
+        Some(quote) => current_price_with_quote(Some(quote), view.current_converted.as_ref())
+            .unwrap_or_else(|| escape(&t("holdings.show.unknown"))),
+        None => escape(&t("holdings.show.unknown")),
+    }
+}
+
+/// `holdings/_market_data`: the last price update and the refresh button, which asks the provider
+/// for the security's recent prices. A provider error is shown under the update time.
+pub(crate) fn market_data_section(view: &Drawer, provider_error: Option<&str>) -> String {
+    let holding_id = view.holding.row.id;
+    let section_id = dom_id("market_data_section", "holding", holding_id);
+    let last_update = match view.last_price_updated {
+        Some(date) => escape(&kernel::i18n::l_date(date, "long")),
+        None => escape(&t("holdings.show.never")),
+    };
+    let error = provider_error
+        .map(|error| {
+            format!(
+                "<p class=\"text-xs text-destructive\">{}</p>",
+                escape(error)
+            )
+        })
+        .unwrap_or_default();
+    let button = Button::new()
+        .text(&t("holdings.show.market_data_sync_button"))
+        .variant("secondary")
+        .href(&format!("/holdings/{holding_id}/sync_prices"))
+        .method("post")
+        .render()
+        .0;
+    format!(
+        "<div id=\"{section_id}\" class=\"flex items-center justify-between gap-2 p-3 border-b border-tertiary\">\
+         <div class=\"text-sm space-y-1\"><h4 class=\"text-primary\">{label}</h4>\
+         <p class=\"text-secondary\">{update_label}: {last_update}</p>{error}</div>{button}</div>",
+        label = escape(&t("holdings.show.market_data_label")),
+        update_label = escape(&t("holdings.show.last_price_update")),
+    )
+}
+
+/// `holdings/sync_prices.turbo_stream`: the price cell (unless the sync failed) and the market data
+/// section, replaced in the open drawer.
+pub(crate) fn sync_prices_stream(view: &Drawer, provider_error: Option<&str>) -> String {
+    let mut stream = String::new();
+    if provider_error.is_none() {
+        let price_id = dom_id("current_market_price", "holding", view.holding.row.id);
+        stream.push_str(&turbo_replace(
+            &price_id,
+            &format!(
+                "<dd id=\"{price_id}\" class=\"text-primary\">{}</dd>",
+                current_price_html(view)
+            ),
+        ));
+    }
+    let section_id = dom_id("market_data_section", "holding", view.holding.row.id);
+    stream.push_str(&turbo_replace(
+        &section_id,
+        &market_data_section(view, provider_error),
+    ));
+    stream
+}
+
+fn turbo_replace(target: &str, template: &str) -> String {
+    format!(
+        "<turbo-stream action=\"replace\" target=\"{target}\"><template>{template}</template></turbo-stream>"
+    )
+}
+
 fn overview(view: &Drawer) -> String {
     let holding = &view.holding;
     let ticker = view.security.ticker.clone();
     let unknown = escape(&t("holdings.show.unknown"));
-    let price = match view.current_quote.as_ref() {
-        Some(quote) => current_price_with_quote(Some(quote), view.current_converted.as_ref())
-            .unwrap_or_else(|| unknown.clone()),
-        None => unknown.clone(),
-    };
+    let price = current_price_html(view);
     let weight = match view.weight {
         Some(weight) => escape(&percent(weight, 2)),
         None => unknown.clone(),
@@ -592,6 +658,10 @@ fn overview(view: &Drawer) -> String {
         &weight,
         None,
     ));
+    // Sure shows the market data row only for a security a provider can price.
+    if !view.security.offline {
+        rows.push_str(&market_data_section(view, None));
+    }
     rows.push_str(&format!(
         "<div data-controller=\"drawer-cost-basis\"><div class=\"flex items-center justify-between text-sm\">\
          <dt class=\"text-secondary\">{label}</dt><dd class=\"text-primary flex items-center gap-1\">{avg_cost}{lock}{source}\
