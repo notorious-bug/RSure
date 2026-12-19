@@ -81,6 +81,11 @@ fn weight_bars(value: &Value, color: &str) -> String {
     html
 }
 
+/// The return column's color, checked the way `safe_color` checks a trend's.
+fn safe_return_color(row: &Value) -> String {
+    safe_color(&serde_json::json!({ "color": row.get("return_color").cloned().unwrap_or(Value::Null) }))
+}
+
 fn investment_summary(section: &DashboardSectionData) -> Html {
     use ui::ds::table::{Column, Table};
     let p = &section.payload;
@@ -98,12 +103,25 @@ fn investment_summary(section: &DashboardSectionData) -> Html {
     if !holdings.is_empty() {
         let table = Table::new(holdings).inset().label(&t("pages.dashboard.investment_summary.top_holdings_label"))
             .column(Column::new(&t("pages.dashboard.investment_summary.holding"), |v: &Value, _| {
-                Html::raw(format!("<div class=\"flex items-center gap-3\"><div class=\"w-8 h-8 shrink-0 rounded-full bg-container-inset flex items-center justify-center text-xs font-medium text-secondary\">{}</div><div class=\"max-w-32\"><p class=\"font-medium truncate\">{}</p><p class=\"text-xs text-secondary\">{}</p></div></div>",
-                    field(v, "initials"), field(v, "ticker"), field(v, "name")))
+                Html::raw(format!("<div class=\"flex items-center gap-3\"><div class=\"w-8 h-8 shrink-0 rounded-full bg-container-inset flex items-center justify-center text-xs font-medium text-secondary\">{}</div><div class=\"max-w-32\"><p class=\"font-medium truncate\">{}</p><p class=\"text-xs text-secondary\">{} <span class=\"@md:hidden whitespace-nowrap privacy-sensitive\">· <span class=\"sr-only\">{}</span> {}</span></p></div></div>",
+                    field(v, "initials"), field(v, "ticker"), field(v, "name"),
+                    escape(&t("pages.dashboard.investment_summary.weight")), field(v, "weight")))
             }).row_header())
             .column(Column::new(&t("pages.dashboard.investment_summary.weight"), |v: &Value, _| Html::text(text_field(v, "weight"))).numeric().hide_below("md").class("font-medium text-secondary privacy-sensitive"))
-            .column(Column::new(&t("pages.dashboard.investment_summary.value"), |v: &Value, _| Html::raw(text_field(v, "value"))).numeric().class("font-medium privacy-sensitive"))
-            .column(Column::new(&t("pages.dashboard.investment_summary.return"), |v: &Value, _| Html::text(text_field(v, "return_percent"))).numeric().hide_below("md"));
+            .column(Column::new(&t("pages.dashboard.investment_summary.value"), |v: &Value, _| {
+                let trend = match v.get("return_percent").and_then(Value::as_str) {
+                    Some(percent) => format!("<span style=\"color: {}\">{}</span>", safe_return_color(v), escape(percent)),
+                    None => "<span class=\"text-secondary\">-</span>".to_owned(),
+                };
+                Html::raw(format!("{}<p class=\"@md:hidden text-xs\"><span class=\"sr-only\">{}</span> {trend}</p>",
+                    text_field(v, "value"), escape(&t("pages.dashboard.investment_summary.return"))))
+            }).numeric().class("font-medium privacy-sensitive"))
+            .column(Column::new(&t("pages.dashboard.investment_summary.return"), |v: &Value, _| {
+                match v.get("return_percent").and_then(Value::as_str) {
+                    Some(percent) => Html::raw(format!("<span class=\"privacy-sensitive\" style=\"color: {}\">{}</span>", safe_return_color(v), escape(percent))),
+                    None => Html::raw("<span class=\"text-secondary\">-</span>"),
+                }
+            }).numeric().hide_below("md"));
         html.push_str(&format!("<div class=\"@container mx-4\">{}</div>", table.render().0));
     }
     if let Some(activity) = p.get("activity").filter(|v| !v.is_null()) {
@@ -139,11 +157,11 @@ fn widget_month_controls(p: &Value, dashboard: &DashboardData, month_key: &str, 
         html.push_str(&format!("<details class=\"relative\"><summary class=\"cursor-pointer text-sm rounded-lg border border-secondary px-3 py-2\">{}</summary><form action=\"/\" method=\"get\" data-turbo-frame=\"dashboard_sections\" data-turbo-action=\"advance\" class=\"absolute right-0 z-10 bg-container border border-primary rounded-lg p-3 w-56\">", escape(&t(&format!("pages.dashboard.{prefix}.filter_accounts_all")))));
         let name = if prefix == "cashflow_donut" { "cashflow_account_ids".to_owned() } else { format!("{prefix}_account_ids") };
         for (key, value) in &dashboard.query_params {
-            if key != &name && key != &format!("{name}[]") {
+            if key != &name && key != &format!("{name}[]") && key != month_key {
                 html.push_str(&format!("<input type=\"hidden\" name=\"{}\" value=\"{}\">", escape(key), escape(value)));
             }
         }
-        html.push_str(&format!("<input type=\"hidden\" name=\"{}\" value=\"{}\">", escape(month_key), escape(&month)));
+        html.push_str(&format!("<input type=\"hidden\" name=\"{}\" value=\"{}\">", escape(month_key), field(&p["period"], "start_date")));
         let ids = items(p, "account_ids");
         for account in options {
             let id = text_field(&account, "id");

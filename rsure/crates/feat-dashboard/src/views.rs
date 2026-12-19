@@ -117,8 +117,19 @@ fn dashboard_page_header(data: &DashboardData) -> Html {
     let mut controls = String::new();
     if data.has_accounts {
         if data.customizing {
+            let view_params: Vec<(String, String)> = data
+                .query_params
+                .iter()
+                .filter(|(key, _)| {
+                    !matches!(
+                        key.as_str(),
+                        "customize" | "hidden_section" | "shown_section"
+                    )
+                })
+                .cloned()
+                .collect();
             controls.push_str(&link(
-                "/",
+                &query_url("/", &view_params, None),
                 &t("pages.dashboard.customize.done"),
                 "check",
                 "outline",
