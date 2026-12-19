@@ -1231,3 +1231,134 @@ async fn a_provider_loan_is_left_alone() {
 
     assert!(replay_loan(&db, &loan, account, today()).await.is_none());
 }
+
+/// Sure: test/models/loan/principal_payments_test.rb: "a reconciliation after an early payment takes the days after it out of that payment's interest"
+#[tokio::test]
+async fn a_reconciliation_after_an_early_payment_takes_the_days_after_it_out_of_that_payments_interest()
+ {
+    let db = fixture_db().await;
+    let attrs = LoanAttrs {
+        term_months: Some(12),
+        initial_balance: Some(dec("12000")),
+        ..LoanAttrs::ledger_defaults()
+    };
+    let account = create_loan_account(
+        &db,
+        "USD",
+        &[
+            opening_anchor(opening_date(), dec("12000")),
+            txn(date(2026, 2, 1), dec("-1066.19")),
+            txn(date(2026, 3, 1), dec("-1066.19")),
+            txn(date(2026, 3, 10), dec("-500")),
+            reconciliation(date(2026, 3, 16), dec("9000")),
+            txn(date(2026, 4, 1), dec("-1066.19")),
+        ],
+        &attrs,
+    )
+    .await;
+
+    let payments = principal_payments(&db, account).await;
+
+    // The payment after the grace days pays March's 100.98 in advance. The reconciliation charges
+    // 16 March to 1 April again on 9,000, so the payment keeps only the 15 30/360 days before it
+    // on 10,098.16.
+    let early = change_on(&payments, date(2026, 3, 10));
+    assert_eq!(dec("50.49"), early.interest_paid);
+    assert_eq!(dec("449.51"), early.principal_paid);
+    let april = change_on(&payments, date(2026, 4, 1));
+    assert_eq!(dec("45"), april.interest_paid);
+    assert_eq!(dec("1021.19"), april.principal_paid);
+}
+
+/// Sure: test/models/loan/principal_payments_test.rb: "an early payment below the period's charge still keeps the days before a reconciliation"
+#[tokio::test]
+async fn an_early_payment_below_the_periods_charge_still_keeps_the_days_before_a_reconciliation() {
+    let db = fixture_db().await;
+    let attrs = LoanAttrs {
+        term_months: Some(12),
+        initial_balance: Some(dec("12000")),
+        ..LoanAttrs::ledger_defaults()
+    };
+    let account = create_loan_account(
+        &db,
+        "USD",
+        &[
+            opening_anchor(opening_date(), dec("12000")),
+            txn(date(2026, 2, 1), dec("-1066.19")),
+            txn(date(2026, 3, 1), dec("-1066.19")),
+            txn(date(2026, 3, 10), dec("-80")),
+            reconciliation(date(2026, 3, 16), dec("9000")),
+        ],
+        &attrs,
+    )
+    .await;
+
+    let payments = principal_payments(&db, account).await;
+    let change = change_on(&payments, date(2026, 3, 10));
+
+    assert_eq!(
+        dec("50.49"),
+        change.interest_paid,
+        "the payment keeps the days before the reconciliation"
+    );
+    assert_eq!(dec("29.51"), change.principal_paid);
+}
+
+/// Sure: test/models/loan/principal_payments_test.rb: "a principal-only transfer before a reconciliation keeps its principal"
+#[tokio::test]
+async fn a_principal_only_transfer_before_a_reconciliation_keeps_its_principal() {
+    let db = fixture_db().await;
+    let attrs = LoanAttrs {
+        term_months: Some(12),
+        initial_balance: Some(dec("12000")),
+        principal_only_transfers: true,
+        ..LoanAttrs::ledger_defaults()
+    };
+    let account = create_loan_account(
+        &db,
+        "USD",
+        &[
+            opening_anchor(opening_date(), dec("12000")),
+            reconciliation(date(2026, 1, 16), dec("11000")),
+        ],
+        &attrs,
+    )
+    .await;
+    create_linked_loan_payment(&db, account, dec("500"), date(2026, 1, 10)).await;
+
+    let payments = principal_payments(&db, account).await;
+    let change = change_on(&payments, date(2026, 1, 10));
+
+    assert_eq!(dec("60"), change.interest_paid);
+    assert_eq!(dec("500"), change.principal_paid);
+}
+
+/// Sure: test/models/loan/principal_payments_test.rb: "a reconciliation after the last due date leaves the interest of a late payment alone"
+#[tokio::test]
+async fn a_reconciliation_after_the_last_due_date_leaves_the_interest_of_a_late_payment_alone() {
+    let db = fixture_db().await;
+    let attrs = LoanAttrs {
+        term_months: Some(12),
+        initial_balance: Some(dec("12000")),
+        ..LoanAttrs::ledger_defaults()
+    };
+    let account = create_loan_account(
+        &db,
+        "USD",
+        &[
+            opening_anchor(opening_date(), dec("12000")),
+            txn(date(2027, 1, 10), dec("-5000")),
+            reconciliation(date(2027, 1, 16), dec("8000")),
+        ],
+        &attrs,
+    )
+    .await;
+
+    let payments = principal_payments_on(&db, account, date(2027, 1, 20)).await;
+    let change = change_on(&payments, date(2027, 1, 10));
+
+    // Twelve unpaid periods of 120 each. No period is open after the last due date, so there is no
+    // early interest to give back.
+    assert_eq!(dec("1440"), change.interest_paid);
+    assert_eq!(dec("3560"), change.principal_paid);
+}

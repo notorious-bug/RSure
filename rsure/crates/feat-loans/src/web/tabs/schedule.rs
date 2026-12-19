@@ -103,8 +103,8 @@ pub async fn render_partial(
     };
 
     Ok(format!(
-        "<div class=\"space-y-4\">\
-         <div class=\"grid grid-cols-2 md:grid-cols-4 gap-2\">{cards}</div>\
+        "<div class=\"@container space-y-4\">\
+         <div class=\"grid grid-cols-1 gap-2 wrap-anywhere @lg:grid-cols-2 @4xl:grid-cols-4\">{cards}</div>\
          <p class=\"text-sm text-secondary\">{description}</p>\
          {variable_notice}\
          {table}\

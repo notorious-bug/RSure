@@ -175,11 +175,30 @@ fn overview(loan: &Loan, as_of: NaiveDate, paid: Option<&PaidBreakdown>) -> Stri
             "loans.tabs.overview.leverage_multiple",
             &[("ratio", &format!("{ratio:.1}") as &dyn std::fmt::Display)],
         );
+        // Loan-to-value rides on the same down payment, so it shares this card.
+        let loan_to_value = loan.loan_to_value_percentage().map(|percentage| {
+            let text = t_with(
+                "loans.tabs.overview.loan_to_value",
+                &[(
+                    "percentage",
+                    &number_to_percentage(
+                        Decimal::from_f64_retain(percentage).unwrap_or_default(),
+                        1,
+                        false,
+                    ) as &dyn std::fmt::Display,
+                )],
+            );
+            format!(
+                "<span class=\"block text-sm text-secondary\">{}</span>",
+                escape(&text)
+            )
+        });
         let content = format!(
-            "<span class=\"{}\">{} <span class=\"text-sm\">{}</span></span>",
+            "<span class=\"{}\">{} <span class=\"text-sm\">{}</span></span>{}",
             loan_leverage_band_class(band),
             escape(&multiple),
             escape(&t(&format!("loans.tabs.overview.leverage_band_{band_key}"))),
+            loan_to_value.unwrap_or_default(),
         );
         cards.push_str(&summary_card(&t("loans.tabs.overview.leverage"), &content));
     }
@@ -193,7 +212,9 @@ fn overview(loan: &Loan, as_of: NaiveDate, paid: Option<&PaidBreakdown>) -> Stri
         .0;
 
     format!(
-        "<div class=\"grid grid-cols-3 gap-2\">{cards}</div>\
+        "<div class=\"@container\">\
+         <div class=\"grid grid-cols-1 gap-2 @lg:grid-cols-2 @3xl:grid-cols-3 wrap-anywhere\">{cards}</div>\
+         </div>\
          {progress}\
          <div class=\"flex justify-center py-8\">{edit}</div>",
         progress = repayment_progress::render(loan, as_of, paid),

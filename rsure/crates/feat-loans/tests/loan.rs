@@ -849,3 +849,66 @@ async fn a_balance_input_change_ignores_a_cancel_requested_sync() {
     assert_eq!(sync_count(&db, account_id).await, before + 1);
     assert!(!full_resync_requested(&db, sync).await);
 }
+
+fn with_balance(loan: &Loan, balance: Option<Decimal>) -> Loan {
+    let mut loan = loan.clone();
+    loan.account.as_mut().expect("an account").balance = balance;
+    loan
+}
+
+/// Sure: test/models/loan_test.rb: "loan-to-value is today's balance over the purchase price"
+#[tokio::test]
+async fn loan_to_value_is_todays_balance_over_the_purchase_price() {
+    let db = fixture_db().await;
+    let mut loan = build_loan_account(&db, dec("80000"), Some(dec("20000"))).await;
+    loan.initial_balance = Some(dec("80000"));
+
+    let value = |loan: &Loan| loan.loan_to_value_percentage().expect("a loan-to-value");
+    assert!((value(&loan) - 80.0).abs() <= 0.001);
+    assert!((value(&with_balance(&loan, Some(dec("60000")))) - 60.0).abs() <= 0.001);
+    assert_eq!(
+        value(&with_balance(&loan, Some(dec("-50")))),
+        0.0,
+        "an overpaid loan owes nothing against the price"
+    );
+}
+
+/// Sure: test/models/loan_test.rb: "loan-to-value is unknown, not zero, without a balance"
+#[tokio::test]
+async fn loan_to_value_is_unknown_not_zero_without_a_balance() {
+    let db = fixture_db().await;
+    let mut loan = build_loan_account(&db, dec("80000"), Some(dec("20000"))).await;
+    loan.initial_balance = Some(dec("80000"));
+
+    assert_eq!(with_balance(&loan, None).loan_to_value_percentage(), None);
+}
+
+/// Sure: test/models/loan_test.rb: "loan-to-value needs a down payment and an amount borrowed"
+#[tokio::test]
+async fn loan_to_value_needs_a_down_payment_and_an_amount_borrowed() {
+    let db = fixture_db().await;
+    let mut loan = build_loan_account(&db, dec("80000"), None).await;
+    loan.initial_balance = Some(dec("80000"));
+    assert_eq!(loan.loan_to_value_percentage(), None);
+
+    loan.down_payment = Some(dec("0"));
+    assert_eq!(
+        loan.loan_to_value_percentage(),
+        None,
+        "zero is not a deposit either"
+    );
+
+    loan.down_payment = Some(dec("20000"));
+    loan.initial_balance = Some(dec("-500000"));
+    assert_eq!(loan.loan_to_value_percentage(), None);
+}
+
+/// Sure: test/models/loan_test.rb: "loan-to-value does not take the first valuation for the amount borrowed"
+#[tokio::test]
+async fn loan_to_value_does_not_take_the_first_valuation_for_the_amount_borrowed() {
+    let db = fixture_db().await;
+    let loan = build_loan_account(&db, dec("60000"), Some(dec("20000"))).await;
+
+    assert!(loan.initial_leverage_ratio().is_some());
+    assert_eq!(loan.loan_to_value_percentage(), None);
+}

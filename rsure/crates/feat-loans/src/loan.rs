@@ -480,6 +480,20 @@ impl Loan {
         Some(to_f64(borrowed) / to_f64(down_payment))
     }
 
+    /// Sure's `Loan#loan_to_value_percentage`: today's balance as a percentage of what the asset
+    /// cost, the amount borrowed plus the deposit. That is the purchase price, not today's value: a
+    /// loan carries no link to the property it financed. `None` without a deposit, and without a
+    /// balance, since an unknown balance is not a loan paid off. Reads the recorded principal, not
+    /// `original_balance`, whose fallback to the first valuation can be a part-repaid balance.
+    pub fn loan_to_value_percentage(&self) -> Option<f64> {
+        let down_payment = self.down_payment.filter(|amount| *amount > Decimal::ZERO)?;
+        let initial_balance = self
+            .initial_balance
+            .filter(|amount| *amount > Decimal::ZERO)?;
+        let balance = self.account.as_ref()?.balance?;
+        Some(to_f64(balance.max(Decimal::ZERO)) / to_f64(initial_balance + down_payment) * 100.0)
+    }
+
     /// Sure's `Loan#leverage_band`: the first band whose inclusive range holds the ratio.
     pub fn leverage_band(&self) -> Option<LeverageBand> {
         let ratio = self.initial_leverage_ratio()?;
