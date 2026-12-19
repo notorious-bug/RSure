@@ -11,10 +11,13 @@ use kernel::auth::flash::{self, Flash};
 use kernel::auth::{CurrentUser, cookie_key};
 use kernel::models::{AccountableType, User};
 use serde_json::Value;
-use ui::i18n::{t, t_with};
+use ui::i18n::t;
 use uuid::Uuid;
 
 use crate::accounts;
+use crate::credit_card_form::CardFormValues;
+use crate::credit_card_input::{RawCard, StoredCard};
+use crate::credit_card_statement::DAY_COUNT_BASES;
 use crate::decimal_input;
 use crate::forms::{self, FormValues};
 use crate::index;
@@ -108,7 +111,55 @@ pub fn values_from(fields: &Fields) -> FormValues {
         // The investments crate sets its own fields on the values it re-renders.
         investment: None,
         loan_section: None,
+        card: submitted_card(fields),
     }
+}
+
+/// The card fields as submitted, or `None` when the submit carries none of them.
+fn submitted_card(fields: &Fields) -> Option<CardFormValues> {
+    const NAMES: [&str; 14] = [
+        "available_credit",
+        "credit_limit",
+        "minimum_payment",
+        "minimum_payment_percent",
+        "minimum_payment_floor",
+        "apr",
+        "intro_apr_expires_on",
+        "after_intro_apr",
+        "annual_fee",
+        "expiration_date",
+        "statement_close_day",
+        "due_day",
+        "due_days_after_close",
+        "day_count_convention",
+    ];
+    NAMES
+        .iter()
+        .any(|name| accountable_field(fields, name).is_some())
+        .then(|| {
+            let text = |name: &str| {
+                accountable_field(fields, name)
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            CardFormValues {
+                available_credit: text("available_credit"),
+                credit_limit: text("credit_limit"),
+                minimum_payment: text("minimum_payment"),
+                minimum_payment_percent: text("minimum_payment_percent"),
+                minimum_payment_floor: text("minimum_payment_floor"),
+                apr: text("apr"),
+                intro_apr_saved: !text("intro_apr_expires_on").is_empty(),
+                intro_apr_expires_on: text("intro_apr_expires_on"),
+                after_intro_apr: text("after_intro_apr"),
+                annual_fee: text("annual_fee"),
+                expiration_date: text("expiration_date"),
+                statement_close_day: text("statement_close_day"),
+                due_day: text("due_day"),
+                due_days_after_close: text("due_days_after_close"),
+                day_count_convention: text("day_count_convention"),
+            }
+        })
 }
 
 /// `account[accountable_attributes][<name>]`, the properties' own fields.
@@ -158,48 +209,36 @@ fn purchase_edit(fields: &Fields) -> PurchaseEdit {
     }
 }
 
-fn credit_card_columns(fields: &Fields) -> CreditCardColumns {
-    CreditCardColumns {
-        available_credit: decimal_field(fields, "available_credit"),
-        minimum_payment: decimal_field(fields, "minimum_payment"),
-        apr: decimal_field(fields, "apr"),
-        expiration_date: date_field(fields, "expiration_date"),
-        annual_fee: decimal_field(fields, "annual_fee"),
-        statement_close_day: non_blank(accountable_field(fields, "statement_close_day"))
-            .and_then(|v| v.parse().ok()),
-        due_day: non_blank(accountable_field(fields, "due_day")).and_then(|v| v.parse().ok()),
+/// The submitted card fields, blank ones left out.
+fn raw_card(fields: &Fields) -> RawCard {
+    let get = |name: &str| non_blank(accountable_field(fields, name));
+    RawCard {
+        available_credit: get("available_credit"),
+        credit_limit: get("credit_limit"),
+        minimum_payment: get("minimum_payment"),
+        minimum_payment_percent: get("minimum_payment_percent"),
+        minimum_payment_floor: get("minimum_payment_floor"),
+        apr: get("apr"),
+        intro_apr_expires_on: get("intro_apr_expires_on"),
+        after_intro_apr: get("after_intro_apr"),
+        annual_fee: get("annual_fee"),
+        expiration_date: get("expiration_date"),
+        statement_close_day: get("statement_close_day"),
+        due_day: get("due_day"),
+        due_days_after_close: get("due_days_after_close"),
+        // Unlike the others, a blank interest basis is refused rather than cleared.
+        day_count_convention: accountable_field(fields, "day_count_convention")
+            .map(|value| value.trim().to_string()),
     }
 }
 
-/// The first submitted statement day the card refuses, as Sure's `CreditCard` validation words it:
-/// a day must be a whole number from 1 to 31 (blank is allowed).
-fn statement_day_error(fields: &Fields) -> Option<String> {
-    [
-        ("statement_close_day", "Statement close day"),
-        ("due_day", "Due day"),
-    ]
-    .into_iter()
-    .find_map(|(name, attribute)| {
-        let value = non_blank(accountable_field(fields, name))?;
-        numericality_error(&value).map(|message| service::full_message(attribute, &message))
-    })
-}
-
-/// The message Rails' numericality validation gives a day, or `None` when it is valid.
-fn numericality_error(value: &str) -> Option<String> {
-    match value.parse::<i32>() {
-        Ok(day) if day < 1 => Some(t_with(
-            "errors.messages.greater_than_or_equal_to",
-            &[("count", &1)],
-        )),
-        Ok(day) if day > 31 => Some(t_with(
-            "errors.messages.less_than_or_equal_to",
-            &[("count", &31)],
-        )),
-        Ok(_) => None,
-        Err(_) if value.parse::<f64>().is_ok() => Some(t("errors.messages.not_an_integer")),
-        Err(_) => Some(t("errors.messages.not_a_number")),
-    }
+/// A card's own columns from the submitted fields, or the first validation they fail.
+/// `previous` is the card as stored, for one being edited.
+fn credit_card_columns(
+    fields: &Fields,
+    previous: Option<&StoredCard>,
+) -> Result<CreditCardColumns, String> {
+    raw_card(fields).columns(previous)
 }
 
 /// The account from the submitted fields; `Err` names what is missing.
@@ -214,9 +253,10 @@ pub fn new_account(
         account_field(fields, "name"),
         account_field(fields, "balance").or(draft.then_some("0")),
     )?;
-    if let Some(message) = statement_day_error(fields) {
-        return Err(Invalid::StatementDay(message));
-    }
+    let credit_card = (kind == AccountableType::CreditCard)
+        .then(|| credit_card_columns(fields, None))
+        .transpose()
+        .map_err(Invalid::StatementDay)?;
     Ok(NewAccount {
         name,
         balance: if draft {
@@ -237,7 +277,7 @@ pub fn new_account(
         exclude_from_reports: account_field(fields, "exclude_from_reports") == Some("1"),
         property: (kind == AccountableType::Property).then(|| property_columns(fields)),
         vehicle: (kind == AccountableType::Vehicle).then(|| vehicle_columns(fields)),
-        credit_card: (kind == AccountableType::CreditCard).then(|| credit_card_columns(fields)),
+        credit_card,
         purchase_price: decimal_field(fields, "initial_balance")
             .filter(|_| kind == AccountableType::Vehicle),
     })
@@ -367,6 +407,10 @@ pub async fn new_of(
         opening_balance_date: service::default_opening_date(today).to_string(),
         // Sure's Property defaults its area unit to square feet.
         area_unit: "sqft".to_string(),
+        card: (kind == AccountableType::CreditCard).then(|| CardFormValues {
+            day_count_convention: DAY_COUNT_BASES[0].0.to_string(),
+            ..CardFormValues::default()
+        }),
         return_to: return_to::query_value(&query)
             .unwrap_or_default()
             .to_string(),
@@ -473,6 +517,7 @@ pub async fn stored_values(
             .purchase_date
             .map(|d| d.to_string())
             .unwrap_or_default(),
+        card: edit.card,
         return_to: return_to::query_value(query)
             .unwrap_or_default()
             .to_string(),
@@ -534,9 +579,15 @@ pub async fn write_update_with(
             return Ok(Written::Refused(error));
         }
     };
-    if let Some(message) = statement_day_error(fields) {
-        return Ok(Written::Refused(Invalid::StatementDay(message)));
-    }
+    let credit_card = if kind == AccountableType::CreditCard {
+        let previous = accounts::stored_card(&state.db, current.family.id, id).await?;
+        match credit_card_columns(fields, previous.as_ref()) {
+            Ok(columns) => Some(columns),
+            Err(message) => return Ok(Written::Refused(Invalid::StatementDay(message))),
+        }
+    } else {
+        None
+    };
     if non_blank(accountable_field(fields, "purchase_date"))
         .is_some_and(|date| chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").is_err())
     {
@@ -558,7 +609,7 @@ pub async fn write_update_with(
             columns: vehicle_columns(fields),
             purchase: purchase_edit(fields),
         }),
-        credit_card: (kind == AccountableType::CreditCard).then(|| credit_card_columns(fields)),
+        credit_card,
     };
     let today = current.family.local_date(Utc::now());
     match update::update_account_with(state, current.family.id, id, kind, today, edit, accountable)

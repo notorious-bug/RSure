@@ -163,3 +163,14 @@ Deliberately skipped, because the Rust side has no counterpart or the consumer i
 - `AUTO_MATCH_WINDOW_MAX_STEPS` override test (Ruby redefines a constant), and the importer's `restoring_from_export` flag (no data importer in Rust).
 - `Account::Syncer#apply_provider_balance_overrides` visibility (IBKR only).
 - Tag write race retry (Rails association specific); the Rust inserts now use `ON CONFLICT DO NOTHING`.
+
+### 10.1 Credit cards
+
+Ported with tests: statement cycle with uploaded statements (close-date tolerance, printed closing balances, due offset after close), daily-rate interest on a configurable day-count basis (actual/365 or actual/360), residual interest, grace period and statement gap, intro APR and its expiry, credit limit and utilisation, minimum payment (bank-reported, percentage with floor, shortfall warning), next-statement forecast, interest awaiting sync for linked cards, and the account form fields with Sure's validation messages and intro-rate normalisation. The overview tab shows the new cards and lines.
+
+Deliberately skipped:
+
+- Per-request memoisation of statement lookups (performance-only, and its Ruby count tests).
+- Upstream's Plaid processor changes: Plaid sync is not ported. The Rust code reads the `data_enrichments` minimum-payment rows and Plaid links when they exist.
+- A few Ruby test variants (cancelled or long-running syncs, some forecast and 60-day-offset paid variants); the covered behaviour has Rust equivalents.
+- The linked-card fallback date for the current anchor uses the `as_of` date instead of the real today.

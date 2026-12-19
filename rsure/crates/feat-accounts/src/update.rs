@@ -120,12 +120,20 @@ pub struct PurchaseEdit {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreditCardColumns {
     pub available_credit: Option<Decimal>,
+    pub credit_limit: Option<Decimal>,
     pub minimum_payment: Option<Decimal>,
+    pub minimum_payment_percent: Option<Decimal>,
+    pub minimum_payment_floor: Option<Decimal>,
     pub apr: Option<Decimal>,
+    pub intro_apr_expires_on: Option<NaiveDate>,
+    pub after_intro_apr: Option<Decimal>,
     pub expiration_date: Option<NaiveDate>,
     pub annual_fee: Option<Decimal>,
     pub statement_close_day: Option<i32>,
     pub due_day: Option<i32>,
+    pub due_days_after_close: Option<i32>,
+    /// `None` keeps the stored interest basis: the form did not send one.
+    pub day_count_convention: Option<String>,
 }
 
 /// Writes a property's own columns to the `properties` row `accountable_id`.
@@ -184,7 +192,9 @@ pub(crate) async fn write_credit_card_columns(
     sqlx::query(
         "UPDATE credit_cards SET available_credit = $2, minimum_payment = $3, apr = $4, \
              expiration_date = $5, annual_fee = $6, statement_close_day = $7, due_day = $8, \
-             updated_at = $9 \
+             credit_limit = $9, minimum_payment_percent = $10, minimum_payment_floor = $11, \
+             intro_apr_expires_on = $12, after_intro_apr = $13, due_days_after_close = $14, \
+             day_count_convention = COALESCE($15, day_count_convention), updated_at = $16 \
           WHERE id = $1",
     )
     .bind(accountable_id)
@@ -195,6 +205,13 @@ pub(crate) async fn write_credit_card_columns(
     .bind(columns.annual_fee)
     .bind(columns.statement_close_day)
     .bind(columns.due_day)
+    .bind(columns.credit_limit)
+    .bind(columns.minimum_payment_percent)
+    .bind(columns.minimum_payment_floor)
+    .bind(columns.intro_apr_expires_on)
+    .bind(columns.after_intro_apr)
+    .bind(columns.due_days_after_close)
+    .bind(columns.day_count_convention.as_deref())
     .bind(now)
     .execute(&mut **tx)
     .await?;

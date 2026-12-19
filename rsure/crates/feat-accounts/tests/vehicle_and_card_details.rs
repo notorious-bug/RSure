@@ -329,3 +329,212 @@ async fn a_statement_cycle_day_outside_the_month_is_rejected() {
             .unwrap();
     assert_eq!(close, None);
 }
+
+/// The `credit_cards` row id of the fixture card account, with the account id.
+async fn card_ids(app: &SignedIn) -> (Uuid, Uuid) {
+    let id = account_id(app, "Credit Card").await;
+    let accountable: Uuid = sqlx::query_scalar("SELECT accountable_id FROM accounts WHERE id = $1")
+        .bind(id)
+        .fetch_one(&*app.db)
+        .await
+        .unwrap();
+    (id, accountable)
+}
+
+/// The `PATCH` body for the fixture card with `fields` as its own attributes.
+fn card_body(accountable: Uuid, fields: &str) -> String {
+    format!(
+        "account[name]=Credit+Card&account[balance]=1000&account[currency]=USD\
+         &account[accountable_attributes][id]={accountable}{fields}"
+    )
+}
+
+#[tokio::test]
+async fn updating_a_credit_card_stores_its_limit_minimum_rule_intro_rate_and_due_offset() {
+    let app = SignedIn::new().await;
+    let (id, accountable) = card_ids(&app).await;
+    let attributes = "&account[accountable_attributes][credit_limit]=6000\
+         &account[accountable_attributes][minimum_payment_percent]=2\
+         &account[accountable_attributes][minimum_payment_floor]=20\
+         &account[accountable_attributes][apr]=0\
+         &account[accountable_attributes][intro_apr_expires_on]=2027-01-05\
+         &account[accountable_attributes][after_intro_apr]=22.9\
+         &account[accountable_attributes][day_count_convention]=actual_360\
+         &account[accountable_attributes][statement_close_day]=10\
+         &account[accountable_attributes][due_days_after_close]=21";
+
+    let response = app
+        .send(
+            Method::PATCH,
+            &format!("/credit_cards/{id}"),
+            &card_body(accountable, attributes),
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::FOUND);
+    let row = sqlx::query(
+        "SELECT credit_limit, minimum_payment_percent, minimum_payment_floor, apr, \
+                intro_apr_expires_on, after_intro_apr, day_count_convention, due_days_after_close \
+           FROM credit_cards WHERE id = $1",
+    )
+    .bind(accountable)
+    .fetch_one(&*app.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        row.get::<Option<Decimal>, _>("credit_limit"),
+        Some(Decimal::from(6000))
+    );
+    assert_eq!(
+        row.get::<Option<Decimal>, _>("minimum_payment_percent"),
+        Some(Decimal::from(2))
+    );
+    assert_eq!(
+        row.get::<Option<Decimal>, _>("minimum_payment_floor"),
+        Some(Decimal::from(20))
+    );
+    assert_eq!(row.get::<Option<Decimal>, _>("apr"), Some(Decimal::ZERO));
+    assert_eq!(
+        row.get::<Option<chrono::NaiveDate>, _>("intro_apr_expires_on"),
+        chrono::NaiveDate::from_ymd_opt(2027, 1, 5)
+    );
+    assert_eq!(
+        row.get::<Option<Decimal>, _>("after_intro_apr"),
+        Some("22.9".parse().unwrap())
+    );
+    assert_eq!(row.get::<String, _>("day_count_convention"), "actual_360");
+    assert_eq!(row.get::<Option<i32>, _>("due_days_after_close"), Some(21));
+}
+
+#[tokio::test]
+async fn clearing_the_intro_end_date_makes_the_rate_after_it_the_apr() {
+    let app = SignedIn::new().await;
+    let (id, accountable) = card_ids(&app).await;
+    sqlx::query(
+        "UPDATE credit_cards SET apr = 0, after_intro_apr = 22.9, intro_apr_expires_on = '2027-01-05' \
+          WHERE id = $1",
+    )
+    .bind(accountable)
+    .execute(&*app.db)
+    .await
+    .unwrap();
+
+    // The form sends the end date empty and the rate after the intro still filled.
+    let attributes = "&account[accountable_attributes][apr]=0\
+         &account[accountable_attributes][intro_apr_expires_on]=\
+         &account[accountable_attributes][after_intro_apr]=22.9";
+    let response = app
+        .send(
+            Method::PATCH,
+            &format!("/credit_cards/{id}"),
+            &card_body(accountable, attributes),
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::FOUND);
+    let (apr, after, ends): (Option<Decimal>, Option<Decimal>, Option<chrono::NaiveDate>) =
+        sqlx::query_as(
+            "SELECT apr, after_intro_apr, intro_apr_expires_on FROM credit_cards WHERE id = $1",
+        )
+        .bind(accountable)
+        .fetch_one(&*app.db)
+        .await
+        .unwrap();
+    assert_eq!(apr, Some("22.9".parse().unwrap()));
+    assert_eq!(after, None);
+    assert_eq!(ends, None);
+}
+
+#[tokio::test]
+async fn a_credit_card_refuses_a_limit_or_rate_it_cannot_hold_and_keeps_what_was_stored() {
+    let app = SignedIn::new().await;
+    let (id, accountable) = card_ids(&app).await;
+    let before: Option<Decimal> = sqlx::query_scalar("SELECT apr FROM credit_cards WHERE id = $1")
+        .bind(accountable)
+        .fetch_one(&*app.db)
+        .await
+        .unwrap();
+
+    for attributes in [
+        "&account[accountable_attributes][credit_limit]=-1&account[accountable_attributes][apr]=5",
+        "&account[accountable_attributes][due_days_after_close]=61&account[accountable_attributes][apr]=5",
+        "&account[accountable_attributes][intro_apr_expires_on]=2027-01-05&account[accountable_attributes][apr]=5",
+        "&account[accountable_attributes][day_count_convention]=30_360&account[accountable_attributes][apr]=5",
+    ] {
+        let response = app
+            .send(
+                Method::PATCH,
+                &format!("/credit_cards/{id}"),
+                &card_body(accountable, attributes),
+            )
+            .await;
+
+        assert_eq!(
+            response.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{attributes}"
+        );
+    }
+    let after: Option<Decimal> = sqlx::query_scalar("SELECT apr FROM credit_cards WHERE id = $1")
+        .bind(accountable)
+        .fetch_one(&*app.db)
+        .await
+        .unwrap();
+    assert_eq!(after, before);
+}
+
+#[tokio::test]
+async fn the_credit_card_form_shows_the_card_fields_with_their_stored_values() {
+    let app = SignedIn::new().await;
+    let (id, accountable) = card_ids(&app).await;
+    sqlx::query(
+        "UPDATE credit_cards SET credit_limit = 6000, minimum_payment_percent = 2, \
+             minimum_payment_floor = 20, apr = 0, after_intro_apr = 22.9, \
+             intro_apr_expires_on = '2027-01-05', day_count_convention = 'actual_360', \
+             due_days_after_close = 21, statement_close_day = 10 WHERE id = $1",
+    )
+    .bind(accountable)
+    .execute(&*app.db)
+    .await
+    .unwrap();
+
+    let response = app
+        .send(Method::GET, &format!("/credit_cards/{id}/edit"), "")
+        .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body(response).await;
+    for name in [
+        "credit_limit",
+        "minimum_payment_percent",
+        "minimum_payment_floor",
+        "intro_apr_expires_on",
+        "after_intro_apr",
+        "day_count_convention",
+        "due_days_after_close",
+        "statement_close_day",
+    ] {
+        assert!(
+            html.contains(&format!("account[accountable_attributes][{name}]")),
+            "the form has a {name} field"
+        );
+    }
+    assert!(html.contains("value=\"6000\""));
+    assert!(html.contains("value=\"2027-01-05\""));
+    assert!(html.contains("value=\"22.9\""));
+    // With an intro rate saved the APR field is the intro rate, and the basis is selected.
+    assert!(html.contains(&ui::i18n::t("credit_cards.form.intro_apr")));
+    assert!(html.contains("<option selected=\"selected\" value=\"actual_360\">"));
+}
+
+#[tokio::test]
+async fn the_new_credit_card_form_starts_on_the_actual_365_basis() {
+    let app = SignedIn::new().await;
+
+    let response = app.send(Method::GET, "/credit_cards/new", "").await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body(response).await;
+    assert!(html.contains("account[accountable_attributes][credit_limit]"));
+    assert!(html.contains("<option selected=\"selected\" value=\"actual_365\">"));
+}

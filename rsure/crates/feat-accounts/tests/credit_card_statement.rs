@@ -4,212 +4,9 @@
 
 mod common;
 
-use chrono::NaiveDate;
-use common::SignedIn;
-use engine_balances::calc::Strategy;
-use engine_balances::materializer::Materializer;
-use feat_accounts::credit_card_statement::{self as statement, Card, Status, Summary};
-use kernel::test_support::identify;
-use rust_decimal::Decimal;
-use std::str::FromStr;
+use common::card_book::{Book, date, dec, some};
+use feat_accounts::credit_card_statement::{self as statement, Card, Status};
 use uuid::Uuid;
-
-fn date(year: i32, month: u32, day: u32) -> NaiveDate {
-    NaiveDate::from_ymd_opt(year, month, day).unwrap()
-}
-
-fn dec(text: &str) -> Decimal {
-    Decimal::from_str(text).unwrap()
-}
-
-fn some(text: &str) -> Option<Decimal> {
-    Some(dec(text))
-}
-
-/// A card with its own account in the fixture family, and the entries and balance records a test
-/// adds to it. Sure's `statement_card` helper, with `today` as the family's date for the balances.
-struct Book {
-    app: SignedIn,
-    card: Card,
-    today: NaiveDate,
-}
-
-impl Book {
-    async fn new(
-        close: u32,
-        due: u32,
-        minimum: Option<&str>,
-        currency: &str,
-        today: NaiveDate,
-    ) -> Self {
-        let app = SignedIn::new().await;
-        let family = common::family_id();
-        let card_id = Uuid::new_v4();
-        let account = Uuid::new_v4();
-        sqlx::query(
-            "INSERT INTO credit_cards (id, statement_close_day, due_day, minimum_payment, apr, \
-                 available_credit, created_at, updated_at) \
-             VALUES ($1, $2, $3, $4, 18.99, 5000, now(), now())",
-        )
-        .bind(card_id)
-        .bind(close as i32)
-        .bind(due as i32)
-        .bind(minimum.map(dec))
-        .execute(&*app.db)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO accounts (id, family_id, owner_id, accountable_id, accountable_type, name, \
-                 currency, balance, cash_balance, status, created_at, updated_at) \
-             VALUES ($1, $2, (SELECT id FROM users WHERE family_id = $2 ORDER BY created_at LIMIT 1), \
-                 $3, 'CreditCard', 'Statement Cycle Card', $4, 0, 0, 'active', now(), now())",
-        )
-        .bind(account)
-        .bind(family)
-        .bind(card_id)
-        .bind(currency)
-        .execute(&*app.db)
-        .await
-        .unwrap();
-        let card = Card::load(&app.db, account, family).await.unwrap().unwrap();
-        Self { app, card, today }
-    }
-
-    /// The card's apr, when the test wants one other than the 18.99 the card is built with.
-    async fn set_apr(&self, apr: Option<&str>) {
-        sqlx::query(
-            "UPDATE credit_cards SET apr = $2 WHERE id = (SELECT accountable_id FROM accounts WHERE id = $1)",
-        )
-        .bind(self.card.account_id)
-        .bind(apr.map(dec))
-        .execute(&*self.app.db)
-        .await
-        .unwrap();
-    }
-
-    async fn set_minimum(&self, minimum: Option<&str>) {
-        sqlx::query(
-            "UPDATE credit_cards SET minimum_payment = $2 WHERE id = (SELECT accountable_id FROM accounts WHERE id = $1)",
-        )
-        .bind(self.card.account_id)
-        .bind(minimum.map(dec))
-        .execute(&*self.app.db)
-        .await
-        .unwrap();
-    }
-
-    /// Sure's `charge`: a transaction on the card (positive is a charge, negative a payment),
-    /// then the balance records are rebuilt. Returns the entry's id.
-    async fn charge(&self, on: NaiveDate, amount: &str) -> Uuid {
-        self.entry(on, amount, &self.card.currency, "Transaction")
-            .await
-    }
-
-    /// An entry in any currency, added without rebuilding the balances.
-    async fn entry(&self, on: NaiveDate, amount: &str, currency: &str, kind: &str) -> Uuid {
-        let entryable_id = Uuid::new_v4();
-        if kind == "Transaction" {
-            sqlx::query(
-                "INSERT INTO transactions (id, created_at, updated_at) VALUES ($1, now(), now())",
-            )
-            .bind(entryable_id)
-            .execute(&*self.app.db)
-            .await
-            .unwrap();
-        } else {
-            sqlx::query("INSERT INTO valuations (id, kind, created_at, updated_at) VALUES ($1, 'reconciliation', now(), now())")
-                .bind(entryable_id)
-                .execute(&*self.app.db)
-                .await
-                .unwrap();
-        }
-        let entry_id = Uuid::new_v4();
-        sqlx::query(
-            "INSERT INTO entries (id, account_id, amount, currency, date, name, entryable_type, \
-                 entryable_id, created_at, updated_at) \
-             VALUES ($1, $2, $3, $4, $5, 'Statement test entry', $6, $7, now(), now())",
-        )
-        .bind(entry_id)
-        .bind(self.card.account_id)
-        .bind(dec(amount))
-        .bind(currency)
-        .bind(on)
-        .bind(kind)
-        .bind(entryable_id)
-        .execute(&*self.app.db)
-        .await
-        .unwrap();
-        self.materialize().await;
-        entry_id
-    }
-
-    /// Sure's `balance_update`: a reconciliation that states the balance owed on that date.
-    async fn balance_update(&self, on: NaiveDate, balance: &str) {
-        self.entry(on, balance, &self.card.currency, "Valuation")
-            .await;
-    }
-
-    /// The balance records the account header and the statement read, as sync builds them.
-    async fn materialize(&self) {
-        Materializer::new(self.card.account_id, Strategy::Forward, self.today)
-            .materialize_balances(&self.app.db)
-            .await
-            .unwrap();
-    }
-
-    /// The statement as the card stands now, since a test may change its rates after it is built.
-    async fn summary(&self, as_of: NaiveDate) -> Summary {
-        let card = Card::load(&self.app.db, self.card.account_id, self.card.family_id)
-            .await
-            .unwrap()
-            .unwrap();
-        statement::summary(&self.app.db, &card, as_of)
-            .await
-            .unwrap()
-            .expect("the card has a statement cycle")
-    }
-
-    async fn last_close_balance(&self, as_of: NaiveDate) -> Option<Decimal> {
-        self.summary(as_of).await.balance
-    }
-
-    /// Sure's `scheduled_payment_series`: a recurring transfer into the card from the fixture
-    /// depository, with its occurrences.
-    async fn scheduled_series(&self, next_expected: NaiveDate, occurrences: &[NaiveDate]) -> Uuid {
-        let series = Uuid::new_v4();
-        sqlx::query(
-            "INSERT INTO recurring_transactions (id, family_id, account_id, destination_account_id, \
-                 name, amount, currency, status, bill_type, manual, dedup_scope, expected_day_of_month, \
-                 last_occurrence_date, next_expected_date, created_at, updated_at) \
-             VALUES ($1, $2, $3, $4, 'Card payment', 100, 'USD', 'active', 'transfer', true, $5, 1, \
-                 $6, $7, now(), now())",
-        )
-        .bind(series)
-        .bind(common::family_id())
-        .bind(identify("depository"))
-        .bind(self.card.account_id)
-        .bind(format!("card-payment-{series}"))
-        .bind(next_expected - chrono::Duration::days(30))
-        .bind(next_expected)
-        .execute(&*self.app.db)
-        .await
-        .unwrap();
-        for due in occurrences {
-            sqlx::query(
-                "INSERT INTO recurring_occurrences (id, recurring_transaction_id, family_id, currency, \
-                     due_on, original_due_on, status, created_at, updated_at) \
-                 VALUES (gen_random_uuid(), $1, $2, 'USD', $3, $3, 'scheduled', now(), now())",
-            )
-            .bind(series)
-            .bind(common::family_id())
-            .bind(due)
-            .execute(&*self.app.db)
-            .await
-            .unwrap();
-        }
-        series
-    }
-}
 
 #[tokio::test]
 async fn the_amount_the_next_payment_is_made_on_is_the_statement_already_closed() {
@@ -713,7 +510,7 @@ async fn the_statement_summary_surfaces_an_overdue_open_payment_instead_of_the_s
 }
 
 #[tokio::test]
-async fn the_statement_summary_estimates_monthly_interest_on_the_remaining_balance() {
+async fn the_statement_summary_shows_the_interest_the_open_cycle_has_accrued_so_far() {
     let as_of = date(2026, 10, 16);
     let book = Book::new(10, 26, Some("100"), "USD", as_of).await;
     book.set_apr(Some("12")).await;
@@ -721,12 +518,29 @@ async fn the_statement_summary_estimates_monthly_interest_on_the_remaining_balan
 
     let summary = book.summary(as_of).await;
 
-    assert_eq!(summary.estimated_interest, some("12"));
-    assert_eq!(summary.monthly_rate, some("1"));
+    // Six days of the cycle (the 11th to the 16th) at 1200 * 12% / 365 a day.
+    assert_eq!(summary.estimated_interest, some("2.37"));
+    assert!(!summary.residual_interest);
 }
 
 #[tokio::test]
-async fn the_statement_summary_rounds_interest_to_the_account_currency_precision() {
+async fn the_daily_rate_divides_the_apr_by_the_cards_interest_basis_days() {
+    let as_of = date(2026, 10, 16);
+    let book = Book::new(10, 26, Some("100"), "USD", as_of).await;
+    book.set_apr(Some("36.5")).await;
+    assert_eq!(book.summary(as_of).await.daily_rate, some("0.1"));
+
+    sqlx::query("UPDATE credit_cards SET day_count_convention = 'actual_360' WHERE id = (SELECT accountable_id FROM accounts WHERE id = $1)")
+        .bind(book.card.account_id)
+        .execute(&*book.app.db)
+        .await
+        .unwrap();
+    book.set_apr(Some("36")).await;
+    assert_eq!(book.summary(as_of).await.daily_rate, some("0.1"));
+}
+
+#[tokio::test]
+async fn cycle_interest_rounds_to_the_account_currency_precision() {
     let as_of = date(2026, 10, 16);
     let book = Book::new(10, 26, Some("100"), "KWD", as_of).await;
     book.set_apr(Some("12")).await;
@@ -734,11 +548,12 @@ async fn the_statement_summary_rounds_interest_to_the_account_currency_precision
 
     let summary = book.summary(as_of).await;
 
-    assert_eq!(summary.estimated_interest, some("0.004"));
+    // 6 days * 0.40 * 12% / 365, rounded to the dinar's three places.
+    assert_eq!(summary.estimated_interest, some("0.001"));
 }
 
 #[tokio::test]
-async fn the_statement_summary_reports_no_interest_on_a_zero_remaining_balance() {
+async fn the_statement_summary_reports_no_interest_on_a_zero_balance() {
     let as_of = date(2026, 10, 16);
     let book = Book::new(10, 26, Some("100"), "USD", as_of).await;
     book.set_apr(Some("12")).await;
@@ -758,6 +573,7 @@ async fn the_statement_summary_has_no_interest_estimate_without_an_apr() {
     let summary = book.summary(as_of).await;
 
     assert_eq!(summary.estimated_interest, None);
+    assert_eq!(summary.daily_rate, None);
 }
 
 #[tokio::test]
