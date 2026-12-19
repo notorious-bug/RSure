@@ -111,3 +111,13 @@ _Generated from Sure `main` on 2026-12-07. Sizes are estimates (bytes ÷ 42)._
 - `config/locales/views/tag/dropdowns/` (all languages)
 - `config/locales/views/tags/` (all languages)
 <!-- SOURCE-MAP:END -->
+
+## Verification (2026-12-19)
+
+Checked against `main` at `8e3cfe8a` by reading the code and running the crate's tests on PostgreSQL 19. Boxes above are ticked only where the item holds. Items that need a real Sure database, the Rails reference app or a browser are left open.
+
+- No test submits a picker inside a plain form; Stimulus behaviour needs a browser.
+- `utils/category_create` is imported by the quick-create controller but `static/js/utils/` has no such file; check the importmap.
+- No counterpart for `cache_invalidation_concurrency_test`; 11 tests ignored (9 role/sharing, merge settings layout, merge failure).
+- Settings nav is missing, so the merge page is not tested in the settings layout.
+- There is no `locales/family_merchants/`; its keys sit in `locales/merchants/`. The dropdown route is `/category/dropdown`.

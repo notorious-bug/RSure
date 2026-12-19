@@ -121,3 +121,11 @@ _Generated from Sure `main` on 2026-12-07. Sizes are estimates (bytes ÷ 42)._
 - `config/locales/views/recurring_occurrences/` (all languages)
 - `config/locales/views/recurring_transactions/` (all languages)
 <!-- SOURCE-MAP:END -->
+
+## Verification (2026-12-19)
+
+Checked against `main` at `8e3cfe8a` by reading the code and running the crate's tests on PostgreSQL 19. Boxes above are ticked only where the item holds. Items that need a real Sure database, the Rails reference app or a browser are left open.
+
+- Items 1 to 3 need Sure data, the Rails app and a calendar app. The `ws23` check covers occurrences and allocations but cannot find unlinked entries.
+- 17 `#[ignore]`d tests (15 in `recurring_transaction_test`, 2 in `cleaner_test`) are empty stubs marked 'needs Identifier/Cleaner'; both now exist, so these should be ported.
+- Check how `/bills_feed/{token}` handles a `.ics` suffix.

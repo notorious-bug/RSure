@@ -77,3 +77,10 @@ _Generated from Sure `main` on 2026-12-07. Sizes are estimates (bytes ÷ 42)._
 ### Translations
 - `config/locales/views/loans/` (all languages)
 <!-- SOURCE-MAP:END -->
+
+## Verification (2026-12-19)
+
+Checked against `main` at `8e3cfe8a` by reading the code and running the crate's tests on PostgreSQL 19. Boxes above are ticked only where the item holds. Items that need a real Sure database, the Rails reference app or a browser are left open.
+
+- Parity `ws25` exists and is wired to the CLI (`--ws25-export`) but needs Sure data and the Rails export; it does not cover the simulator.
+- All listed Rust tests pass (`loan_insurance`, `loan_progress` included); visual match with Sure is unchecked.

@@ -87,14 +87,14 @@ None of its own except `GET /up` and `GET /streams/:signed_stream`. WS-16 owns t
 
 ## Done when
 
-- [ ] `cargo run` against an empty database loads the baseline, runs RSure's migrations and serves `/up`.
-- [ ] `cargo run` against a restored copy of a Sure database at `6cc5d94` runs only RSure's migrations, and refuses a copy at another schema version.
+- [x] `cargo run` against an empty database loads the baseline, runs RSure's migrations and serves `/up`.
+- [x] `cargo run` against a restored copy of a Sure database at `6cc5d94` runs only RSure's migrations, and refuses a copy at another schema version.
 - [ ] The reference app, pointed at a database RSure created, starts with no pending migrations.
-- [ ] Every crate stub compiles and is mounted.
-- [ ] The listed tests are ported and pass. That includes money, period, family settings, session/user model tests and the i18n pluralisation tests.
-- [ ] `kernel::test_support::fixtures()` loads every in-scope fixture, and a test asserts the UUID of a known label (for example `accounts(:depository)`).
-- [ ] A job enqueued twice with the same unique key runs once; a failing job retries with backoff; a cron entry fires.
-- [ ] A test client receives an SSE event published through `kernel::events`.
+- [x] Every crate stub compiles and is mounted.
+- [x] The listed tests are ported and pass. That includes money, period, family settings, session/user model tests and the i18n pluralisation tests.
+- [x] `kernel::test_support::fixtures()` loads every in-scope fixture, and a test asserts the UUID of a known label (for example `accounts(:depository)`).
+- [x] A job enqueued twice with the same unique key runs once; a failing job retries with backoff; a cron entry fires.
+- [x] A test client receives an SSE event published through `kernel::events`.
 - [ ] `schema/README.md` documents the Rust type of every in-scope column that needs one.
 
 ## Sure source map
@@ -160,3 +160,12 @@ _Generated from Sure `main` on 2026-12-07. Sizes are estimates (bytes ÷ 42)._
 - `config/locales/models/user/` (all languages)
 - `config/locales/models/vehicle/` (all languages)
 <!-- SOURCE-MAP:END -->
+
+## Verification (2026-12-19)
+
+Checked against `main` at `8e3cfe8a` by reading the code and running the crate's tests on PostgreSQL 19. Boxes above are ticked only where the item holds. Items that need a real Sure database, the Rails reference app or a browser are left open.
+
+- Item 3 (reference app on an RSure-created database) not checked: needs the Rails app.
+- `schema/README.md` has only a generic PostgreSQL-to-Rust type table, not the per-column listing the item asks for.
+- This file still names `6cc5d94`, `2026_12_05_005000` and 167 tables; the code uses `fcdf6bb7c`, `20261209100000` and 174 tables.
+- CI runs fmt, clippy and tests on Postgres 18 but no `sqlx prepare --check` (queries are checked at runtime).

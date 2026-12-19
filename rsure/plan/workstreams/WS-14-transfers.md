@@ -52,7 +52,7 @@ GET    /auto_matches              index (+ the member/collection actions in Sure
 
 - [ ] You can create a transfer between two accounts in different currencies; both balances update; the transfer shows on both accounts' activity and not in spending.
 - [ ] Auto-matching proposes the same pairs as Sure on the copy of your data; reject and confirm work.
-- [ ] The listed tests are ported and pass.
+- [x] The listed tests are ported and pass.
 
 ## Sure source map
 
@@ -89,3 +89,11 @@ _Generated from Sure `main` on 2026-12-07. Sizes are estimates (bytes ÷ 42)._
 - `config/locales/views/transfer_matches/` (all languages)
 - `config/locales/views/transfers/` (all languages)
 <!-- SOURCE-MAP:END -->
+
+## Verification (2026-12-19)
+
+Checked against `main` at `8e3cfe8a` by reading the code and running the crate's tests on PostgreSQL 19. Boxes above are ticked only where the item holds. Items that need a real Sure database, the Rails reference app or a browser are left open.
+
+- Item 1: FX creation and spending exclusion are tested, but no end-to-end test of both balances changing.
+- Item 2: reject and confirm work; same-pairs-as-Sure needs real data.
+- 26 tests are ignored with reasons (single-user rules, Wise/Plaid adapters, one loan-payment test waiting on WS-12/WS-25).

@@ -94,7 +94,7 @@ GET    /accountable_sparklines/:accountable_type
 
 - [ ] Every route above works and every page matches Sure on the copy of your data (desktop and mobile).
 - [ ] Creating each account type with an opening balance writes the same anchor valuation Sure writes. Checked by the ported `opening_balance_manager` and `current_balance_manager` tests.
-- [ ] The account page shows tabs registered by other crates. Use a dummy tab in a test.
+- [x] The account page shows tabs registered by other crates. Use a dummy tab in a test.
 - [ ] The listed tests are ported and pass.
 
 ## Balance managers, reconciliation and anchors
@@ -338,3 +338,12 @@ _Generated from Sure `main` on 2026-12-07. Sizes are estimates (bytes ÷ 42)._
 - `config/locales/views/properties/` (all languages)
 - `config/locales/views/vehicles/` (all languages)
 <!-- SOURCE-MAP:END -->
+
+## Verification (2026-12-19)
+
+Checked against `main` at `8e3cfe8a` by reading the code and running the crate's tests on PostgreSQL 19. Boxes above are ticked only where the item holds. Items that need a real Sure database, the Rails reference app or a browser are left open.
+
+- Missing: `DELETE /accounts/:id` and its confirmation dialog, plus the 11 destroy tests.
+- Items 1 and 2 need the real Sure data and a browser.
+- Deferred test groups remain: sharing, provider-linked cases, logos, investment and loan cases, `appearances_account_order_test`.
+- `static/js/controllers/accounts/` does not exist.

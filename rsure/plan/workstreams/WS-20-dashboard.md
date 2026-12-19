@@ -49,7 +49,7 @@ PATCH /dashboard/sections/:section_key/hidden
 ## Done when
 
 - [ ] On the copy of your data, every section shows the same numbers and charts as Sure for the same period, side by side at desktop and mobile widths.
-- [ ] Reordering, hiding and resizing sections persists across reloads.
+- [x] Reordering, hiding and resizing sections persists across reloads.
 - [ ] The listed tests are ported and pass.
 
 ## Sure source map
@@ -74,3 +74,11 @@ _Generated from Sure `main` on 2026-12-07. Sizes are estimates (bytes ÷ 42)._
 ### Translations
 - `config/locales/views/pages/` (all languages)
 <!-- SOURCE-MAP:END -->
+
+## Verification (2026-12-19)
+
+Checked against `main` at `8e3cfe8a` by reading the code and running the crate's tests on PostgreSQL 19. Boxes above are ticked only where the item holds. Items that need a real Sure database, the Rails reference app or a browser are left open.
+
+- Item 1 needs the Rails app and a browser.
+- Item 3: 13 integration tests and 3 unit tests pass, but Sure has about 115 tests for these pages (`pages_controller_test` alone has 101). Coverage is much thinner.
+- Reorder, hide and resize persistence is tested server-side only.

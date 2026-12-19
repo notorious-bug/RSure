@@ -138,3 +138,12 @@ _Generated from Sure `main` on 2026-12-07. Sizes are estimates (bytes ÷ 42)._
 - `config/locales/views/transactions/` (all languages)
 - `config/locales/views/valuations/` (all languages)
 <!-- SOURCE-MAP:END -->
+
+## Verification (2026-12-19)
+
+Checked against `main` at `8e3cfe8a` by reading the code and running the crate's tests on PostgreSQL 19. Boxes above are ticked only where the item holds. Items that need a real Sure database, the Rails reference app or a browser are left open.
+
+- Full test run passes on Postgres 19 (about 140 tests), but several Sure test files have no counterpart: currency totals, reconciliation manager, entry search, valuation, name suggestions, merchant filters, filters controller.
+- Missing routes: `PATCH /transactions/:id/category` and `/tags`, `DELETE /transactions/clear_filter`, `name_suggestions`, `filters`, `bulk_update/new`, `merchant_filter`, valuation `confirm_create` and `confirm_update`, `PATCH /accounts/:id/reconcile_all`.
+- No `static/js/controllers/entries/`; filters are not remembered between visits.
+- Item 2 needs the real Sure data.
