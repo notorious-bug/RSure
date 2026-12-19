@@ -313,10 +313,9 @@ async fn replace_tags(
     .bind(tag_ids)
     .fetch_all(&mut *conn)
     .await?;
-    anyhow::ensure!(
-        owned.len() == tag_ids.len(),
-        "transaction tag is outside the family or was deleted"
-    );
+    if owned.len() != tag_ids.len() {
+        return Err(TagNotFound.into());
+    }
     sqlx::query(
         "DELETE FROM taggings WHERE taggable_type = 'Transaction' AND taggable_id = $1
            AND NOT (tag_id = ANY($2))",
@@ -639,6 +638,19 @@ impl std::fmt::Display for DateTaken {
 }
 
 impl std::error::Error for DateTaken {}
+
+/// A tag id that is not one of the family's tags, or was deleted meanwhile. Sure's tag lookup
+/// through the family raises `RecordNotFound`, which is a 404.
+#[derive(Debug)]
+pub struct TagNotFound;
+
+impl std::fmt::Display for TagNotFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Tag not found")
+    }
+}
+
+impl std::error::Error for TagNotFound {}
 
 /// Creates a reconciliation valuation and returns the entry id. An account can hold one valuation
 /// per date (Sure's entry validation). The amount is the balance itself, not a flow, so it is

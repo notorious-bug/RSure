@@ -57,9 +57,13 @@ pub async fn update(
             Err(error) => return Ok(error.into_response()),
         }
     };
-    let Some(tag_ids) = service::update_tags(&state, current.family.id, entry_id, edit).await?
-    else {
-        return Ok(StatusCode::NOT_FOUND.into_response());
+    let tag_ids = match service::update_tags(&state, current.family.id, entry_id, edit).await {
+        Ok(Some(tag_ids)) => tag_ids,
+        Ok(None) => return Ok(StatusCode::NOT_FOUND.into_response()),
+        Err(error) if error.is::<service::TagNotFound>() => {
+            return Ok(StatusCode::NOT_FOUND.into_response());
+        }
+        Err(error) => return Err(error.into()),
     };
     if json {
         return Ok(Json(serde_json::json!({ "tag_ids": tag_ids })).into_response());
