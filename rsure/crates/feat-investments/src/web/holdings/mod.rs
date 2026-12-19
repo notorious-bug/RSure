@@ -1,8 +1,7 @@
 //! `HoldingsController` (Sure's app/controllers/holdings_controller.rb): the account tab's list, the
 //! holding drawer, and the cost-basis, remap and reset actions.
 //!
-//! Sure's role and sharing checks are dropped (RSure is single-user). `sync_prices` is out of scope
-//! (no price provider until WS-30) and is not routed. A remap and a reset change the holdings and
+//! Sure's role and sharing checks are dropped (RSure is single-user). A remap and a reset change the holdings and
 //! restate them in one transaction under the account lock (`restate::Restating`), and ask for the
 //! sync that brings the balances up to date, which is where Sure's `Balance::Materializer` call is
 //! owned here. The other writes only ask for the sync.
@@ -32,6 +31,8 @@ use crate::holding::{Holding, preload_avg_costs};
 use crate::restate::Restating;
 use crate::security::{self, NewSecurity};
 use crate::web::lots::{account_path_with_tab, redirect_with_flash};
+use market_data::prices::{import_provider_details, import_provider_prices};
+use market_data::provider::Providers;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -41,6 +42,7 @@ pub fn routes() -> Router<AppState> {
         .route("/holdings/{id}/unlock_cost_basis", post(unlock_cost_basis))
         .route("/holdings/{id}/remap_security", patch(remap_security))
         .route("/holdings/{id}/reset_security", post(reset_security))
+        .route("/holdings/{id}/sync_prices", post(sync_prices))
 }
 
 /// How a request fails: a record the family does not have (a 404) or an internal error.
@@ -98,6 +100,11 @@ pub(crate) async fn holding_in_family(
     .await
     .map_err(internal)?;
     row.map(Holding::from_row).ok_or(Failure::NotFound)
+}
+
+/// An internal failure from a market data call, which reports `anyhow` errors.
+fn internal_anyhow(error: anyhow::Error) -> Failure {
+    Failure::Internal(AppError(error))
 }
 
 /// The family's security with `id`.
@@ -271,6 +278,70 @@ async fn update(
     Ok(redirect_with_flash(jar, &target, &flash))
 }
 
+/// `POST /holdings/:id/sync_prices`: fetches the security's prices for the last 31 days and its
+/// details, then brings the account's balances up to date. An offline security has no provider to
+/// ask, so it is sent back with an alert. The HTML answer redirects to the holdings tab; a Turbo
+/// submit gets the drawer's market data section and price, replaced in place.
+async fn sync_prices(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    jar: SignedCookieJar,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Response, Failure> {
+    let db = &state.db;
+    let mut holding = holding_in_family(db, current.family.id, id).await?;
+    let account = account_in_family(db, current.family.id, holding.row.account_id).await?;
+    let security = security_by_id(db, holding.row.security_id).await?;
+    let target = account_holdings_path(account.id);
+
+    if security.offline {
+        let flash = Flash::alert(kernel::i18n::t("holdings.sync_prices.unavailable"));
+        return Ok((flash::set(jar, &flash), redirect_to(&target)).into_response());
+    }
+
+    let today = family_today(&current.family);
+    let start = today - chrono::Days::new(31);
+    let providers = Providers::from_settings(db)
+        .await
+        .map_err(internal_anyhow)?;
+    let (prices_updated, provider_error) =
+        import_provider_prices(db, &providers, security.id, start, today, true)
+            .await
+            .map_err(internal_anyhow)?;
+    import_provider_details(db, &providers, security.id, false)
+        .await
+        .map_err(internal_anyhow)?;
+
+    let provider_error = if prices_updated == 0 {
+        Some(
+            provider_error
+                .filter(|error| !error.trim().is_empty())
+                .unwrap_or_else(|| kernel::i18n::t("holdings.sync_prices.provider_error")),
+        )
+    } else {
+        provider_error.filter(|error| !error.trim().is_empty())
+    };
+
+    if prices_updated > 0 {
+        kernel::sync::request(db, account.id, Some(start))
+            .await
+            .map_err(internal)?;
+    }
+
+    if accepts_turbo_stream(&headers) {
+        let view = views::drawer_data(db, &mut holding, &account, &security, today).await?;
+        let body = views::sync_prices_stream(&view, provider_error.as_deref());
+        return Ok(([(header::CONTENT_TYPE, "text/vnd.turbo-stream.html")], body).into_response());
+    }
+
+    let flash = match (prices_updated, provider_error) {
+        (0, Some(error)) => Flash::alert(error),
+        _ => Flash::notice(kernel::i18n::t("holdings.sync_prices.success")),
+    };
+    Ok((flash::set(jar, &flash), redirect_to(&target)).into_response())
+}
+
 /// `POST /holdings/:id/unlock_cost_basis`: clears the lock, keeping the cost basis.
 async fn unlock_cost_basis(
     State(state): State<AppState>,
@@ -441,11 +512,7 @@ pub(crate) fn redirect_with_flash_for(
     target: &str,
     flash: &Flash,
 ) -> Response {
-    let accepts_stream = headers
-        .get(header::ACCEPT)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|accept| accept.contains("text/vnd.turbo-stream.html"));
-    if accepts_stream {
+    if accepts_turbo_stream(headers) {
         let stream = (
             [(header::CONTENT_TYPE, "text/vnd.turbo-stream.html")],
             format!("<turbo-stream action=\"redirect\" target=\"{target}\"></turbo-stream>"),
@@ -454,6 +521,14 @@ pub(crate) fn redirect_with_flash_for(
         return (flash::set(jar, flash), stream).into_response();
     }
     (flash::set(jar, flash), redirect_to(target)).into_response()
+}
+
+/// Whether the request is a Turbo form submit, which takes a Turbo Stream answer.
+fn accepts_turbo_stream(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|accept| accept.contains("text/vnd.turbo-stream.html"))
 }
 
 fn redirect_to(target: &str) -> Response {

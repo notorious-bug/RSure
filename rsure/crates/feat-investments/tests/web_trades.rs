@@ -155,6 +155,7 @@ async fn updates_trade_entry() {
 #[tokio::test]
 async fn creates_trade_buy_entry_with_fee() {
     let app = SignedIn::admin().await;
+    stored_offline_security(&app, "NVDA (NASDAQ)").await;
     let account = identify("investment");
     let before = counts(&app).await;
 
@@ -186,6 +187,7 @@ async fn creates_trade_buy_entry_with_fee() {
 #[tokio::test]
 async fn creates_trade_sell_entry_with_fee() {
     let app = SignedIn::admin().await;
+    stored_offline_security(&app, "AAPL (NYSE)").await;
     let account = identify("investment");
     let before = counts(&app).await;
 
@@ -218,6 +220,7 @@ async fn creates_trade_sell_entry_with_fee() {
 #[tokio::test]
 async fn creates_trade_buy_entry_without_fee_defaults_to_zero() {
     let app = SignedIn::admin().await;
+    stored_offline_security(&app, "NVDA (NASDAQ)").await;
     let account = identify("investment");
 
     app.post(
@@ -275,6 +278,7 @@ async fn update_includes_fee_in_amount() {
 #[tokio::test]
 async fn creates_trade_buy_entry() {
     let app = SignedIn::admin().await;
+    stored_offline_security(&app, "NVDA (NASDAQ)").await;
     let account = identify("investment");
     let before = counts(&app).await;
 
@@ -295,7 +299,9 @@ async fn creates_trade_buy_entry() {
     let after = counts(&app).await;
     assert_eq!(after.entries, before.entries + 1);
     assert_eq!(after.trades, before.trades + 1);
-    assert_eq!(after.securities, before.securities + 1);
+    // The ticker's security is stored before the counts are taken (see `stored_offline_security`), so
+    // the trade adds no security.
+    assert_eq!(after.securities, before.securities);
     let (amount, _, qty, _) = newest_trade(&app, account).await;
     assert!(amount.is_sign_positive());
     assert!(qty.is_sign_positive());
@@ -308,6 +314,7 @@ async fn creates_trade_buy_entry() {
 #[tokio::test]
 async fn creates_trade_sell_entry() {
     let app = SignedIn::admin().await;
+    stored_offline_security(&app, "AAPL (NYSE)").await;
     let account = identify("investment");
     let before = counts(&app).await;
 
@@ -694,6 +701,24 @@ struct LotChoice {
     sale: uuid::Uuid,
 }
 
+/// A security the combobox's ticker resolves to from the database, as the family's own offline row
+/// would be. The trade form then resolves the ticker without searching the providers, so the test
+/// does not reach a provider host.
+async fn stored_offline_security(app: &SignedIn, ticker: &str) {
+    feat_investments::security::create(
+        &app.db,
+        feat_investments::security::NewSecurity {
+            ticker: ticker.to_string(),
+            name: None,
+            exchange_operating_mic: None,
+            kind: None,
+            offline: true,
+        },
+    )
+    .await
+    .expect("security stored");
+}
+
 async fn set_cost_basis(app: &SignedIn, account: uuid::Uuid, method: &str) {
     sqlx::query("UPDATE accounts SET cost_basis_method = $2 WHERE id = $1")
         .bind(account)
@@ -706,11 +731,19 @@ async fn set_cost_basis(app: &SignedIn, account: uuid::Uuid, method: &str) {
 async fn lot_choice_account(app: &SignedIn, method: &str) -> LotChoice {
     let account = identify("investment");
     set_cost_basis(app, account, method).await;
-    let security =
-        feat_investments::trade::create_form::resolve_offline(&app.db, "LOTN", None, None)
-            .await
-            .expect("security created")
-            .id;
+    let security = feat_investments::security::create(
+        &app.db,
+        feat_investments::security::NewSecurity {
+            ticker: "LOTN".to_string(),
+            name: None,
+            exchange_operating_mic: None,
+            kind: None,
+            offline: true,
+        },
+    )
+    .await
+    .expect("security created")
+    .id;
     let buy = create_trade_entry(
         app,
         account,
