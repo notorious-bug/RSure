@@ -144,7 +144,7 @@ AI assistant, functions, MCP, evals and LLM providers; all bank, broker, crypto 
 
 None blocking. Still to confirm when Step D starts: whether password rules (4.10) apply to RSure's single user.
 
-## 10. Where the rule should live
+## 11. Where the rule should live
 
 The standing rule is written in section 0 only. Putting it where every future agent reads it (`rsure/plan/README.md` or `AGENTS.md`) is a repo change, so it waits for your go-ahead.
 
@@ -159,7 +159,7 @@ Deliberately skipped, because the Rust side has no counterpart or the consumer i
 - The balance loan-principal replay fallback and scoped (`security_ids`) fallback runs (the Rust balance calculator and holdings hook have no counterpart).
 - `parity.rs` comparison of `holdings_valued_at_parity`.
 - `IncomeStatement` `account_ids`, `excluding_kinds`, `period` and `reportable_currencies` options: their consumers are the retirement plan and the dashboard money-flow bars, neither ported yet.
-- Dashboard net cash line and its account picker, and the "unavailable" weight and value display for unvalued holdings: need a `DS` popover and `unvalued_positions` on the holdings summary; pick up with the portfolio work.
+- The "unavailable" weight and value display for unvalued holdings: needs `unvalued_positions` on the holdings summary; pick up with the portfolio work. (The dashboard net cash line is no longer skipped; see 10.3.)
 - `AUTO_MATCH_WINDOW_MAX_STEPS` override test (Ruby redefines a constant), and the importer's `restoring_from_export` flag (no data importer in Rust).
 - `Account::Syncer#apply_provider_balance_overrides` visibility (IBKR only).
 - Tag write race retry (Rails association specific); the Rust inserts now use `ON CONFLICT DO NOTHING`.
@@ -186,5 +186,12 @@ Deliberately skipped:
 - Every `Rails.cache` layer (the series cache keys, the performance and daily-returns caches) and the tests that pin cache keys or query counts. Each call reads the database.
 - About 165 of the Ruby `daily_returns_test.rb` cases (arrivals, departures, journal carries, parity). The engine is the same SQL; the flow convention, FX, suppression, rate-missing, split and journal basics are covered.
 - The `section_registry_test.rb` cases about query sharing and `Series` object identity.
-- The dashboard's "net cash" line and its account picker (needs a popover primitive).
 - Upstream's JavaScript chart changes: the Rust pages serve the same assets, so they arrive with the front-end step.
+
+### 10.3 Dashboard net cash, locale-aware percentages and remaining dashboard gaps (2026-12-19)
+
+- Ported #6423: the balance sheet's net cash line, its account picker (a `<details>` form, not a popover) and `preferences.net_cash_account_ids`. Until the user picks, checking and cash accounts plus credit cards count. Covered by two tests in `crates/app/tests/dashboard_customize.rs`.
+- Percentages on the holdings, credit card, loan, budget, bills and reports pages now go through `kernel::i18n::number_to_percentage`, which follows the locale's separator, delimiter and format like Rails' `number_to_percentage`. Sure's own plain `"#{x.round(1)}%"` sites (trend and breakdown tables) stay as they are, which matches Rails. Dates built with a fixed `strftime` in Ruby views are formatted the same way in Rust.
+- Not ported yet: the spending-trend widget's category filter UI (`spending_category_ids[]`), about 14 `pages_controller_test.rb` cases, plus the release highlight, changelog and Sankey comparison cases. About 70 of the 101 Ruby cases in that file remain to assess.
+- Status of the steps: A (mirror the Rails reference to `fcdf6bb7c`) and B (schema baseline `sure_fcdf6bb.sql`) are done; C (front end and locales) is done for the IBKR panel; D is done for credit cards, portfolio and the dashboard net cash line, and partly done elsewhere.
+
