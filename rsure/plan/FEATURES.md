@@ -36,7 +36,7 @@ The gaps below come from reading the code on `main` (routes, module notes and th
 | [WS-22](workstreams/WS-22-budgets.md) | Budgets | 2 | ✅ Done | 2026-12-17 | `feat-budgets` | |
 | [WS-23](workstreams/WS-23-recurring-bills.md) | Recurring transactions and bills | 2 | ✅ Done | 2026-12-15 | `feat-recurring` | The largest crate (about 62k lines) |
 | [WS-24](workstreams/WS-24-investments.md) | Investments: trades, holdings, cost basis, portfolio | 2 | ✅ Done | 2026-12-16 | `feat-investments` | Price sync added by WS-30 |
-| [WS-25](workstreams/WS-25-loans.md) | Loans: amortization, payoff, simulator | 2 | ✅ Done | 2026-12-18 | `feat-loans` | Parity check for the loan schedule not written |
+| [WS-25](workstreams/WS-25-loans.md) | Loans: amortization, payoff, simulator | 2 | ✅ Done | 2026-12-18 | `feat-loans` | |
 | [WS-30](workstreams/WS-30-market-data.md) | Market data: exchange rates and prices | 3 | 🟡 In review | 2026-12-19 | `market-data` | PR open. The investment statement tests waiting for it (WS-15) and the parity check are still to do |
 | [WS-90](workstreams/WS-90-release-cutover.md) | Packaging, backups, switch-over | 3 | 🟠 Gaps | — | `packaging/`, `kernel::backup` | Build, image, compose, systemd, backups and measured memory are in; the Sure switch-over rehearsal is not |
 | [WS-91](workstreams/WS-91-distroless-image.md) | Distroless container image (build option) | 3 | 🟠 Gaps | — | `packaging/`, `rsure healthcheck`, `rsure backup list` | Static PostgreSQL client tools on distroless `static`; shell-free smoke test and CI `package` job. Alpine stays the default image; its build and the CI job are not yet run end to end |
@@ -170,7 +170,7 @@ Every area of Sure, in or out of v1. Sure paths are relative to the repository r
 | Feature | Sure | RSure | Status |
 |---|---|---|---|
 | Income statement, category and family stats, cash flow, Sankey, spending vs normal | `IncomeStatement` | Ported | ✅ WS-15 |
-| Investment statement, flows, XIRR | `InvestmentStatement`, `Portfolio::Xirr` | Ported; the trade-history cost fallback isn't used here yet | ✅ WS-15 |
+| Investment statement, flows, XIRR | `InvestmentStatement`, `Portfolio::Xirr` | Ported, including the trade-history cost fallback | ✅ WS-15 |
 | Dashboard sections, layout preferences, hide sections, widget sizes | `pages#dashboard` | Ported | ✅ WS-20 |
 | Cash-flow data endpoint | `cash_flows#show` | Ported | ✅ WS-20 |
 | Reports page, all sections, period picker, preferences, print view | `reports_controller` | Ported | ✅ WS-21 |
@@ -310,9 +310,7 @@ Changelog and release highlights, privacy and terms pages, intro and feedback pa
    - changing a valuation's date or amount, with the `confirm_create` and `confirm_update` preview screens
 2. **Close the WS-10 gap:** `DELETE /accounts/:id`, with the confirmation dialog.
 3. **WS-30 market data:** Frankfurter exchange rates, Yahoo Finance prices and ticker search, the daily job and re-sync, the Hosting settings section, and re-enabling `holdings#sync_prices`. Then port the investment statement tests that wait for it (listed in the WS-15 file).
-4. **Small follow-ups:**
-   - a parity check for the loan schedule (`tools/parity/src/checks/ws25.rs`), which WS-02 lists
-   - let the investment statement use WS-24's trade-history cost fallback for holdings with no stored cost basis
+4. ~~**Small follow-ups:**~~ done: the loan schedule parity check (`tools/parity/src/checks/ws25.rs`, with `ws25_export.rb`) and the investment statement's trade-history cost fallback.
 5. **Verification pass:** walk each workstream's "Done when" list against `main`, tick what holds, and run the full parity check on a fresh copy of your Sure database.
 6. **WS-90 packaging and switch-over:** static binary and container image, `compose.yml`, systemd unit, nightly backups with `backup now` and `restore`, a Caddy example, measured idle memory and page times, a week side by side with Sure, then the switch.
 

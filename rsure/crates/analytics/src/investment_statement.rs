@@ -5,9 +5,10 @@
 //! one statement (`Memo`), which is the guarantee Sure's request-level memoization gives. Single
 //! user: there is no `user` scope.
 //!
-//! Holdings are read from the `holdings` table. A holding's cost basis is the stored one
-//! (`Position::avg_cost`). The trade-history fallback Sure replays (`Holding#calculate_avg_cost`,
-//! owned by WS-24) is not ported yet, so a holding without a stored basis has no average cost here.
+//! Holdings are read from the `holdings` table. A holding's average cost is the stored cost basis,
+//! else the figure replayed from its trade history (`Holding#avg_cost`'s fallback), which WS-24
+//! owns and installs through [`install_avg_cost_fallback`]. Until one is installed a holding
+//! without a stored basis has no average cost.
 //!
 //! The helpers the allocation and holdings-table parts share are `pub(crate)` on [`Ctx`], which
 //! holds one snapshot of the accounts, holdings and rates.
@@ -22,7 +23,8 @@ pub mod totals;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use chrono::NaiveDate;
 use kernel::db::Db;
@@ -94,23 +96,45 @@ impl HeldSecurity {
     }
 }
 
+/// Replays the trade history of holdings that have no stored cost basis and returns the average
+/// cost per holding id, in each holding's currency. A holding with no figure is left out.
+pub type AvgCostFallback = for<'a> fn(&'a Db, &'a [kernel::models::Holding]) -> AvgCostFuture<'a>;
+
+/// What an [`AvgCostFallback`] returns: the average cost by holding id.
+pub type AvgCostFuture<'a> =
+    Pin<Box<dyn Future<Output = sqlx::Result<HashMap<Uuid, Decimal>>> + Send + 'a>>;
+
+static AVG_COST_FALLBACK: OnceLock<AvgCostFallback> = OnceLock::new();
+
+/// Installs the trade-history replay `Position::avg_cost` falls back on. The investments crate owns
+/// the replay and installs it at start-up; the first installation wins and later ones are ignored.
+pub fn install_avg_cost_fallback(fallback: AvgCostFallback) {
+    let _ = AVG_COST_FALLBACK.set(fallback);
+}
+
+/// `Holding#known_cost_basis`: the stored basis, when it is a real value. A basis is trusted when it
+/// is locked, positive, or calculated (a zero lot the user says cost nothing).
+fn known_cost_basis(holding: &kernel::models::Holding) -> Option<Decimal> {
+    let basis = holding.cost_basis?;
+    (holding.cost_basis_locked
+        || basis > Decimal::ZERO
+        || holding.cost_basis_source.as_deref() == Some("calculated"))
+    .then_some(basis)
+}
+
 /// One current holding: a `holdings` row and its security.
 #[derive(Debug, Clone)]
 pub struct Position {
     pub holding: kernel::models::Holding,
     pub security: HeldSecurity,
+    /// The average cost replayed from the trade history, for a holding with no known stored basis.
+    pub fallback_avg_cost: Option<Decimal>,
 }
 
 impl Position {
-    /// `Holding#avg_cost` as the stored cost basis answers it (`known_cost_basis`). A basis is
-    /// trusted when it is locked, positive, or calculated (a zero lot the user says cost nothing).
+    /// `Holding#avg_cost`: the stored cost basis when it is known, else the trade-history fallback.
     pub fn avg_cost(&self) -> Option<Decimal> {
-        let holding = &self.holding;
-        let basis = holding.cost_basis?;
-        (holding.cost_basis_locked
-            || basis > Decimal::ZERO
-            || holding.cost_basis_source.as_deref() == Some("calculated"))
-        .then_some(basis)
+        known_cost_basis(&self.holding).or(self.fallback_avg_cost)
     }
 
     /// `Holding#amount_money`.
@@ -675,11 +699,27 @@ impl InvestmentStatement {
                 .await?;
                 let by_id: HashMap<Uuid, HeldSecurity> =
                     securities.into_iter().map(|s| (s.id, s)).collect();
+                let mut fallback = HashMap::new();
+                if let Some(replay) = AVG_COST_FALLBACK.get() {
+                    let unbased: Vec<kernel::models::Holding> = holdings
+                        .iter()
+                        .filter(|h| known_cost_basis(h).is_none())
+                        .cloned()
+                        .collect();
+                    if !unbased.is_empty() {
+                        fallback = replay(&self.db, &unbased).await?;
+                    }
+                }
                 Ok(holdings
                     .into_iter()
                     .filter_map(|holding| {
                         let security = by_id.get(&holding.security_id)?.clone();
-                        Some(Position { holding, security })
+                        let fallback_avg_cost = fallback.get(&holding.id).copied();
+                        Some(Position {
+                            holding,
+                            security,
+                            fallback_avg_cost,
+                        })
                     })
                     .collect())
             })

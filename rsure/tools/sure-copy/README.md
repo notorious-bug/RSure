@@ -172,6 +172,7 @@ data or reference export.
 | `rows` | Row count in each in-scope table in the two databases. |
 | `ws12` | The balance calculator against Sure's persisted balances in a fresh copy. This check uses the WS-12 exact comparison. |
 | `ws15` | The RSure income statement against a Sure Rails export. |
+| `ws25` | Every loan's amortisation schedule and payoff date against a Sure Rails export. |
 | `ws23` | Recurring occurrences, allocations and suggested patterns against Sure's persisted rows in a fresh copy. |
 | `recompute` | Daily balances rebuilt with the balance sync materializer, compared to Sure's original database. |
 
@@ -192,6 +193,21 @@ RAILS_ENV=production DATABASE_URL="$SURE_DATABASE_URL" bin/rails runner '
   end
 ' "$FAMILY_ID" "$PARITY_DATE"
 parity --check ws15 --today "$PARITY_DATE" --ws15-export rsure/data/sure_ws15.json
+```
+
+WS-25 works the same way with `tools/parity/ruby/ws25_export.rb`:
+
+```sh
+RAILS_ENV=production DATABASE_URL="$SURE_DATABASE_URL" bin/rails runner '
+  original = $stdout
+  File.open("rsure/data/sure_ws25.json", "w", 0600) do |out|
+    $stdout = out
+    load "rsure/tools/parity/ruby/ws25_export.rb"
+  ensure
+    $stdout = original
+  end
+' "$FAMILY_ID" "$PARITY_DATE"
+parity --check ws25 --today "$PARITY_DATE" --ws25-export rsure/data/sure_ws25.json
 ```
 
 For recompute, restore a **separate disposable** RSure database with

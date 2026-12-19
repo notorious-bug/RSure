@@ -19,6 +19,7 @@ enum Selection {
     Ws15,
     Ws22,
     Ws23,
+    Ws25,
 }
 
 #[derive(Parser)]
@@ -38,6 +39,10 @@ struct Args {
     /// File created by the Sure WS-15 Rails export.
     #[arg(long)]
     ws15_export: Option<PathBuf>,
+
+    /// File created by the Sure WS-25 Rails export.
+    #[arg(long)]
+    ws25_export: Option<PathBuf>,
 
     /// Confirm the exact dedicated, disposable database to recompute in.
     #[arg(long)]
@@ -103,6 +108,7 @@ async fn run(args: Args) -> Result<u8> {
         Selection::Ws15,
         Selection::Ws22,
         Selection::Ws23,
+        Selection::Ws25,
     ]
     .into_iter()
     .any(selected);
@@ -119,6 +125,15 @@ async fn run(args: Args) -> Result<u8> {
             args.ws15_export
                 .as_deref()
                 .context("provide --ws15-export for WS-15")?,
+        )
+    } else {
+        None
+    };
+    let loan_export = if selected(Selection::Ws25) {
+        Some(
+            args.ws25_export
+                .as_deref()
+                .context("provide --ws25-export for WS-25")?,
         )
     } else {
         None
@@ -173,6 +188,10 @@ async fn run(args: Args) -> Result<u8> {
         }
         if selected(Selection::Ws23) {
             let check = feature::Recurring(today);
+            total += report(check.name(), check.run(&sure, &rs).await?);
+        }
+        if let Some(export) = loan_export {
+            let check = feature::LoanSchedule { today, export };
             total += report(check.name(), check.run(&sure, &rs).await?);
         }
         if let Some(target) = recompute_target {
