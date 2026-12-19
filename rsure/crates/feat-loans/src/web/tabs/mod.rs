@@ -14,7 +14,7 @@ use kernel::db::Db;
 use kernel::hooks::{AccountTab, Hooks};
 use kernel::models::AccountableType;
 use kernel::money::Money;
-use rust_decimal::{Decimal, RoundingStrategy};
+use rust_decimal::Decimal;
 use ui::html::escape;
 use uuid::Uuid;
 
@@ -111,12 +111,7 @@ pub fn number_to_percentage(
     precision: u32,
     strip_insignificant_zeros: bool,
 ) -> String {
-    let rounded = value.round_dp_with_strategy(precision, RoundingStrategy::MidpointAwayFromZero);
-    let mut text = format!("{:.*}", precision as usize, rounded);
-    if strip_insignificant_zeros && text.contains('.') {
-        text = text.trim_end_matches('0').trim_end_matches('.').to_string();
-    }
-    format!("{text}%")
+    kernel::i18n::number_to_percentage(value, precision, strip_insignificant_zeros)
 }
 
 /// [`number_to_percentage`] for a float ratio, as the engine's ratios are.

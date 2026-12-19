@@ -83,7 +83,11 @@ fn summary_block(title: &str, amount: &str, categories: &[CategoryTotal]) -> Str
             legend.push_str(&format!(
                 "<div class=\"flex items-center gap-1.5\"><div class=\"w-2.5 h-2.5 rounded-full shrink-0\" style=\"background-color: {color}\"></div><span class=\"text-secondary\">{}</span><span class=\"text-primary\">{}</span></div>",
                 escape(&display_name(&total.category.name)),
-                escape(&format!("{:.0}%", total.weight))
+                escape(&kernel::i18n::number_to_percentage(
+                    rust_decimal::Decimal::from_f64_retain(total.weight).unwrap_or_default(),
+                    0,
+                    false,
+                ))
             ));
         }
         out.push_str(&format!(

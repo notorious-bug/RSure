@@ -64,7 +64,7 @@ fn html_response(body: String) -> Response {
 
 /// Sure's `number_to_percentage(value, precision:)`, rounding halves away from zero.
 pub fn percent(value: Decimal, precision: u32) -> String {
-    format!("{}%", round(value, precision))
+    kernel::i18n::number_to_percentage(value, precision, false)
 }
 
 /// `BigDecimal#to_s("F")` as Rails interpolates it: at least one decimal, no trailing zeros.

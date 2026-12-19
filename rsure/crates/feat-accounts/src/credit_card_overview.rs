@@ -527,12 +527,12 @@ fn money_in(amount: Decimal, currency: &str) -> String {
 
 /// Sure's `number_to_percentage(value, precision:)`.
 fn percentage(value: Decimal, precision: u32) -> String {
-    format!("{:.*}%", precision as usize, value.round_dp(precision))
+    kernel::i18n::number_to_percentage(value, precision, false)
 }
 
 /// `number_to_percentage(value, precision:, strip_insignificant_zeros: true)`: no trailing zeros.
 fn percentage_stripped(value: Decimal, precision: u32) -> String {
-    format!("{}%", value.round_dp(precision).normalize())
+    kernel::i18n::number_to_percentage(value, precision, true)
 }
 
 fn long_date(date: NaiveDate) -> String {
