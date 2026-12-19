@@ -4,8 +4,8 @@
 use kernel::i18n::{ensure_loaded, has_key};
 
 const LOCALES: [&str; 19] = [
-    "en", "ca", "de", "es", "fr", "hu", "id", "it", "nb", "nl", "pl", "pt-BR", "pt-PT", "ru",
-    "tr", "uk", "vi", "zh-CN", "zh-TW",
+    "en", "ca", "de", "es", "fr", "hu", "id", "it", "nb", "nl", "pl", "pt-BR", "pt-PT", "ru", "tr",
+    "uk", "vi", "zh-CN", "zh-TW",
 ];
 
 const PANEL_KEYS: [&str; 12] = [
