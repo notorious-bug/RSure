@@ -87,12 +87,12 @@ async fn self_removal_from_profile_is_rejected_without_changing_user_or_family()
     let response = request(
         &app,
         "DELETE",
-        "/settings/profile",
+        &format!("/settings/profile?user_id={user_id}"),
         &session,
         &format!("authenticity_token={token}"),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.status(), StatusCode::FOUND);
     assert_eq!(response.headers()[header::LOCATION], "/settings/profile");
     let active: bool = sqlx::query_scalar("SELECT active FROM users WHERE id = $1")
         .bind(user_id)

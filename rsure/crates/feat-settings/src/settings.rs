@@ -83,10 +83,15 @@ async fn render(
 
 /// The sections other crates add to the profile page, between the profile form and the danger
 /// zone (the household members of WS-43). A failing section is logged and left out.
-async fn profile_sections(state: &AppState, current: &CurrentUser) -> Html {
+async fn profile_sections(
+    state: &AppState,
+    current: &CurrentUser,
+    headers: &axum::http::HeaderMap,
+) -> Html {
     let context = kernel::hooks::ProfileContext {
         family_id: current.family.id,
         user_id: current.user.id,
+        base_url: request_base_url(headers),
     };
     let mut html = String::new();
     for rendered in state.hooks.render_profile_sections(state, &context).await {
@@ -98,8 +103,23 @@ async fn profile_sections(state: &AppState, current: &CurrentUser) -> Html {
     Html::raw(html)
 }
 
-async fn profile(State(state): State<AppState>, current: CurrentUser) -> Response {
-    let household = profile_sections(&state, &current).await;
+/// `scheme://host` of the request, behind a proxy as `X-Forwarded-Proto` says.
+fn request_base_url(headers: &axum::http::HeaderMap) -> String {
+    let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+    let scheme = header("x-forwarded-proto")
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .filter(|value| matches!(*value, "http" | "https"))
+        .unwrap_or("http");
+    format!("{scheme}://{}", header("host").unwrap_or("localhost"))
+}
+
+async fn profile(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    let household = profile_sections(&state, &current, &headers).await;
     let label =
         |key: &str, fallback: &str| t_or(&format!("settings.profiles.show.{key}"), fallback);
     let body = ProfilePage {

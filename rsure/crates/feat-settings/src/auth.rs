@@ -494,16 +494,25 @@ async fn sign_up(
     if taken {
         return Ok(Err(SignupFailure::Invalid));
     }
+    // `apply_role_based_ui_defaults`, for the users this sign-up makes: a guest gets the intro
+    // layout with both sidebars off, and members and guests have no AI sidebar because AI is not
+    // part of RSure.
+    let guest = role == kernel::models::Role::Guest;
     let user_id: Uuid = sqlx::query_scalar(
         "INSERT INTO users (family_id, email, password_digest, role, created_at, updated_at,
-                            last_login_at, sessions_count)
-         VALUES ($1, $2, $3, $4, $5, $5, $5, 1) RETURNING id",
+                            last_login_at, sessions_count, ui_layout, show_sidebar,
+                            show_ai_sidebar, ai_enabled)
+         VALUES ($1, $2, $3, $4, $5, $5, $5, 1, $6, $7, $8, $9) RETURNING id",
     )
     .bind(family_id)
     .bind(email)
     .bind(digest)
     .bind(role)
     .bind(now)
+    .bind(if guest { "intro" } else { "dashboard" })
+    .bind(!guest)
+    .bind(role == kernel::models::Role::Admin || role == kernel::models::Role::SuperAdmin)
+    .bind(guest)
     .fetch_one(&mut *tx)
     .await?;
     if let Some(code) = invite_code
