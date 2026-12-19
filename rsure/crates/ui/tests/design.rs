@@ -60,6 +60,12 @@ async fn the_gallery_renders_every_component_in_development() {
         "combobox",
         "pagination",
         "icons",
+        "table",
+        "select",
+        "search",
+        "expand-toggle",
+        "period-picker",
+        "dialog",
     ] {
         assert_selector(&html, &format!("section[id='{id}']"));
     }
@@ -72,6 +78,20 @@ async fn the_gallery_renders_every_component_in_development() {
     assert_eq!(6 + 3 + 1 + 1 + 2, count(&html, "#button button"));
     assert_selector(&html, "#form-fields form");
     assert_selector(&html, "#pagination nav");
+    // Table: on the page, inset in a card, and with a sticky header and its named scroll region.
+    for label in ["Bills", "Bills in a card", "Payment schedule"] {
+        assert_selector(
+            &html,
+            &format!("#table [role='region'][aria-label='{label}'] table"),
+        );
+    }
+    // Select, search, expand toggle, period picker and both dialog variants.
+    assert_eq!(4, count(&html, "#select [data-controller^='select']"));
+    assert_selector(&html, "#search input[name='q']");
+    assert_selector(&html, "#search input[name='q_small'][value='rent']");
+    assert_selector(&html, "#expand-toggle button");
+    assert_selector(&html, "#period-picker [data-controller*='menu']");
+    assert_eq!(2, count(&html, "#dialog [data-controller*='dialog']"));
 }
 
 #[tokio::test]

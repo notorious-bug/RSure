@@ -128,5 +128,5 @@ _Generated from Sure `main` on 2026-12-07. Sizes are estimates (bytes ÷ 42)._
 Checked against `main` at `8e3cfe8a` by reading the code and running the crate's tests on PostgreSQL 19. Boxes above are ticked only where the item holds. Items that need a real Sure database, the Rails reference app or a browser are left open.
 
 - Items 1 to 3 need a browser and the Rails reference app.
-- The `/design` gallery leaves out Dialog, Table, Select, SearchInput, SearchResult, ExpandToggle, Buttonish and PeriodPicker.
+- The `/design` gallery now also shows Table, Select, SearchInput, SearchResult, ExpandToggle, PeriodPicker and Dialog. Buttonish is left out on purpose: it is the shared base of Button and Link, which the gallery already shows, and Sure has no preview for it.
 - The form-macro snapshots are compared with stored goldens, not with fresh Rails output.

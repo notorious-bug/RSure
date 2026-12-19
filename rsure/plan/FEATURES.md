@@ -304,7 +304,7 @@ Each built workstream's "Done when" list was walked against `main` (`8e3cfe8a`) 
 | Workstream | Ticked | Open, with the main reason |
 |---|---|---|
 | WS-00 | 7 of 9 | Reference app on an RSure database (needs Rails); `schema/README.md` lacks the per-column type list |
-| WS-01 | 2 of 5 | Gallery and layout match, console check (need a browser); gallery misses 8 components |
+| WS-01 | 2 of 5 | Gallery and layout match, console check (need a browser); gallery misses only Buttonish (a base class with no preview) |
 | WS-02 | 1 of 5 | Need a real Sure database; `.gitignore` lacks the `data/` and `*.dump` rules the README promises |
 | WS-10 | 1 of 4 | No `DELETE /accounts/:id`; Sure-data match; deferred test groups |
 | WS-11 | 0 of 3 | Missing routes and Stimulus controllers (listed in item 1 above) and several unported Sure test files |
