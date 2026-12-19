@@ -98,7 +98,8 @@ impl HistoryActivities for ProcessorActivities {
         account: &Account,
         now: NaiveDateTime,
     ) -> anyhow::Result<Vec<String>> {
-        let outcome = activities_processor::import_activities(db, ibkr_account, account, now).await?;
+        let outcome =
+            activities_processor::import_activities(db, ibkr_account, account, now).await?;
         Ok(outcome.failed_rows)
     }
 }

@@ -415,6 +415,112 @@ fn is_credentials_error(error: &anyhow::Error) -> bool {
     )
 }
 
-/// The job handlers and cron entries of IBKR syncs. The sync itself runs through the engine's
-/// `sync_provider_item` job, so there is no handler here.
-pub fn register_jobs(_registry: &mut kernel::jobs::Registry) {}
+/// The job that deletes an item flagged with `scheduled_for_deletion` (Sure's `DestroyJob` for an
+/// `IbkrItem`). Its arguments are `{"item_id"}`.
+pub const DESTROY_ITEM_JOB: &str = "destroy_ibkr_item";
+
+/// The IBKR job handlers. The sync itself runs through the engine's `sync_provider_item` job.
+pub fn register_jobs(registry: &mut kernel::jobs::Registry) {
+    registry.register(DESTROY_ITEM_JOB, |state, args| async move {
+        let item_id = args
+            .get("item_id")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .ok_or_else(|| anyhow::anyhow!("{DESTROY_ITEM_JOB} needs an item_id"))?;
+        destroy_item(&state.db, item_id).await;
+        Ok(())
+    });
+}
+
+/// Deletes the item with its IBKR accounts, their account links and its syncs (Sure's
+/// `IbkrItem#destroy` and its `dependent: :destroy` associations). The linked accounts and their
+/// history stay. A failed delete is logged and clears the flag, so the user can try again, as
+/// `DestroyJob#handle_failure` does.
+pub async fn destroy_item(db: &Db, item_id: Uuid) {
+    let family_id: Option<Uuid> =
+        match sqlx::query_scalar("SELECT family_id FROM ibkr_items WHERE id = $1")
+            .bind(item_id)
+            .fetch_optional(db)
+            .await
+        {
+            Ok(family_id) => family_id,
+            Err(error) => {
+                tracing::error!(%error, "DestroyJob could not read IbkrItem {item_id}");
+                return;
+            }
+        };
+    let Some(family_id) = family_id else {
+        return;
+    };
+    let Err(error) = delete_item(db, item_id).await else {
+        return;
+    };
+
+    tracing::error!("DestroyJob failed for IbkrItem {item_id}: {error:#}");
+    let entry = provider_core::debug_log::DebugLog::new(
+        "background_jobs",
+        provider_core::debug_log::Level::Error,
+        format!(
+            "Failed to delete IbkrItem {item_id}: {}",
+            error_class(&error)
+        ),
+        "DestroyJob",
+    )
+    .with_family_id(family_id)
+    .with_provider_key("ibkr")
+    .with_metadata(serde_json::json!({
+        "record_type": "IbkrItem",
+        "record_id": item_id,
+        "error_message": error.to_string().chars().take(500).collect::<String>(),
+    }));
+    provider_core::debug_log::capture(db, entry).await;
+    let restored =
+        sqlx::query("UPDATE ibkr_items SET scheduled_for_deletion = false WHERE id = $1")
+            .bind(item_id)
+            .execute(db)
+            .await;
+    if let Err(error) = restored {
+        tracing::error!(%error, "DestroyJob could not restore IbkrItem {item_id}");
+    }
+}
+
+fn error_class(error: &anyhow::Error) -> &'static str {
+    if error.downcast_ref::<sqlx::Error>().is_some() {
+        "ActiveRecord::StatementInvalid"
+    } else {
+        "StandardError"
+    }
+}
+
+async fn delete_item(db: &Db, item_id: Uuid) -> anyhow::Result<()> {
+    let mut tx = db.begin().await?;
+    sqlx::query(
+        "DELETE FROM account_providers WHERE provider_type = $2 \
+           AND provider_id IN (SELECT id FROM ibkr_accounts WHERE ibkr_item_id = $1)",
+    )
+    .bind(item_id)
+    .bind(PROVIDER_TYPE)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM ibkr_accounts WHERE ibkr_item_id = $1")
+        .bind(item_id)
+        .execute(&mut *tx)
+        .await?;
+    // A sync's children go with it (`Sync has_many :children, dependent: :destroy`).
+    sqlx::query(
+        "WITH RECURSIVE tree AS ( \
+           SELECT id FROM syncs WHERE syncable_type = $2 AND syncable_id = $1 \
+           UNION SELECT s.id FROM syncs s JOIN tree ON s.parent_id = tree.id) \
+         DELETE FROM syncs WHERE id IN (SELECT id FROM tree)",
+    )
+    .bind(item_id)
+    .bind(KIND.syncable_type)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM ibkr_items WHERE id = $1")
+        .bind(item_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}

@@ -305,3 +305,32 @@ async fn perform_sync_schedules_linked_account_sync_under_this_sync() {
 fn today_plus_one() -> chrono::NaiveDate {
     syncer_helpers::today().succ_opt().expect("valid date")
 }
+
+#[tokio::test]
+async fn destroying_an_item_deletes_its_accounts_links_and_syncs_and_keeps_the_account() {
+    let db = fixture_db().await;
+    let fixtures = load_ibkr_fixtures(&db).await;
+    let account_id = create_investment_account(&db, "IBKR Brokerage", "CHF").await;
+    let mut conn = db.acquire().await.expect("connection");
+    ensure_account_provider(&mut conn, fixtures.main_account, Some(account_id), now())
+        .await
+        .expect("linked");
+    drop(conn);
+    item_sync_request(&db, dylan_family(), fixtures.configured_item).await;
+
+    syncer::destroy_item(&db, fixtures.configured_item).await;
+
+    let counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT COUNT(*) FROM ibkr_items WHERE id = $1), \
+                (SELECT COUNT(*) FROM ibkr_accounts WHERE ibkr_item_id = $1), \
+                (SELECT COUNT(*) FROM account_providers WHERE account_id = $2), \
+                (SELECT COUNT(*) FROM syncs WHERE syncable_type = 'IbkrItem' AND syncable_id = $1), \
+                (SELECT COUNT(*) FROM accounts WHERE id = $2)",
+    )
+    .bind(fixtures.configured_item)
+    .bind(account_id)
+    .fetch_one(&*db)
+    .await
+    .expect("counts");
+    assert_eq!(counts, (0, 0, 0, 0, 1));
+}

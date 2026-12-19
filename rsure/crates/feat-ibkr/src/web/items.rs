@@ -275,8 +275,17 @@ pub async fn destroy(
         }
     }
 
+    // `destroy_later`: the flag and the job commit together, so a failed enqueue leaves the flag
+    // unset and the user can try again.
     let mut flag = db.begin().await?;
-    item::claim_scheduled_for_deletion(&mut flag, id).await?;
+    if item::claim_scheduled_for_deletion(&mut flag, id).await? {
+        kernel::jobs::enqueue(
+            &mut *flag,
+            crate::syncer::DESTROY_ITEM_JOB,
+            &serde_json::json!({ "item_id": id }),
+        )
+        .await?;
+    }
     flag.commit().await?;
 
     Ok(turbo::redirect_with(
