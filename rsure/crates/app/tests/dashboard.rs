@@ -564,3 +564,324 @@ async fn dashboard_preview_opt_in_keeps_the_legacy_sankey_payload() {
     assert!(!enabled.contains("Translation missing:"));
     assert_eq!(chart_data(&enabled, "data-sankey-chart-data-value"), legacy);
 }
+
+// Ported from Sure's `test/controllers/pages_controller_test.rb`; names follow the Ruby tests.
+
+fn first_of_month(date: NaiveDate) -> NaiveDate {
+    date.with_day(1).unwrap()
+}
+
+fn this_month() -> NaiveDate {
+    first_of_month(kernel::period::today_in("UTC"))
+}
+
+fn months_back(months: u32) -> NaiveDate {
+    this_month()
+        .checked_sub_months(Months::new(months))
+        .unwrap()
+}
+
+fn month_year(date: NaiveDate) -> String {
+    date.format("%B %Y").to_string()
+}
+
+fn spending_chart(html: &str) -> Value {
+    chart_data(html, "data-spending-chart-data-value")
+}
+
+async fn hide_sections(session: &DashboardSession, sections: &[&str]) {
+    sqlx::query(
+        "UPDATE users SET preferences = COALESCE(preferences, '{}'::jsonb) ||
+                jsonb_build_object('hidden_sections', $2::text[]) WHERE id = $1",
+    )
+    .bind(identify("family_admin"))
+    .bind(sections)
+    .execute(&*session.db)
+    .await
+    .unwrap();
+}
+
+async fn hidden_sections(session: &DashboardSession) -> Vec<String> {
+    let preferences: Value = sqlx::query_scalar("SELECT preferences FROM users WHERE id = $1")
+        .bind(identify("family_admin"))
+        .fetch_one(&*session.db)
+        .await
+        .unwrap();
+    preferences["hidden_sections"]
+        .as_array()
+        .map(|sections| {
+            sections
+                .iter()
+                .filter_map(|section| section.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+async fn patch_form(
+    session: &DashboardSession,
+    path: &str,
+    fields: &str,
+) -> axum::response::Response {
+    let page = request(&session.router, "GET", "/", &session.cookie, "").await;
+    let token = csrf(page).await;
+    let form = format!("_method=patch&authenticity_token={token}&{fields}");
+    request(&session.router, "POST", path, &session.cookie, &form).await
+}
+
+#[tokio::test]
+async fn dashboard() {
+    let session = DashboardSession::signed_in().await;
+    session.page("/").await;
+}
+
+#[tokio::test]
+async fn dashboard_leaves_hidden_sections_out() {
+    let session = DashboardSession::signed_in().await;
+    hide_sections(&session, &["net_worth_chart"]).await;
+
+    let html = session.page("/").await;
+
+    assert!(!html.contains("data-section-key=\"net_worth_chart\""));
+    assert!(html.contains("data-section-key=\"balance_sheet\""));
+    assert!(!html.contains("/dashboard/sections/balance_sheet/hidden"));
+}
+
+#[tokio::test]
+async fn update_section_hidden_hides_and_re_adds_a_section() {
+    let session = DashboardSession::signed_in().await;
+    let endpoint = "/dashboard/sections/net_worth_chart/hidden";
+
+    let response = patch_form(&session, endpoint, "hidden=true").await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let location = response.headers()[header::LOCATION].to_str().unwrap();
+    assert!(location.contains("customize=true"), "{location}");
+    assert!(
+        location.contains("hidden_section=net_worth_chart"),
+        "{location}"
+    );
+    assert_eq!(hidden_sections(&session).await, ["net_worth_chart"]);
+
+    let response = patch_form(&session, endpoint, "hidden=false").await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let location = response.headers()[header::LOCATION].to_str().unwrap();
+    assert!(
+        location.contains("shown_section=net_worth_chart"),
+        "{location}"
+    );
+    assert!(hidden_sections(&session).await.is_empty());
+}
+
+#[tokio::test]
+async fn update_section_hidden_rejects_unknown_sections() {
+    let session = DashboardSession::signed_in().await;
+
+    let response = patch_form(
+        &session,
+        "/dashboard/sections/not_a_widget/hidden",
+        "hidden=true",
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(hidden_sections(&session).await.is_empty());
+}
+
+#[tokio::test]
+async fn update_preferences_ignores_malformed_dashboard_section_layout_without_erroring() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let session = DashboardSession::signed_in().await;
+    let page = request(&session.router, "GET", "/", &session.cookie, "").await;
+    let token = csrf(page).await;
+    let before: Value = sqlx::query_scalar("SELECT preferences FROM users WHERE id = $1")
+        .bind(identify("family_admin"))
+        .fetch_one(&*session.db)
+        .await
+        .unwrap();
+
+    let response = session
+        .router
+        .clone()
+        .oneshot(
+            Request::patch("/dashboard/preferences")
+                .header(header::COOKIE, &session.cookie)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("X-CSRF-Token", token)
+                .body(Body::from(
+                    r#"{"preferences":{"dashboard_section_layout":"not-a-hash"}}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let after: Value = sqlx::query_scalar("SELECT preferences FROM users WHERE id = $1")
+        .bind(identify("family_admin"))
+        .fetch_one(&*session.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        before["dashboard_section_layout"],
+        after["dashboard_section_layout"]
+    );
+}
+
+#[tokio::test]
+async fn dashboard_renders_spending_trend_widget() {
+    let session = DashboardSession::signed_in().await;
+    let html = session.page("/").await;
+    assert!(html.contains("id=\"spending-trend-section\""));
+}
+
+#[tokio::test]
+async fn dashboard_spending_trend_widget_caps_an_in_progress_month_at_today() {
+    let session = DashboardSession::signed_in().await;
+    let account = session.checking("Spending Trend Current Checking").await;
+    let today = kernel::period::today_in("UTC");
+    session
+        .transaction(account, today, 10, "food_and_drink")
+        .await;
+
+    let html = session
+        .page(&format!("/?spending_month={}", this_month()))
+        .await;
+
+    let chart = spending_chart(&html);
+    assert_eq!(
+        chart["current"].as_array().unwrap().len(),
+        today.day() as usize
+    );
+    assert!(chart["days"].as_u64().unwrap() >= u64::from(today.day()));
+}
+
+#[tokio::test]
+async fn dashboard_spending_trend_widget_clamps_invalid_and_future_month_params() {
+    let session = DashboardSession::signed_in().await;
+    let account = session.checking("Spending Trend Clamp Checking").await;
+    session
+        .transaction(
+            account,
+            kernel::period::today_in("UTC"),
+            10,
+            "food_and_drink",
+        )
+        .await;
+
+    session.page("/?spending_month=not-a-date").await;
+    let future = this_month().checked_add_months(Months::new(2)).unwrap();
+    let html = session.page(&format!("/?spending_month={future}")).await;
+
+    let chart = spending_chart(&html);
+    assert_eq!(chart["current"][0]["date"], this_month().to_string());
+}
+
+#[tokio::test]
+async fn dashboard_spending_trend_names_the_compared_month_in_the_comparison_header() {
+    let session = DashboardSession::signed_in().await;
+    let account = session.checking("Spending Trend Label Checking").await;
+    let selected = months_back(2);
+    let previous = months_back(3);
+    session
+        .transaction(account, selected, 10, "food_and_drink")
+        .await;
+
+    let html = session.page(&format!("/?spending_month={selected}")).await;
+
+    let label = month_year(previous);
+    assert_eq!(
+        spending_chart(&html)["comparisons"][0]["label"],
+        label.as_str()
+    );
+    assert!(html.contains(&format!(">{label}<")), "header names {label}");
+}
+
+#[tokio::test]
+async fn dashboard_spending_trend_compares_against_the_previous_month_by_default() {
+    let session = DashboardSession::signed_in().await;
+    let account = session.checking("Spending Trend Default Checking").await;
+    let selected = months_back(2);
+    session
+        .transaction(account, selected, 10, "food_and_drink")
+        .await;
+
+    let html = session.page(&format!("/?spending_month={selected}")).await;
+
+    assert_eq!(
+        spending_chart(&html)["comparisons"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn dashboard_spending_trend_overlays_the_last_n_months_on_the_chart() {
+    let session = DashboardSession::signed_in().await;
+    let account = session.checking("Spending Trend Overlay Checking").await;
+    let selected = months_back(4);
+    for (back, amount) in [(0, 10), (1, 20), (2, 30), (3, 40)] {
+        let date = selected.checked_sub_months(Months::new(back)).unwrap();
+        session
+            .transaction(account, date, amount, "food_and_drink")
+            .await;
+    }
+
+    let html = session
+        .page(&format!(
+            "/?spending_month={selected}&spending_compare_months=3"
+        ))
+        .await;
+
+    let chart = spending_chart(&html);
+    let comparisons = chart["comparisons"].as_array().unwrap();
+    let labels: Vec<String> = (1..=3)
+        .map(|back| month_year(selected.checked_sub_months(Months::new(back)).unwrap()))
+        .collect();
+    let actual: Vec<&str> = comparisons
+        .iter()
+        .map(|c| c["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(actual, labels);
+    let last: Vec<f64> = comparisons
+        .iter()
+        .map(|c| {
+            c["series"].as_array().unwrap().last().unwrap()["value"]
+                .as_f64()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(last, [20.0, 30.0, 40.0]);
+}
+
+#[tokio::test]
+async fn dashboard_spending_trend_falls_back_to_the_previous_month_for_invalid_compare_values() {
+    let session = DashboardSession::signed_in().await;
+    let account = session
+        .checking("Spending Trend Invalid Compare Checking")
+        .await;
+    let selected = months_back(2);
+    session
+        .transaction(account, selected, 10, "food_and_drink")
+        .await;
+
+    for value in ["0", "6", "-1", "abc", "2.5"] {
+        let html = session
+            .page(&format!(
+                "/?spending_month={selected}&spending_compare_months={value}"
+            ))
+            .await;
+        assert_eq!(
+            spending_chart(&html)["comparisons"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1,
+            "for {value:?}"
+        );
+    }
+}
