@@ -67,3 +67,62 @@ jobs:
       # `sqlx prepare --check` has nothing to check: RSure uses runtime-checked queries
       # (`query_as` with `FromRow`), not the compile-time `query!` macros, so there is no
       # offline query cache to keep in step with the schema.
+
+  # Builds both container images from the same static binary and runs packaging/smoke on each.
+  # It runs whenever this workflow does (every change under rsure/), not only for packaging
+  # changes: the smoke test also covers the CLI and the embedded assets, and a path filter would
+  # need a second workflow file.
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [alpine, distroless]
+    env:
+      RSURE_VARIANT: ${{ matrix.variant }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y musl-tools bison flex perl
+
+      - name: Add the musl target
+        run: rustup target add "$(uname -m)-unknown-linux-musl"
+
+      - name: Build the static binary
+        working-directory: rsure
+        run: packaging/build-linux
+
+      - name: Build the static PostgreSQL client tools
+        if: matrix.variant == 'distroless'
+        working-directory: rsure
+        run: packaging/build-pg-client
+
+      - name: Build the image
+        working-directory: rsure
+        run: |
+          target=$(uname -m)-unknown-linux-musl
+          stage=$(mktemp -d)
+          mkdir "$stage/data"
+          tar -C "$stage" -xzf "${CARGO_TARGET_DIR:-target}/rsure-$target.tar.gz"
+          if [[ $RSURE_VARIANT == distroless ]]; then
+            tar -C "$stage" -xzf "${CARGO_TARGET_DIR:-target}/rsure-pg-client-$target.tar.gz"
+            containerfile=packaging/Containerfile.distroless
+          else
+            containerfile=packaging/Containerfile
+          fi
+          podman build -t "localhost/rsure:ci-$RSURE_VARIANT" -f "$containerfile" "$stage"
+          echo "RSURE_IMAGE=localhost/rsure:ci-$RSURE_VARIANT" >> "$GITHUB_ENV"
+
+      - name: Smoke test
+        working-directory: rsure
+        run: packaging/smoke
+
+      - name: Record the image size
+        run: |
+          size=$(podman image inspect --format '{{.Size}}' "$RSURE_IMAGE")
+          echo "${RSURE_VARIANT} image: $((size / 1024 / 1024)) MiB" >> "$GITHUB_STEP_SUMMARY"

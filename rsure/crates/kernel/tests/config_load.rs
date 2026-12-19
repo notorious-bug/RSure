@@ -201,3 +201,31 @@ fn backup_retention_defaults_to_two_weeks_and_can_be_set() {
         Err(ConfigError::InvalidKeepDays(_))
     ));
 }
+
+#[test]
+fn bind_address_needs_neither_a_database_url_nor_a_secret() {
+    let toml = file("bind = \"0.0.0.0:8080\"");
+
+    assert_eq!(
+        kernel::config::bind_address(None, &env(&[]))
+            .unwrap()
+            .to_string(),
+        "127.0.0.1:3000"
+    );
+    assert_eq!(
+        kernel::config::bind_address(Some(&toml.0), &env(&[]))
+            .unwrap()
+            .to_string(),
+        "0.0.0.0:8080"
+    );
+    assert_eq!(
+        kernel::config::bind_address(Some(&toml.0), &env(&[("RSURE_BIND", "[::]:9")]))
+            .unwrap()
+            .to_string(),
+        "[::]:9"
+    );
+    assert!(matches!(
+        kernel::config::bind_address(None, &env(&[("RSURE_BIND", "everywhere")])),
+        Err(ConfigError::InvalidBind(_))
+    ));
+}

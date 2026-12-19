@@ -1,0 +1,18 @@
+# Distroless variant: no shell, no package manager, no libc. Copies only, so the build context is
+# a staging directory holding rsure, locales, pg_dump, pg_restore and an empty data directory
+# (see README.md).
+# The base is a literal FROM so Dependabot can update its digest. For a debugging build with
+# busybox, override it with `podman build --from gcr.io/distroless/static-debian13:debug-nonroot`.
+# static-debian13:nonroot
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
+COPY pg_dump pg_restore /usr/local/bin/
+COPY --chown=65532:65532 data /var/lib/rsure
+COPY rsure /usr/local/bin/rsure
+COPY locales /opt/rsure/locales
+ENV RSURE_LOCALES_DIR=/opt/rsure/locales \
+    RSURE_DATA_DIR=/var/lib/rsure \
+    RSURE_BIND=0.0.0.0:3000
+USER 65532:65532
+EXPOSE 3000
+ENTRYPOINT ["/usr/local/bin/rsure"]
+CMD ["serve"]

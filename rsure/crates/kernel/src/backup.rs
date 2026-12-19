@@ -113,6 +113,57 @@ pub async fn create(
     Ok(target)
 }
 
+/// A dump in the backups directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupFile {
+    pub path: PathBuf,
+    pub size: u64,
+    /// When the file was last written.
+    pub modified: SystemTime,
+}
+
+/// The dumps under [`backups_dir`], newest first (ties broken by name, descending). A missing
+/// directory means no backups yet. Files that do not look like dumps, such as a `.partial` one
+/// from a run in progress, are left out.
+///
+/// # Errors
+/// If the directory exists but cannot be read.
+pub async fn list(config: &Config) -> Result<Vec<BackupFile>, BackupError> {
+    let dir = backups_dir(config);
+    let mut entries = match tokio::fs::read_dir(&dir).await {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(io_error(&dir, source)),
+    };
+    let mut files = Vec::new();
+    while let Some(entry) = entries
+        .next_entry()
+        .await
+        .map_err(|source| io_error(&dir, source))?
+    {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !(name.starts_with(PREFIX) && name.ends_with(SUFFIX)) {
+            continue;
+        }
+        let path = entry.path();
+        let meta = entry
+            .metadata()
+            .await
+            .map_err(|source| io_error(&path, source))?;
+        if !meta.is_file() {
+            continue;
+        }
+        let modified = meta.modified().map_err(|source| io_error(&path, source))?;
+        files.push(BackupFile {
+            path,
+            size: meta.len(),
+            modified,
+        });
+    }
+    files.sort_by(|a, b| (b.modified, &b.path).cmp(&(a.modified, &a.path)));
+    Ok(files)
+}
+
 /// Deletes dumps last written more than `keep_days` days ago; `0` keeps everything. Returns how
 /// many it removed.
 ///

@@ -39,6 +39,7 @@ The gaps below come from reading the code on `main` (routes, module notes and th
 | [WS-25](workstreams/WS-25-loans.md) | Loans: amortization, payoff, simulator | 2 | ✅ Done | 2026-12-18 | `feat-loans` | Parity check for the loan schedule not written |
 | [WS-30](workstreams/WS-30-market-data.md) | Market data: exchange rates and prices | 3 | 🟡 In review | 2026-12-19 | `market-data` | PR open. The investment statement tests waiting for it (WS-15) and the parity check are still to do |
 | [WS-90](workstreams/WS-90-release-cutover.md) | Packaging, backups, switch-over | 3 | 🟠 Gaps | — | `packaging/`, `kernel::backup` | Build, image, compose, systemd, backups and measured memory are in; the Sure switch-over rehearsal is not |
+| [WS-91](workstreams/WS-91-distroless-image.md) | Distroless container image (build option) | 3 | 🟠 Gaps | — | `packaging/`, `rsure healthcheck`, `rsure backup list` | Static PostgreSQL client tools on distroless `static`; shell-free smoke test and CI `package` job. Alpine stays the default image; its build and the CI job are not yet run end to end |
 | [WS-31](workstreams/WS-31-interactive-brokers.md) | Interactive Brokers (Flex Query sync) | 4 | 🗓 Planned, post-v1 | — | `provider-core`, `feat-ibkr` | Plan only. Needs WS-24 and WS-30 first, and builds the shared provider plumbing |
 
 ## 2. Full feature map

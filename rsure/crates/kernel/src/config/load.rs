@@ -1,5 +1,6 @@
 //! Reading [`Config`] from a TOML file and the environment.
 
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use super::Config;
@@ -47,6 +48,37 @@ pub const DEFAULT_BIND: &str = "127.0.0.1:3000";
 pub const DEFAULT_DATA_DIR: &str = "data";
 pub const DEFAULT_BACKUP_KEEP_DAYS: u32 = 14;
 
+fn read_file(file: Option<&Path>) -> Result<FileConfig, ConfigError> {
+    let Some(path) = file else {
+        return Ok(FileConfig::default());
+    };
+    let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    toml::from_str(&text).map_err(|source| ConfigError::Parse {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+/// The address the server binds to, from `RSURE_BIND` or the file's `bind`, else
+/// [`DEFAULT_BIND`]. Unlike [`Config::load`] it needs no database URL or secret, so a health
+/// check can run with the server's address alone.
+///
+/// # Errors
+/// If the file cannot be read or parsed, or the address is not `host:port`.
+pub fn bind_address(
+    file: Option<&Path>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<SocketAddr, ConfigError> {
+    let bind = env("RSURE_BIND")
+        .filter(|value| !value.trim().is_empty())
+        .or(read_file(file)?.bind)
+        .unwrap_or_else(|| DEFAULT_BIND.to_string());
+    bind.parse().map_err(|_| ConfigError::InvalidBind(bind))
+}
+
 impl Config {
     /// Reads the TOML file (if any) and then the environment: `RSURE_BIND`, `DATABASE_URL`,
     /// `RSURE_DATA_DIR`, `RSURE_BACKUP_KEEP_DAYS`, `SECRET_KEY_BASE`, `SURE_DEV_AUTOLOGIN` and the three
@@ -56,19 +88,7 @@ impl Config {
         file: Option<&Path>,
         env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Self, ConfigError> {
-        let from_file = match file {
-            None => FileConfig::default(),
-            Some(path) => {
-                let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
-                    path: path.to_path_buf(),
-                    source,
-                })?;
-                toml::from_str(&text).map_err(|source| ConfigError::Parse {
-                    path: path.to_path_buf(),
-                    source,
-                })?
-            }
-        };
+        let from_file = read_file(file)?;
         let set = |name: &str| env(name).filter(|value| !value.trim().is_empty());
 
         let bind = set("RSURE_BIND")
