@@ -6,7 +6,7 @@ name: RSure
 
 on:
   push:
-    branches: [main]
+    branches: [main, v2]
     paths:
       - "rsure/**"
       - ".github/workflows/rsure.yml"
