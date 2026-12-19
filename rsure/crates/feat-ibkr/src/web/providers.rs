@@ -1,12 +1,12 @@
 //! `Settings::ProvidersController#show`, reduced to the IBKR panel: the Providers page lists only
 //! Interactive Brokers, so its shell is the lede and the panel.
 
+use super::SettingsAdmin;
 use askama::Template;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum_extra::extract::cookie::SignedCookieJar;
 use kernel::AppState;
-use kernel::auth::CurrentUser;
 use kernel::auth::flash;
 use ui::i18n::t;
 use ui::layouts::{Layout, Page};
@@ -24,7 +24,7 @@ struct ShowPage {
 /// `GET /settings/providers`.
 pub async fn show(
     State(state): State<AppState>,
-    current: CurrentUser,
+    SettingsAdmin(current): SettingsAdmin,
     jar: SignedCookieJar,
 ) -> Result<Response, kernel::AppError> {
     let panel_html = panel::render(&state.db, current.family.id, PanelOptions::default()).await?;

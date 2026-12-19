@@ -537,3 +537,31 @@ async fn insert_item(app: &SignedIn, name: &str, query: &str, token: &str) -> Uu
     .unwrap();
     id
 }
+
+#[tokio::test]
+async fn a_member_who_is_not_an_admin_cannot_add_a_connection() {
+    let app = SignedIn::member().await;
+    let before = item_count(&app).await;
+
+    let response = app
+        .send(
+            Method::POST,
+            "/ibkr_items",
+            "ibkr_item[query_id]=QUERY2&ibkr_item[token]=TOKEN2",
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/accounts");
+    assert_eq!(item_count(&app).await, before);
+}
+
+#[tokio::test]
+async fn a_member_who_is_not_an_admin_is_sent_home_from_the_providers_page() {
+    let app = SignedIn::member().await;
+
+    let response = app.get("/settings/providers").await;
+
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/");
+}

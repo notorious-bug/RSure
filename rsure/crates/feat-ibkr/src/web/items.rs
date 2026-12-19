@@ -5,13 +5,13 @@
 
 use std::collections::HashMap;
 
+use super::Admin;
 use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum_extra::extract::cookie::SignedCookieJar;
 use chrono::Utc;
 use kernel::AppState;
-use kernel::auth::CurrentUser;
 use kernel::auth::flash::Flash;
 use kernel::db::Db;
 use kernel::sync;
@@ -100,7 +100,7 @@ pub async fn panel_response(
 /// `POST /ibkr_items`: `IbkrItemsController#create`.
 pub async fn create(
     State(state): State<AppState>,
-    current: CurrentUser,
+    Admin(current): Admin,
     jar: SignedCookieJar,
     headers: HeaderMap,
     Form(fields): Form<Vec<(String, String)>>,
@@ -195,7 +195,7 @@ async fn default_item_name(db: &Db, family_id: Uuid) -> Result<String, kernel::A
 /// `PATCH /ibkr_items/:id`: `IbkrItemsController#update`. A blank field keeps what is stored.
 pub async fn update(
     State(state): State<AppState>,
-    current: CurrentUser,
+    Admin(current): Admin,
     jar: SignedCookieJar,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
@@ -256,7 +256,7 @@ pub async fn update(
 /// The deletion job itself is not in this crate yet, so a flagged connection stays hidden until it is.
 pub async fn destroy(
     State(state): State<AppState>,
-    current: CurrentUser,
+    Admin(current): Admin,
     jar: SignedCookieJar,
     Path(id): Path<Uuid>,
 ) -> Result<Response, kernel::AppError> {
@@ -300,7 +300,7 @@ pub async fn destroy(
 /// client, or by redirecting back.
 pub async fn sync(
     State(state): State<AppState>,
-    current: CurrentUser,
+    Admin(current): Admin,
     jar: SignedCookieJar,
     headers: HeaderMap,
     Path(id): Path<Uuid>,

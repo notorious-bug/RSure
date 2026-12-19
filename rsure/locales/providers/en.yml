@@ -1,6 +1,7 @@
 en:
   settings:
     providers:
+      not_authorized: Not authorized
       ibkr_panel:
         add_connection: Add Interactive Brokers connection
         connection_name_label: Connection name

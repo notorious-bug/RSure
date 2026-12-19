@@ -44,6 +44,15 @@ impl SignedIn {
         Self::for_user(db, identify("family_admin")).await
     }
 
+    /// A signed-in app for a member of the fixture family who is not an admin.
+    pub async fn member() -> Self {
+        load_translations();
+        let db = test_support::test_db().await;
+        test_support::fixtures(&db).await.unwrap();
+        crate::common::load_ibkr_fixtures(&db).await;
+        Self::for_user(db, identify("family_member")).await
+    }
+
     /// The app with `user` signed in.
     async fn for_user(db: TestDb, user: Uuid) -> Self {
         // The app loads the translations at start; the locale middleware needs them to choose.

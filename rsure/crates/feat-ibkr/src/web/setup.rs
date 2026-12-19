@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 
+use super::Admin;
 use askama::Template;
 use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -12,7 +13,6 @@ use axum::response::{IntoResponse, Response};
 use axum_extra::extract::cookie::SignedCookieJar;
 use chrono::{NaiveDateTime, Utc};
 use kernel::AppState;
-use kernel::auth::CurrentUser;
 use kernel::auth::flash::Flash;
 use kernel::models::Account;
 use kernel::money::Money;
@@ -37,7 +37,7 @@ use ui::layouts::{Layout, Page};
 /// one that is configured), or tells the modal that none is configured.
 pub async fn select_accounts(
     State(state): State<AppState>,
-    current: CurrentUser,
+    Admin(current): Admin,
     jar: SignedCookieJar,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
@@ -90,7 +90,7 @@ pub async fn select_accounts(
 /// accounts that are not set up yet selected.
 pub async fn setup_accounts(
     State(state): State<AppState>,
-    current: CurrentUser,
+    Admin(current): Admin,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Response, kernel::AppError> {
@@ -446,7 +446,7 @@ fn money_text(amount: rust_decimal::Decimal, currency: Option<&str>) -> String {
 /// each selected IBKR account that has none.
 pub async fn complete_account_setup(
     State(state): State<AppState>,
-    current: CurrentUser,
+    Admin(current): Admin,
     jar: SignedCookieJar,
     Path(id): Path<Uuid>,
     Form(fields): Form<Vec<(String, String)>>,
@@ -558,7 +558,7 @@ fn t_count(key: &str, count: usize) -> String {
 /// `GET /ibkr_items/select_existing_account`: the modal that lists the IBKR accounts not linked yet.
 pub async fn select_existing_account(
     State(state): State<AppState>,
-    current: CurrentUser,
+    Admin(current): Admin,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, kernel::AppError> {
     let family_id = current.family.id;
@@ -667,7 +667,7 @@ fn select_existing_html(
 /// `POST /ibkr_items/link_existing_account`: links an IBKR account to a manual investment account.
 pub async fn link_existing_account(
     State(state): State<AppState>,
-    current: CurrentUser,
+    Admin(current): Admin,
     jar: SignedCookieJar,
     Form(fields): Form<Vec<(String, String)>>,
 ) -> Result<Response, kernel::AppError> {

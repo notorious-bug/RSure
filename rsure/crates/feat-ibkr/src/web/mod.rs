@@ -11,8 +11,16 @@ mod setup;
 mod turbo;
 
 use axum::Router;
+use axum::extract::FromRequestParts;
+use axum::http::request::Parts;
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
+use axum_extra::extract::cookie::SignedCookieJar;
 use kernel::AppState;
+use kernel::auth::CurrentUser;
+use kernel::auth::flash::Flash;
+use kernel::models::Role;
 
 pub use card::{ConnectionCard, render_card};
 
@@ -52,6 +60,77 @@ pub fn routes() -> Router<AppState> {
             "/ibkr_items/{id}/complete_account_setup",
             post(setup::complete_account_setup),
         )
+}
+
+/// `User#admin?`: an admin or a super admin.
+fn is_admin(current: &CurrentUser) -> bool {
+    matches!(current.user.role, Role::Admin | Role::SuperAdmin)
+}
+
+/// The signed-in admin of an `/ibkr_items` action (`ApplicationController#require_admin!`): anyone
+/// else is sent to the accounts page with an alert, or refused outright outside HTML.
+pub(crate) struct Admin(pub(crate) CurrentUser);
+
+impl FromRequestParts<AppState> for Admin {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let current = CurrentUser::from_request_parts(parts, state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        if is_admin(&current) {
+            return Ok(Self(current));
+        }
+        let accept = parts
+            .headers
+            .get(header::ACCEPT)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        if accept.contains("text/vnd.turbo-stream.html") || accept.contains("application/json") {
+            return Err(StatusCode::FORBIDDEN.into_response());
+        }
+        let jar = SignedCookieJar::from_request_parts(parts, state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        Err(turbo::redirect_with(
+            jar,
+            &Flash::alert(ui::i18n::t("shared.require_admin")),
+            ACCOUNTS_PATH,
+            StatusCode::SEE_OTHER,
+        ))
+    }
+}
+
+/// The signed-in admin of the Providers page (`Settings::ProvidersController#ensure_admin`):
+/// anyone else goes home with an alert.
+pub(crate) struct SettingsAdmin(pub(crate) CurrentUser);
+
+impl FromRequestParts<AppState> for SettingsAdmin {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let current = CurrentUser::from_request_parts(parts, state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        if is_admin(&current) {
+            return Ok(Self(current));
+        }
+        let jar = SignedCookieJar::from_request_parts(parts, state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        Err(turbo::redirect_with(
+            jar,
+            &Flash::alert(ui::i18n::t("settings.providers.not_authorized")),
+            "/",
+            StatusCode::SEE_OTHER,
+        ))
+    }
 }
 
 /// `t(key)` for templates, as a view calls it: `{{ tx.get("ibkr_items.create.success") }}`.
