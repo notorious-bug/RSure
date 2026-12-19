@@ -6,7 +6,7 @@
 //!   previous attempt of the same client (Sure registers its throttle after `:retry` for this).
 //! - Timeouts and failed connections are retried up to `max_retries` times with exponential
 //!   backoff and jitter (Faraday's `interval`, `backoff_factor`, `interval_randomness`). HTTP error
-//!   statuses are not retried, as Faraday's `retry_statuses` default is empty.
+//!   statuses are retried only when listed in `retry_statuses` (empty by default, as in Faraday).
 //! - A 429 becomes [`ErrorKind::RateLimit`], another 4xx or 5xx [`ErrorKind::Http`], and a request
 //!   with no response [`ErrorKind::Unreachable`]. The message carries only the error class, never
 //!   the URL, because these are logged.
@@ -43,6 +43,8 @@ pub struct HttpSettings {
     pub user_agent: Option<String>,
     /// Keep cookies between requests (Yahoo's consent cookie).
     pub cookies: bool,
+    /// HTTP statuses retried like a timeout (Faraday's `retry_statuses`).
+    pub retry_statuses: Vec<u16>,
 }
 
 impl Default for HttpSettings {
@@ -57,6 +59,7 @@ impl Default for HttpSettings {
             min_interval: Duration::ZERO,
             user_agent: None,
             cookies: false,
+            retry_statuses: Vec::new(),
         }
     }
 }
@@ -131,6 +134,16 @@ impl HttpClient {
                 request = request.header(*name, value);
             }
             match request.send().await {
+                Ok(response)
+                    if attempt < self.settings.max_retries
+                        && self
+                            .settings
+                            .retry_statuses
+                            .contains(&response.status().as_u16()) =>
+                {
+                    tokio::time::sleep(self.retry_wait(attempt)).await;
+                    attempt += 1;
+                }
                 Ok(response) => return self.read(response).await,
                 Err(error) if attempt < self.settings.max_retries && retriable(&error) => {
                     tokio::time::sleep(self.retry_wait(attempt)).await;

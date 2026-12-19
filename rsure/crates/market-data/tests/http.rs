@@ -111,3 +111,23 @@ async fn attempts_are_paced_by_the_minimum_interval() {
 
     assert!(started.elapsed() >= Duration::from_millis(300));
 }
+
+#[tokio::test]
+async fn listed_statuses_are_retried_and_others_are_not() {
+    let server = MockServer::start().await;
+    server.on("/x", Canned::status(503));
+    let client = HttpClient::new(
+        "yahoo_finance",
+        HttpSettings {
+            max_retries: 2,
+            retry_interval: Duration::from_millis(1),
+            retry_statuses: vec![503],
+            ..HttpSettings::default()
+        },
+    );
+
+    let error = client.get_json(&server.url("/x"), &[]).await.unwrap_err();
+
+    assert_eq!(ErrorKind::Http(503), error.kind);
+    assert_eq!(3, server.requests_to("/x").len());
+}
