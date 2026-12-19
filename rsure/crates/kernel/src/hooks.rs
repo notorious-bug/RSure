@@ -85,6 +85,8 @@ pub struct LayoutContext {
 pub struct ProfileContext {
     pub family_id: Uuid,
     pub user_id: Uuid,
+    /// `scheme://host` the request came to, for links a user copies and shares.
+    pub base_url: String,
 }
 
 type Renderer<C> = Arc<dyn Fn(AppState, C) -> BoxFuture<anyhow::Result<String>> + Send + Sync>;

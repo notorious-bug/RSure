@@ -294,6 +294,7 @@ async fn profile_sections_render_in_registration_order() {
     let context = ProfileContext {
         family_id: uuid::Uuid::nil(),
         user_id: uuid::Uuid::nil(),
+        base_url: "http://localhost".into(),
     };
 
     let rendered: Vec<String> = hooks
