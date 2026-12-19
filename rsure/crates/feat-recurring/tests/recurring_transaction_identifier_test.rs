@@ -448,10 +448,7 @@ async fn identify_patterns_for_does_not_re_suggest_a_renamed_name_matched_bill()
     identify(&db).await;
     assert_eq!(family_series_count(&db).await, 1);
     let bill = family_series(&db).await.pop().expect("bill");
-    assert_eq!(
-        series::matcher_name(&bill).as_deref(),
-        Some("STREAMCO *CHG")
-    );
+    assert_eq!(series::matcher_name(&bill), Some("STREAMCO *CHG"));
 
     sqlx::query("UPDATE recurring_transactions SET name = 'Streaming' WHERE id = $1")
         .bind(bill.id)
@@ -462,10 +459,7 @@ async fn identify_patterns_for_does_not_re_suggest_a_renamed_name_matched_bill()
 
     assert_eq!(family_series_count(&db).await, 1);
     let bill = reload(&db, bill.id).await;
-    assert_eq!(
-        series::matcher_name(&bill).as_deref(),
-        Some("STREAMCO *CHG")
-    );
+    assert_eq!(series::matcher_name(&bill), Some("STREAMCO *CHG"));
 }
 
 #[tokio::test]
