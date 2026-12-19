@@ -165,6 +165,30 @@ impl World {
             .expect("activities processed");
     }
 
+    /// Runs the whole processor (holdings, activities and the balance anchor) on the account, as a
+    /// sync does after writing a statement.
+    pub async fn process_all(&mut self) {
+        self.reload_ibkr().await;
+        feat_ibkr::processor::process(&self.db, &self.ibkr, &self.account, self.now)
+            .await
+            .expect("account processed");
+        self.account = sqlx::query_as("SELECT * FROM accounts WHERE id = $1")
+            .bind(self.account.id)
+            .fetch_one(self.pool())
+            .await
+            .expect("account row");
+    }
+
+    /// Writes a Flex statement the way a sync does, then runs the whole processor.
+    pub async fn sync_all(&mut self, statement: &Value) {
+        let mut conn = self.db.acquire().await.expect("connection");
+        self.ibkr = upsert_from_ibkr_statement(&mut conn, self.item_id, statement, self.now)
+            .await
+            .expect("statement written");
+        drop(conn);
+        self.process_all().await;
+    }
+
     /// The id of the account's provider link (`account_providers`) for this IBKR account.
     pub async fn account_provider_id(&self) -> Uuid {
         sqlx::query_scalar("SELECT id FROM account_providers WHERE provider_id = $1")

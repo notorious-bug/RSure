@@ -105,5 +105,5 @@ Deliberately skipped Sure tests, with the reason.
 Checked against `main` at `8e3cfe8a` by reading the code and running the crate's tests on PostgreSQL 19. Boxes above are ticked only where the item holds. Items that need a real Sure database, the Rails reference app or a browser are left open.
 
 - Item 2 needs the Sure export; the real comparison test is `#[ignore]`d.
-- Item 3: `query_timing` is `#[ignore]`d and not in the default run; it passed with a slowest query of 49.4 ms on generated data, and the warm-up pass had queries at 51 to 61 ms.
+- Item 3: `query_timing` is `#[ignore]`d and not in the default run; it passed with a slowest query of 49.4 ms on generated data, and the warm-up pass had queries at 51 to 61 ms. Re-measured on 2026-12-19 (PostgreSQL 16, 4 cores, other jobs running): the slowest statement was `monthly_income_expense_totals` at 44 to 68 ms across six runs, with the other category-total queries (`sankey`, `account_sankey`, `totals_whole_window`) at 35 to 53 ms. They share the per-entry exchange-rate subqueries, which are the part to rework if the limit has to hold on slower machines; the margin is within the machine's noise, so no query was changed.
 - Skipped Sure tests (WS-24/WS-30 holdings, Trade Republic, cache, JIT plan) may still be unported.

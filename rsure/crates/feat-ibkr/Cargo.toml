@@ -29,6 +29,7 @@ ui.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+analytics.workspace = true
 http-body-util.workspace = true
 insta.workspace = true
 rust_decimal_macros.workspace = true

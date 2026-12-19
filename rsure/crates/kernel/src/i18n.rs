@@ -185,6 +185,49 @@ pub fn t_or_with(key: &str, default: &str, args: &[(&str, &dyn Display)]) -> Str
     }
 }
 
+/// Rails' `number_to_percentage(value, precision:, strip_insignificant_zeros:)` in the current
+/// locale: halves round away from zero, the separator, thousands delimiter and `%n%` format come
+/// from `number.format` and `number.percentage.format`.
+pub fn number_to_percentage(
+    value: Decimal,
+    precision: u32,
+    strip_insignificant_zeros: bool,
+) -> String {
+    let rounded = value.round_dp_with_strategy(
+        precision,
+        rust_decimal::RoundingStrategy::MidpointAwayFromZero,
+    );
+    let digits = format!("{:.*}", precision as usize, rounded.abs());
+    let (integer, fraction) = digits
+        .split_once('.')
+        .map_or((digits.as_str(), ""), |(integer, fraction)| {
+            (integer, fraction)
+        });
+    let fraction = if strip_insignificant_zeros {
+        fraction.trim_end_matches('0')
+    } else {
+        fraction
+    };
+    let delimiter = t_or("number.percentage.format.delimiter", "");
+    let separator = t_or("number.format.separator", ".");
+    let mut grouped = String::new();
+    for (index, digit) in integer.chars().enumerate() {
+        if index > 0 && (integer.len() - index) % 3 == 0 {
+            grouped.push_str(&delimiter);
+        }
+        grouped.push(digit);
+    }
+    let mut number = grouped;
+    if !fraction.is_empty() {
+        number.push_str(&separator);
+        number.push_str(fraction);
+    }
+    if rounded.is_sign_negative() && !rounded.is_zero() {
+        number.insert(0, '-');
+    }
+    t_or("number.percentage.format.format", "%n%").replace("%n", &number)
+}
+
 /// Whether `locale` itself (no fallbacks) defines `key`.
 pub fn has_key(locale: &str, key: &str) -> bool {
     let store = STORE.read().expect("locale store poisoned");

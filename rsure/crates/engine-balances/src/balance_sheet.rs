@@ -73,6 +73,8 @@ pub struct AccountRow {
     pub id: Uuid,
     pub name: String,
     pub accountable_type: String,
+    /// The depository subtype (`checking`, `savings`, `cash`...); `None` for every other account.
+    pub subtype: Option<String>,
     pub classification: String,
     pub currency: String,
     pub balance: Decimal,
@@ -200,6 +202,12 @@ impl ClassificationGroup {
     }
 }
 
+/// What the net cash line counts when the user has not picked accounts.
+const NET_CASH_DEFAULT_DEPOSITORY_SUBTYPES: [&str; 2] = ["checking", "cash"];
+
+/// The account types the net cash line can count.
+const NET_CASH_ACCOUNTABLE_TYPES: [&str; 2] = ["Depository", "CreditCard"];
+
 #[derive(Debug, Clone)]
 pub struct BalanceSheet {
     pub currency: String,
@@ -214,6 +222,53 @@ impl BalanceSheet {
 
     pub fn net_worth_money(&self) -> Money {
         Money::new(self.net_worth(), &self.currency)
+    }
+
+    /// The accounts the net cash line can count: cash-like assets and credit cards that count
+    /// towards the totals, assets first.
+    pub fn net_cash_account_choices(&self) -> Vec<&AccountRow> {
+        self.assets
+            .accounts
+            .iter()
+            .chain(&self.liabilities.accounts)
+            .filter(|row| row.included_in_finances && !row.exclude_from_reports)
+            .filter(|row| NET_CASH_ACCOUNTABLE_TYPES.contains(&row.accountable_type.as_str()))
+            .collect()
+    }
+
+    /// The accounts of the net cash line: the ones the user picked, or by default every credit
+    /// card and the checking and cash accounts.
+    pub fn net_cash_accounts(&self, account_ids: Option<&[Uuid]>) -> Vec<&AccountRow> {
+        let choices = self.net_cash_account_choices();
+        match account_ids {
+            Some(ids) => choices
+                .into_iter()
+                .filter(|row| ids.contains(&row.id))
+                .collect(),
+            None => choices
+                .into_iter()
+                .filter(|row| {
+                    row.accountable_type == "CreditCard"
+                        || NET_CASH_DEFAULT_DEPOSITORY_SUBTYPES
+                            .contains(&row.subtype.as_deref().unwrap_or("checking"))
+                })
+                .collect(),
+        }
+    }
+
+    /// Cash minus debts across `accounts`, in the family's currency.
+    pub fn net_cash(&self, accounts: &[&AccountRow]) -> Money {
+        let total: Decimal = accounts
+            .iter()
+            .map(|row| {
+                if row.classification == "asset" {
+                    row.converted_balance
+                } else {
+                    -row.converted_balance
+                }
+            })
+            .sum();
+        Money::new(total, &self.currency)
     }
 
     pub fn classification_groups(&self) -> [&ClassificationGroup; 2] {
@@ -237,6 +292,7 @@ struct Row {
     id: Uuid,
     name: Option<String>,
     accountable_type: Option<String>,
+    subtype: Option<String>,
     classification: Option<String>,
     currency: Option<String>,
     balance: Option<Decimal>,
@@ -247,13 +303,14 @@ struct Row {
 /// `Account.visible.accessible_by(user)` with each row's `included_in_finances_for(user)`.
 async fn visible_rows(db: &Db, family_id: Uuid, viewer: Option<&Viewer>) -> sqlx::Result<Vec<Row>> {
     sqlx::query_as(
-        "SELECT a.id, a.name, a.accountable_type, a.classification::text AS classification, \
+        "SELECT a.id, a.name, a.accountable_type, d.subtype, a.classification::text AS classification, \
            a.currency, a.balance, a.exclude_from_reports, \
            CASE WHEN $2::uuid IS NULL THEN true ELSE \
              (a.owner_id = $2 OR EXISTS (SELECT 1 FROM account_shares s \
                 WHERE s.account_id = a.id AND s.user_id = $2 AND s.include_in_finances)) END \
              AS included_in_finances \
          FROM accounts a \
+         LEFT JOIN depositories d ON a.accountable_type = 'Depository' AND d.id = a.accountable_id \
          WHERE a.family_id = $1 AND a.status IN ('draft', 'active') \
            AND ($2::uuid IS NULL OR a.owner_id = $2 \
                 OR EXISTS (SELECT 1 FROM account_shares s WHERE s.account_id = a.id AND s.user_id = $2)) \
@@ -325,6 +382,7 @@ pub async fn balance_sheet(
             id: row.id,
             name: row.name.unwrap_or_default(),
             accountable_type: row.accountable_type.unwrap_or_default(),
+            subtype: row.subtype,
             classification: row.classification.clone().unwrap_or_default(),
             currency,
             balance,

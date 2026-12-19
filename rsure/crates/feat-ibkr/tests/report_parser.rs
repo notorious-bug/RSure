@@ -207,3 +207,43 @@ fn open_positions_on(date: &str) -> String {
 "#
     )
 }
+
+// Sure: test/models/ibkr_account/funds_and_bonds_test.rb: "the current balance sums every asset
+// category's position value"
+#[test]
+fn the_current_balance_sums_every_asset_categorys_position_value() {
+    let xml = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../test/fixtures/files/ibkr/flex_statement_funds_bonds.xml"
+    ))
+    .expect("the funds and bonds fixture is readable");
+
+    let parsed = parse(&xml).expect("the statement parses");
+
+    // 9850 bond + 2500 fund + 300 option + 1500 stock, plus 1000 cash: IBKR's NAV.
+    assert_eq!(
+        decimal(&account(&parsed, 0)["current_balance"]),
+        dec!(15150.00)
+    );
+}
+
+// Sure: test/models/ibkr_account/funds_and_bonds_test.rb: "a position value row with no category is
+// taken as the total"
+#[test]
+fn a_position_value_row_with_no_category_is_taken_as_the_total() {
+    let xml = nav_statement_xml("");
+    let xml = xml.replace(
+        r#"<ChangeInPositionValue accountId="U1234567" currency="BASE_SUMMARY" endOfPeriodValue="800.00" />"#,
+        r#"<ChangeInPositionValue accountId="U1234567" currency="BASE_SUMMARY" assetCategory="STK" endOfPeriodValue="1500" />
+      <ChangeInPositionValue accountId="U1234567" currency="BASE_SUMMARY" assetCategory="" endOfPeriodValue="1800" />
+      <ChangeInPositionValue accountId="U1234567" currency="BASE_SUMMARY" assetCategory="BOND" endOfPeriodValue="300" />"#,
+    );
+    // Without the NAV rows the balance is the positions' value plus cash (200).
+    let start = xml.find("<EquitySummaryInBase>").expect("opens");
+    let end = xml.find("</EquitySummaryInBase>").expect("closes") + "</EquitySummaryInBase>".len();
+    let xml = format!("{}{}", &xml[..start], &xml[end..]);
+
+    let parsed = parse(&xml).expect("the statement parses");
+
+    assert_eq!(decimal(&account(&parsed, 0)["current_balance"]), dec!(2000));
+}

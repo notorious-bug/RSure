@@ -398,7 +398,7 @@ impl Detail<'_> {
                 "bills.detail.rule_learned_tolerance",
                 &[(
                     "percent",
-                    &format!("{:.1}%", kernel::money::round(hints.learned_pct, 1)),
+                    &kernel::i18n::number_to_percentage(hints.learned_pct, 1, false),
                 )],
             )));
         }

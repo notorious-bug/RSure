@@ -220,6 +220,12 @@ impl Preferences<'_> {
         self.flag("dashboard_two_column")
     }
 
+    /// The accounts the dashboard's net cash line counts, once the user has picked them (`None`:
+    /// the default selection).
+    pub fn net_cash_account_ids(&self) -> Option<Vec<String>> {
+        string_list(self.get("net_cash_account_ids"))
+    }
+
     pub fn always_expanded_account_groups(&self) -> Vec<String> {
         string_list(self.get("always_expanded_account_groups")).unwrap_or_default()
     }

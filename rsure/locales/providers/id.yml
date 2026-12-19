@@ -1,0 +1,88 @@
+id:
+  settings:
+    providers:
+      not_authorized: Tidak berwenang
+      ibkr_panel:
+        add_connection: Tambah koneksi Interactive Brokers
+        connection_name_label: Nama koneksi
+        connection_name_placeholder: mis. IBKR Irlandia, IBKR AS
+        disconnect: Putuskan koneksi
+        disconnect_confirm_named: Putuskan koneksi %{name}?
+        setup_accounts: Atur rekening
+        steps:
+          step_1: Di Portal Klien IBKR Anda, buka "Performance & Reports" > "Flex
+            Queries".
+          step_2: Klik ikon "+" di bagian "Activity Flex Query" untuk membuat kueri
+            baru.
+          step_3: Beri nama kueri Anda (mis. "Sure Sync"), lalu tinjau detail Flex
+            Query di bawah ini dan aktifkan bagian, kolom, dan opsi konfigurasi yang
+            tercantum.
+          step_4: Simpan kueri, catat "Query ID" Anda, lalu gunakan ikon roda gigi
+            di bagian "Flex Web Service Configuration" untuk membuat Token akses.
+          step_5: Tempel Query ID dan Token Anda di bawah ini, simpan konfigurasi,
+            lalu buka Rekening untuk menautkan rekening IBKR yang ditemukan.
+        flex_query_details:
+          eyebrow: Flex Query
+          title: Bagian, kolom, dan konfigurasi
+          summary: Rentangkan untuk melihat bagian, kolom, dan pengaturan persis yang
+            harus disertakan dalam IBKR Activity Flex Query Anda.
+          sections_heading: Aktifkan bagian dan kolom ini
+          configuration_heading: Atur opsi kueri ini
+        sections:
+          account_information: 'Account Information: Account ID, Currency'
+          cash_report: 'Cash Report:'
+          cash_report_options: 'Options: None'
+          cash_report_fields: 'Fields: Currency, Ending Cash'
+          cash_transactions: 'Cash Transactions:'
+          cash_transactions_options: 'Options: Dividends, Deposits & Withdrawals,
+            Detail'
+          cash_transactions_fields: 'Fields: Amount, Conid, Currency, FX Rate To Base,
+            Report Date, Transaction ID, Type'
+          change_in_position_value_summary: 'Change In Position Value Summary: Currency,
+            End Of Period Value'
+          net_asset_value: 'Net Asset Value (NAV) in Base:'
+          net_asset_value_options: 'Options: None'
+          net_asset_value_fields: 'Fields: Currency, Report Date, Total'
+          open_positions: 'Open Positions:'
+          open_positions_options: 'Options: Summary'
+          open_positions_fields: 'Fields: Asset Class, Conid, Cost Basis Price, Currency,
+            FX Rate To Base, Mark Price, Quantity, Report Date, Security ID, Security
+            ID Type, Side, Symbol'
+          trades: 'Trades:'
+          trades_options: 'Options: Execution'
+          trades_fields: 'Fields: Asset Class, Buy/Sell, Conid, Currency, FX Rate
+            To Base, IB Commission, IB Commission Currency, Quantity, Symbol, Trade
+            Date, Trade ID, TradePrice, Transaction ID'
+        configuration:
+          models: 'Models: Optional'
+          format: 'Format: XML'
+          period: 'Period: Last 365 Calendar Days'
+          date_format: 'Date Format: yyyy-MM-dd'
+          time_format: 'Time Format: HH:mm:ss'
+          date_time_separator: 'Date/Time Separator: ; (titik koma)'
+          profit_and_loss: 'Profit and Loss: Default'
+          all_other_options: 'Semua opsi konfigurasi lainnya: "No"'
+        report_window_note: Laporan Flex IBKR terbatas pada rentang kueri yang Anda
+          konfigurasikan di IBKR. Sure akan mengimpor seluruh kepemilikan saat ini
+          ditambah aktivitas hingga 365 hari terakhir dari laporan ini.
+        sync: Sinkronkan
+        query_id_label: Query ID
+        query_id_placeholder_new: Masukkan IBKR Flex Query ID Anda
+        query_id_placeholder_existing: Biarkan kosong untuk mempertahankan Query ID
+          saat ini
+        token_label: Token
+        token_placeholder_new: Masukkan IBKR Flex Web Service Token Anda
+        token_placeholder_existing: Biarkan kosong untuk mempertahankan Token saat
+          ini
+        update_configuration: Perbarui Konfigurasi
+        not_configured: Belum dikonfigurasi.
+      sync_provider_in_progress: Sinkronisasi dimulai.
+      bank_sync:
+        page_title: Sinkronisasi bank
+        lede: Hubungkan rekening eksternal agar transaksi, saldo, dan kepemilikan
+          masuk ke Sure secara otomatis.
+      encryption_error:
+        title: Kunci enkripsi belum diatur
+        message: Sinkronisasi bank memerlukan enkripsi Active Record yang telah dikonfigurasi.
+          Atur primary_key, deterministic_key, dan key_derivation_salt di kredensial
+          Rails atau variabel lingkungan Anda.

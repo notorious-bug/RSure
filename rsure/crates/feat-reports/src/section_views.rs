@@ -555,7 +555,7 @@ pub(crate) async fn investments(
                     cells: vec![
                         format!("{} · {}", holding.ticker(), holding.name()),
                         ui::holding_value::weight_text(holding.weight, |weight| {
-                            format!("{weight:.1}%")
+                            kernel::i18n::number_to_percentage(weight, 1, false)
                         }),
                         holding.amount.map_or_else(
                             || ui::i18n::t("shared.holding_value.unavailable"),

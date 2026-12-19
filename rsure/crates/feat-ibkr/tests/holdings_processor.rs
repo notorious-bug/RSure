@@ -234,3 +234,25 @@ async fn unsupported_categories_and_incomplete_rows_are_still_skipped() {
 
     assert_eq!(0, holdings_count(&db, account.id).await);
 }
+
+// Sure: test/models/ibkr_account_processor_test.rb: "processor computes weighted provider cost basis
+// for grouped lots"
+#[tokio::test]
+async fn lots_of_one_security_get_the_weighted_provider_cost_basis() {
+    let db = fixture_db().await;
+    let second = merged(
+        &stock_position(),
+        json!({ "position": "20", "cost_basis_price": "122.00" }),
+    );
+    let (ibkr, account) = setup(&db, json!([stock_position(), second])).await;
+
+    run(&db, &ibkr, &account).await;
+
+    let holding = holdings_by_ticker(&db, account.id).await["AAPL"].clone();
+    assert_eq!(dec!(30), holding.qty);
+    let cost_basis = holding.cost_basis.expect("cost basis");
+    assert!(
+        (cost_basis - dec!(123.1667)).abs() <= dec!(0.0001),
+        "weighted cost basis was {cost_basis}"
+    );
+}

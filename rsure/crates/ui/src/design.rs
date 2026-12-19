@@ -19,11 +19,16 @@ use crate::{
         controls::{Segment, SegmentedControl, Tabs, Toggle, Tooltip},
         disclosure::{Disclosure, Section},
         link::Link,
-        overlays::{Menu, MenuItem, Popover},
+        overlays::{Dialog, DialogHeader, Menu, MenuItem, Popover},
         pill::Pill,
         progress_ring::ProgressRing,
-        simple::{ActionRow, Card, DetailRow, EmptyState, FilledIcon, Note, ReviewRow},
+        select::{Select, SelectItem},
+        simple::{
+            ActionRow, Card, DetailRow, EmptyState, ExpandToggle, FilledIcon, Note, ReviewRow,
+            SearchInput, SearchResult,
+        },
         sparkline::Sparkline,
+        table::{Column, Table},
     },
     forms::{Field, FormBuilder},
     html::{Attrs, Html, escape},
@@ -31,6 +36,7 @@ use crate::{
     layouts::{Layout, Page},
     pagination::{Pagination, Pagy},
     partials::{badge, color_avatar, color_badge, progress_circle},
+    period_picker::PeriodPicker,
 };
 
 /// The gallery's route; `routes()` in the crate root merges it.
@@ -337,6 +343,156 @@ pub fn gallery() -> Html {
         &Icon::new("x").as_button(true).render().0,
     ));
 
+    out.push_str(&section("Table", &tables()));
+    out.push_str(&section("Select", &selects()));
+    out.push_str(&section("Search", &search()));
+    out.push_str(&section("Expand toggle", &expand_toggle()));
+    out.push_str(&section("Period picker", &period_picker()));
+    out.push_str(&section("Dialog", &dialogs()));
+
     out.push_str("</div>");
     Html(out)
+}
+
+/// `DS::Table` as the Lookbook shows it: on the page, inset in a card, and with a sticky header.
+fn tables() -> String {
+    let bills = [
+        ("Rent", "Monthly", "$1,500.00", "Active"),
+        ("Streaming", "Monthly", "$15.99", "Active"),
+        ("Car insurance", "Every 6 months", "$412.30", "Paused"),
+    ];
+    type Bill = (&'static str, &'static str, &'static str, &'static str);
+    let columns = |table: Table<Bill>| {
+        table
+            .column(Column::new("Name", |row: &Bill, _| Html::text(row.0)))
+            .column(
+                Column::new("Frequency", |row: &Bill, _| Html::text(row.1)).class("text-secondary"),
+            )
+            .column(Column::new("Amount", |row: &Bill, _| Html::text(row.2)).numeric())
+            .column(Column::new("Status", |row: &Bill, _| Html::text(row.3)))
+    };
+    let payments: Vec<(u32, u32)> = (1..=36).map(|n| (n, 36_000 - n * 1_000)).collect();
+    format!(
+        "<div class=\"w-full max-w-[640px] space-y-6\">{}<div class=\"bg-container rounded-xl shadow-border-xs p-4\">{}</div>{}</div>",
+        columns(Table::new(bills.to_vec()).label("Bills"))
+            .render()
+            .0,
+        columns(Table::new(bills.to_vec()).inset().label("Bills in a card"))
+            .render()
+            .0,
+        Table::new(payments)
+            .sticky_header()
+            .label("Payment schedule")
+            .row_class(|payment| (payment.0 <= 6).then(|| "bg-container-inset".to_string()))
+            .column(
+                Column::new("#", |payment: &(u32, u32), _| Html::text(
+                    payment.0.to_string()
+                ))
+                .class("text-secondary tabular-nums")
+            )
+            .column(Column::new("Payment", |_: &(u32, u32), _| Html::text("$1,000.00")).numeric())
+            .column(
+                Column::new("Remaining balance", |payment: &(u32, u32), _| Html::text(
+                    format!("${}.00", payment.1)
+                ))
+                .numeric()
+            )
+            .render()
+            .0,
+    )
+}
+
+/// `DS::Select` in its plain, placeholder and searchable forms, and disabled.
+fn selects() -> String {
+    let items = || {
+        vec![
+            SelectItem::new("checking", "Checking"),
+            SelectItem::new("savings", "Savings"),
+            SelectItem::new("credit", "Credit card"),
+        ]
+    };
+    join([
+        Select::new(Some("account"), "kind", items())
+            .label("Account type")
+            .selected("savings")
+            .render(),
+        Select::new(Some("account"), "other_kind", items())
+            .label("With a placeholder")
+            .placeholder("Pick one")
+            .render(),
+        Select::new(Some("account"), "searchable_kind", items())
+            .label("Searchable")
+            .searchable()
+            .render(),
+        Select::new(Some("account"), "disabled_kind", items())
+            .label("Disabled")
+            .disabled()
+            .render(),
+    ])
+}
+
+/// `DS::SearchInput` in both variants and a `DS::SearchResult` row.
+fn search() -> String {
+    join([
+        SearchInput::new()
+            .name("q")
+            .placeholder("Search")
+            .aria_label("Search")
+            .render(),
+        SearchInput::new()
+            .variant("sm")
+            .name("q_small")
+            .placeholder("Search (small)")
+            .aria_label("Search small")
+            .value("rent")
+            .render(),
+        SearchResult::new("#")
+            .title("Rent")
+            .subtitle("Transaction")
+            .icon("home")
+            .render(),
+    ])
+}
+
+fn expand_toggle() -> String {
+    ExpandToggle::new(
+        "Expand all",
+        "Collapse all",
+        Attrs::new().data("design_expand_all", "true"),
+    )
+    .render()
+    .0
+}
+
+/// `DS::PeriodPicker` with a preset period selected.
+fn period_picker() -> String {
+    let today = NaiveDate::from_ymd_opt(2026, 5, 20).expect("a valid date");
+    PeriodPicker::new("last_30_days", "/design", today)
+        .render()
+        .0
+}
+
+/// `DS::Dialog` as a modal and as a drawer, closed: a dialog opens from its own trigger.
+fn dialogs() -> String {
+    let modal = Dialog::new()
+        .variant("modal")
+        .header(DialogHeader::new().title("Sample modal title"))
+        .body(Html::raw(
+            "<p>Welcome to Sure! This is some test modal content.</p>",
+        ))
+        .action(Button::new().text("Cancel").variant("outline"), true)
+        .action(Button::new().text("Submit"), false);
+    let drawer = Dialog::new()
+        .variant("drawer")
+        .header(DialogHeader::new().title("Drawer title"))
+        .section(
+            "Section 1",
+            Html::raw("<div class=\"p-2\">Section 1 content</div>"),
+        )
+        .section(
+            "Section 2",
+            Html::raw("<div class=\"p-2\">Section 2 content</div>"),
+        )
+        .action(Button::new().text("Example action"), false);
+    join([modal.render(), drawer.render()])
 }

@@ -1161,6 +1161,7 @@ dependencies = [
 name = "feat-ibkr"
 version = "0.1.0"
 dependencies = [
+ "analytics",
  "anyhow",
  "askama",
  "axum",

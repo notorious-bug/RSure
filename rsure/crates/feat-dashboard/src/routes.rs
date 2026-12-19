@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use crate::{
     data::{self, parse_date},
-    views,
+    views, widgets,
 };
 
 pub(crate) fn routes() -> Router<AppState> {
@@ -111,6 +111,14 @@ async fn update_preferences(
         let mut preferences = serde_json::Map::new();
         for (key, value) in form_urlencoded::parse(&bytes) {
             match key.as_ref() {
+                "preferences[net_cash_account_ids][]" => {
+                    let ids = preferences
+                        .entry("net_cash_account_ids")
+                        .or_insert_with(|| json!([]));
+                    if let Some(ids) = ids.as_array_mut() {
+                        ids.push(Value::String(value.into_owned()));
+                    }
+                }
                 "preferences[cashflow_preview_enabled]" => {
                     preferences.insert(
                         "cashflow_preview_enabled".into(),
@@ -210,6 +218,27 @@ async fn update_section_hidden(
     let Some(hidden) = hidden else {
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     };
+    // Resolved before the change: hiding the spending widget would otherwise skip resolving
+    // its own filter on the way out.
+    let all_params: Vec<(String, String)> =
+        query.iter().chain(body_pairs.iter()).cloned().collect();
+    let spending_ids = if all_params
+        .iter()
+        .any(|(key, _)| key.trim_end_matches("[]") == "spending_category_ids")
+    {
+        let widget_hidden = current
+            .user
+            .preferences()
+            .dashboard_hidden_sections()
+            .iter()
+            .any(|key| key == "spending_trend");
+        match widgets::resolve_category_ids(&state, &current, &all_params, widget_hidden).await {
+            Ok(ids) => Some(ids.unwrap_or_default()),
+            Err(error) => return error.into_response(),
+        }
+    } else {
+        None
+    };
     if let Err(error) = kernel::models::User::update_dashboard_section_hidden(
         &state.db,
         current.user.id,
@@ -243,6 +272,13 @@ async fn update_section_hidden(
                 .filter(|(key, _)| is_dashboard_view_param(key)),
         )
         .collect();
+    if let Some(ids) = spending_ids {
+        preserved.retain(|(key, _)| key.trim_end_matches("[]") != "spending_category_ids");
+        preserved.extend(
+            ids.into_iter()
+                .map(|id| ("spending_category_ids[]".to_owned(), id)),
+        );
+    }
     preserved.push(("customize".to_string(), "true".to_string()));
     preserved.push((flag.to_string(), section_key));
     let location = format!(
@@ -315,6 +351,16 @@ fn sanitize_preferences(input: &Value) -> Value {
         .filter(|value| value.is_object())
     {
         output.insert("dashboard_section_layout".to_string(), value.clone());
+    }
+    if let Some(ids) = input.get("net_cash_account_ids").and_then(Value::as_array) {
+        // A blank id lets unchecking every account save an empty selection.
+        let ids: Vec<Value> = ids
+            .iter()
+            .filter(|id| id.as_str().is_none_or(|text| !text.trim().is_empty()))
+            .filter(|id| !id.is_null())
+            .cloned()
+            .collect();
+        output.insert("net_cash_account_ids".to_string(), Value::Array(ids));
     }
     if input
         .get("cashflow_sankey_group_by")

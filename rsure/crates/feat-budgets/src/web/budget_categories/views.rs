@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use chrono::NaiveDate;
 use kernel::i18n::{l_date, t, t_with};
 use kernel::money::{Currency, FormatOptions, Money};
-use rust_decimal::{Decimal, RoundingStrategy};
+use rust_decimal::Decimal;
 use ui::context;
 use ui::ds::button::Button;
 use ui::ds::controls::Toggle;
@@ -116,10 +116,11 @@ fn symbol_and_step(code: &str) -> (String, String) {
 /// Rails' `number_to_percentage(value, precision:)` in the English format, halves rounded away
 /// from zero.
 pub fn number_to_percentage(value: f64, precision: u32) -> String {
-    let rounded = Decimal::from_f64_retain(value)
-        .unwrap_or_default()
-        .round_dp_with_strategy(precision, RoundingStrategy::MidpointAwayFromZero);
-    format!("{}%", rounded.normalize())
+    kernel::i18n::number_to_percentage(
+        Decimal::from_f64_retain(value).unwrap_or_default(),
+        precision,
+        true,
+    )
 }
 
 /// `form_with`'s wrapper: the form tag, the method override and the CSRF token.
