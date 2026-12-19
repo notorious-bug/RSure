@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use crate::{
     data::{self, parse_date},
-    views,
+    views, widgets,
 };
 
 pub(crate) fn routes() -> Router<AppState> {
@@ -218,6 +218,27 @@ async fn update_section_hidden(
     let Some(hidden) = hidden else {
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     };
+    // Resolved before the change: hiding the spending widget would otherwise skip resolving
+    // its own filter on the way out.
+    let all_params: Vec<(String, String)> =
+        query.iter().chain(body_pairs.iter()).cloned().collect();
+    let spending_ids = if all_params
+        .iter()
+        .any(|(key, _)| key.trim_end_matches("[]") == "spending_category_ids")
+    {
+        let widget_hidden = current
+            .user
+            .preferences()
+            .dashboard_hidden_sections()
+            .iter()
+            .any(|key| key == "spending_trend");
+        match widgets::resolve_category_ids(&state, &current, &all_params, widget_hidden).await {
+            Ok(ids) => Some(ids.unwrap_or_default()),
+            Err(error) => return error.into_response(),
+        }
+    } else {
+        None
+    };
     if let Err(error) = kernel::models::User::update_dashboard_section_hidden(
         &state.db,
         current.user.id,
@@ -251,6 +272,13 @@ async fn update_section_hidden(
                 .filter(|(key, _)| is_dashboard_view_param(key)),
         )
         .collect();
+    if let Some(ids) = spending_ids {
+        preserved.retain(|(key, _)| key.trim_end_matches("[]") != "spending_category_ids");
+        preserved.extend(
+            ids.into_iter()
+                .map(|id| ("spending_category_ids[]".to_owned(), id)),
+        );
+    }
     preserved.push(("customize".to_string(), "true".to_string()));
     preserved.push((flag.to_string(), section_key));
     let location = format!(

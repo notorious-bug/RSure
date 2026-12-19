@@ -10,7 +10,7 @@ use chrono::{Datelike, Months, NaiveDate, Utc};
 use kernel::auth::{SESSION_COOKIE, cookie_key, session_cookie};
 use kernel::models::Session;
 use kernel::test_support::{self, TestDb, identify};
-use scraper::{Html, Selector};
+use scraper::{ElementRef, Html, Selector};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -70,6 +70,116 @@ impl DashboardSession {
         .unwrap()
     }
 
+    /// A checking account of the family that is left out of reports and cashflow totals.
+    pub async fn excluded_checking(&self, name: &str) -> Uuid {
+        let id = self.checking(name).await;
+        sqlx::query("UPDATE accounts SET exclude_from_reports = true WHERE id = $1")
+            .bind(id)
+            .execute(&*self.db)
+            .await
+            .unwrap();
+        id
+    }
+
+    /// A checking account of another family, with an expense on it.
+    pub async fn other_familys_account(&self) -> Uuid {
+        let family: Uuid = sqlx::query_scalar(
+            "INSERT INTO families (name, currency, created_at, updated_at)
+             VALUES ('Other Family', 'USD', NOW(), NOW()) RETURNING id",
+        )
+        .fetch_one(&*self.db)
+        .await
+        .unwrap();
+        sqlx::query_scalar(
+            "WITH checking AS (
+                INSERT INTO depositories (subtype, created_at, updated_at)
+                VALUES ('checking', NOW(), NOW()) RETURNING id
+             )
+             INSERT INTO accounts (family_id, name, accountable_type, accountable_id,
+                                   currency, balance, created_at, updated_at)
+             SELECT $1, 'Other Family Checking', 'Depository', checking.id, 'USD', 0, NOW(), NOW()
+             FROM checking RETURNING id",
+        )
+        .bind(family)
+        .fetch_one(&*self.db)
+        .await
+        .unwrap()
+    }
+
+    /// A transaction of a given kind (`investment_contribution`, say) in a currency.
+    pub async fn transaction_of_kind(
+        &self,
+        account: Uuid,
+        date: NaiveDate,
+        amount: i32,
+        category: Option<Uuid>,
+        kind: &str,
+        currency: &str,
+    ) {
+        sqlx::query(
+            "WITH inserted_transaction AS (
+               INSERT INTO transactions (category_id, kind, created_at, updated_at)
+               VALUES ($1, $6, NOW(), NOW()) RETURNING id
+             )
+             INSERT INTO entries (account_id, name, entryable_type, entryable_id, amount,
+                                  date, currency, created_at, updated_at)
+             SELECT $2, 'Sankey', 'Transaction', inserted_transaction.id, $3, $4, $5,
+                    NOW(), NOW()
+             FROM inserted_transaction",
+        )
+        .bind(category)
+        .bind(account)
+        .bind(amount)
+        .bind(date)
+        .bind(currency)
+        .bind(kind)
+        .execute(&*self.db)
+        .await
+        .unwrap();
+    }
+
+    /// A category of the family, a subcategory when `parent` is given.
+    pub async fn category(&self, name: &str, parent: Option<Uuid>) -> Uuid {
+        sqlx::query_scalar(
+            "INSERT INTO categories (family_id, name, parent_id, created_at, updated_at)
+             VALUES ($1, $2, $3, NOW(), NOW()) RETURNING id",
+        )
+        .bind(identify("dylan_family"))
+        .bind(name)
+        .bind(parent)
+        .fetch_one(&*self.db)
+        .await
+        .unwrap()
+    }
+
+    /// An expense (positive `amount`) or income (negative) in a category chosen by id, or none.
+    pub async fn transaction_in(
+        &self,
+        account: Uuid,
+        date: NaiveDate,
+        amount: i32,
+        category: Option<Uuid>,
+    ) {
+        sqlx::query(
+            "WITH inserted_transaction AS (
+               INSERT INTO transactions (category_id, created_at, updated_at)
+               VALUES ($1, NOW(), NOW()) RETURNING id
+             )
+             INSERT INTO entries (account_id, name, entryable_type, entryable_id, amount,
+                                  date, currency, created_at, updated_at)
+             SELECT $2, 'Spending filter', 'Transaction', inserted_transaction.id, $3, $4, 'USD',
+                    NOW(), NOW()
+             FROM inserted_transaction",
+        )
+        .bind(category)
+        .bind(account)
+        .bind(amount)
+        .bind(date)
+        .execute(&*self.db)
+        .await
+        .unwrap();
+    }
+
     pub async fn transaction(&self, account: Uuid, date: NaiveDate, amount: i32, category: &str) {
         sqlx::query(
             "WITH inserted_transaction AS (
@@ -90,6 +200,41 @@ impl DashboardSession {
         .await
         .unwrap();
     }
+}
+
+pub fn select<'a>(document: &'a Html, css: &str) -> Vec<ElementRef<'a>> {
+    document
+        .select(&Selector::parse(css).unwrap_or_else(|_| panic!("selector {css}")))
+        .collect()
+}
+
+pub fn text(element: ElementRef<'_>) -> String {
+    element.text().collect::<String>().trim().to_owned()
+}
+
+/// The query string of the first link matching `css`, as name and value pairs.
+pub fn link_params(document: &Html, css: &str) -> Vec<(String, String)> {
+    let link = select(document, css)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| panic!("no link matches {css}"));
+    let href = link.value().attr("href").expect("href");
+    let query = href.split_once('?').map_or("", |(_, query)| query);
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(key, value)| {
+            let decode = |text: &str| text.replace("%5B", "[").replace("%5D", "]");
+            (decode(key), decode(value))
+        })
+        .collect()
+}
+
+pub fn param<'a>(params: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    params
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.as_str())
 }
 
 pub fn month_ago() -> NaiveDate {
@@ -173,4 +318,13 @@ pub async fn patch_form(
     let token = csrf(page).await;
     let form = format!("_method=patch&authenticity_token={token}&{fields}");
     request(&session.router, "POST", path, &session.cookie, &form).await
+}
+
+/// Every value of `name` in a link's query (an array param repeats its key).
+pub fn param_all<'a>(params: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+    params
+        .iter()
+        .filter(|(key, _)| key == name)
+        .map(|(_, value)| value.as_str())
+        .collect()
 }

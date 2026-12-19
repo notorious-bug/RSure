@@ -123,7 +123,7 @@ pub(crate) async fn build_dashboard_data(
     state: &kernel::AppState,
     current: &kernel::auth::CurrentUser,
     period: Period,
-    query_params: Vec<(String, String)>,
+    mut query_params: Vec<(String, String)>,
 ) -> Result<DashboardData, AppError> {
     let preferences = current.user.preferences();
     let hidden_sections = preferences.dashboard_hidden_sections();
@@ -212,6 +212,7 @@ pub(crate) async fn build_dashboard_data(
             }
         }
     }
+    resolve_spending_category_params(state, current, &sections, &mut query_params).await?;
     Ok(DashboardData {
         today: current.family.local_date(chrono::Utc::now()),
         first_name: current
@@ -262,3 +263,40 @@ pub(crate) fn parse_date(value: Option<&String>) -> Option<NaiveDate> {
 }
 
 use chrono::Datelike;
+
+/// Carries the spending filter as the widget resolved it: a selection covering every category
+/// with spending is the unfiltered state, so it is dropped rather than re-sent by every other
+/// control, where it would pin today's list and leave out categories another month adds.
+async fn resolve_spending_category_params(
+    state: &kernel::AppState,
+    current: &kernel::auth::CurrentUser,
+    sections: &[DashboardSectionData],
+    query_params: &mut Vec<(String, String)>,
+) -> Result<(), AppError> {
+    let is_filter = |key: &str| key.trim_end_matches("[]") == "spending_category_ids";
+    if !query_params.iter().any(|(key, _)| is_filter(key)) {
+        return Ok(());
+    }
+    let spending = sections
+        .iter()
+        .find(|section| section.key == "spending_trend" && !section.hidden)
+        .filter(|section| !section.payload.is_null());
+    let resolved: Option<Vec<String>> = match spending {
+        Some(section) => section.payload["spending_trend_data"]["category_ids"]
+            .as_array()
+            .map(|ids| {
+                ids.iter()
+                    .filter_map(|id| id.as_str().map(str::to_owned))
+                    .collect()
+            }),
+        None => widgets::resolve_category_ids(state, current, query_params, true).await?,
+    };
+    query_params.retain(|(key, _)| !is_filter(key));
+    query_params.extend(
+        resolved
+            .into_iter()
+            .flatten()
+            .map(|id| ("spending_category_ids[]".to_owned(), id)),
+    );
+    Ok(())
+}

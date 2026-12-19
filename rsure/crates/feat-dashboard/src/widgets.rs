@@ -90,13 +90,15 @@ pub(crate) async fn build(
                 currency,
             ));
         }
+        let drilldown = drilldown_account_ids(statement, ids.as_deref(), &eligible).await?;
         result.insert("cashflow_donut".into(), json!({"cashflow_data": {
             "inflows": inflows, "outflows": outflows, "has_categories": has_categories,
             "total_income": net.total_net_income.to_string(), "total_expense": net.total_net_expense.to_string(),
             "net": difference.to_string(), "total_income_formatted": formatted(net.total_net_income, currency),
             "total_expense_formatted": formatted(net.total_net_expense, currency),
             "net_formatted": formatted(difference, currency), "currency": currency, "month": month,
-            "period": {"start_date": period.start_date(), "end_date": period.end_date()}, "account_ids": ids, "account_options": options
+            "period": {"start_date": period.start_date(), "end_date": period.end_date()}, "account_ids": ids, "account_options": options,
+            "drilldown_account_ids": drilldown
         }}));
     }
     if visible.contains(&"money_flow") {
@@ -133,6 +135,8 @@ pub(crate) async fn build(
         }
         selected["bars"] = json!(bars);
         selected["account_options"] = json!(options);
+        selected["drilldown_account_ids"] =
+            drilldown_account_ids(statement, ids.as_deref(), &eligible).await?;
         result.insert("money_flow".into(), selected);
     }
     if visible.contains(&"spending_trend") {
@@ -208,6 +212,30 @@ fn month_period(start: NaiveDate, today: NaiveDate) -> Period {
     Period::custom(start, month_end(start).min(today)).expect("clamped month")
 }
 
+/// The accounts a drill-down link pins the transactions page to: the ones behind the totals,
+/// unless those are everything the page would show anyway (`null`). A long account list breaks
+/// forward-auth proxies in front of self-hosted installs.
+async fn drilldown_account_ids(
+    statement: &IncomeStatement,
+    selected: Option<&[Uuid]>,
+    eligible: &[Uuid],
+) -> sqlx::Result<Value> {
+    let mut selected_ids = selected.unwrap_or(eligible).to_vec();
+    let mut accessible: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM accounts WHERE family_id = $1 AND status IN ('draft', 'active')",
+    )
+    .bind(statement.family().id)
+    .fetch_all(statement.db())
+    .await?;
+    selected_ids.sort();
+    accessible.sort();
+    Ok(if selected_ids == accessible {
+        Value::Null
+    } else {
+        json!(selected_ids)
+    })
+}
+
 fn selected_accounts(
     params: &[(String, String)],
     key: &str,
@@ -220,6 +248,117 @@ fn selected_accounts(
         .filter(|id| eligible.contains(id))
         .collect();
     (!ids.is_empty()).then_some(ids)
+}
+
+/// The compact range for narrow viewports ("Sep 01 - 6, 2026"). The period never spans months,
+/// so the end date only needs its day.
+fn compact_date_range(start: NaiveDate, end: NaiveDate) -> String {
+    if start == end {
+        kernel::i18n::t_with(
+            "pages.dashboard.spending_trend.date_range_short_single",
+            &[("date", &l_date(start, "short")), ("year", &end.year())],
+        )
+    } else {
+        kernel::i18n::t_with(
+            "pages.dashboard.spending_trend.date_range_short",
+            &[
+                ("start_date", &l_date(start, "short")),
+                ("end_day", &end.day()),
+                ("year", &end.year()),
+            ],
+        )
+    }
+}
+
+/// The month the spending widget shows, how many earlier months it overlays, and the periods
+/// those make: the selected month (capped at today) followed by each compared month.
+fn spending_periods(
+    params: &[(String, String)],
+    today: NaiveDate,
+) -> (NaiveDate, u32, Vec<kernel::period::Period>) {
+    let month = selected_month(params, "spending_month", today);
+    let count = params
+        .iter()
+        .find(|(k, _)| k == "spending_compare_months")
+        .and_then(|(_, v)| v.parse::<u32>().ok())
+        .filter(|n| (1..=5).contains(n))
+        .unwrap_or(1);
+    let periods = (0..=count)
+        .map(|offset| {
+            let start = month
+                .checked_sub_months(Months::new(offset))
+                .unwrap_or(month);
+            month_period(start, today)
+        })
+        .collect();
+    (month, count, periods)
+}
+
+/// The submitted `spending_category_ids`, narrowed to the family's own categories and the
+/// uncategorized sentinel, so another family's or a malformed id selects nothing.
+fn category_selection(
+    params: &[(String, String)],
+    categories: &[analytics::category::Category],
+) -> Vec<analytics::income_statement::expense_category_filter::CategoryFilter> {
+    use analytics::{
+        category::UNCATEGORIZED_FILTER_VALUE,
+        income_statement::expense_category_filter::CategoryFilter,
+    };
+    params
+        .iter()
+        .filter(|(k, _)| k == "spending_category_ids" || k == "spending_category_ids[]")
+        .filter_map(|(_, v)| {
+            if v == UNCATEGORIZED_FILTER_VALUE {
+                Some(CategoryFilter::Uncategorized)
+            } else {
+                Uuid::parse_str(v)
+                    .ok()
+                    .filter(|id| categories.iter().any(|c| c.id == Some(*id)))
+                    .map(CategoryFilter::Category)
+            }
+        })
+        .collect()
+}
+
+fn filter_values(
+    ids: &[analytics::income_statement::expense_category_filter::CategoryFilter],
+) -> Vec<String> {
+    use analytics::{
+        category::UNCATEGORIZED_FILTER_VALUE,
+        income_statement::expense_category_filter::CategoryFilter,
+    };
+    ids.iter()
+        .map(|id| match id {
+            CategoryFilter::Category(id) => id.to_string(),
+            CategoryFilter::Uncategorized => UNCATEGORIZED_FILTER_VALUE.to_owned(),
+        })
+        .collect()
+}
+
+/// The category selection as the spending widget resolves it, for callers that build links
+/// without rendering the widget. A selection covering every category with spending is the
+/// unfiltered state (`None`). While the widget is hidden its ids are only checked against the
+/// family's categories, so its queries never run.
+pub(crate) async fn resolve_category_ids(
+    state: &kernel::AppState,
+    current: &kernel::auth::CurrentUser,
+    params: &[(String, String)],
+    widget_hidden: bool,
+) -> Result<Option<Vec<String>>, AppError> {
+    use analytics::income_statement::expense_category_filter::ExpenseCategoryFilter;
+    let categories =
+        analytics::category::Category::for_family(&state.db, current.family.id).await?;
+    let ids = category_selection(params, &categories);
+    if widget_hidden {
+        return Ok((!ids.is_empty()).then(|| filter_values(&ids)));
+    }
+    let today = current.family.local_date(chrono::Utc::now());
+    let family = analytics::scope::FamilyScope::load(&state.db, current.family.id, today).await?;
+    let statement = IncomeStatement::new(state.db.clone(), family, None);
+    let (_, _, periods) = spending_periods(params, today);
+    let filter =
+        ExpenseCategoryFilter::new(&statement, &periods, (!ids.is_empty()).then_some(ids)).await?;
+    Ok(filter.category_ids.as_deref().map(filter_values))
 }
 
 async fn spending(
@@ -235,36 +374,9 @@ async fn spending(
         },
         scope::TransactionScope,
     };
-    let month = selected_month(params, "spending_month", today);
-    let count = params
-        .iter()
-        .find(|(k, _)| k == "spending_compare_months")
-        .and_then(|(_, v)| v.parse::<u32>().ok())
-        .filter(|n| (1..=5).contains(n))
-        .unwrap_or(1);
-    let periods: Vec<_> = (0..=count)
-        .map(|offset| {
-            let start = month
-                .checked_sub_months(Months::new(offset))
-                .unwrap_or(month);
-            month_period(start, today)
-        })
-        .collect();
+    let (month, count, periods) = spending_periods(params, today);
     let categories = Category::for_family(statement.db(), statement.family().id).await?;
-    let ids: Vec<_> = params
-        .iter()
-        .filter(|(k, _)| k == "spending_category_ids" || k == "spending_category_ids[]")
-        .filter_map(|(_, v)| {
-            if v == UNCATEGORIZED_FILTER_VALUE {
-                Some(CategoryFilter::Uncategorized)
-            } else {
-                Uuid::parse_str(v)
-                    .ok()
-                    .filter(|id| categories.iter().any(|c| c.id == Some(*id)))
-                    .map(CategoryFilter::Category)
-            }
-        })
-        .collect();
+    let ids = category_selection(params, &categories);
     let filter =
         ExpenseCategoryFilter::new(statement, &periods, (!ids.is_empty()).then_some(ids)).await?;
     let currency = &statement.family().currency;
@@ -342,6 +454,9 @@ async fn spending(
         "previous_label": l_date(periods[1].start_date(), "month_year"),
         "previous_comparison_day": (month == today.with_day(1).unwrap() && elapsed < totals[1].1.len()).then_some(elapsed),
         "current_period": {"start_date": periods[0].start_date(), "end_date": periods[0].end_date()},
+        "date_range_short": compact_date_range(periods[0].start_date(), periods[0].end_date()),
+        "date_range_long": kernel::i18n::t_with("pages.dashboard.spending_trend.date_range", &[
+            ("start_date", &l_date(periods[0].start_date(), "long")), ("end_date", &l_date(periods[0].end_date(), "long"))]),
         "category_ids": filter.category_ids.as_ref().map(|ids| ids.iter().map(|id| match id {
             CategoryFilter::Category(id) => id.to_string(),
             CategoryFilter::Uncategorized => UNCATEGORIZED_FILTER_VALUE.to_owned(),

@@ -8,43 +8,8 @@ mod settings_support;
 use chrono::Months;
 use dashboard_support::*;
 use kernel::test_support::identify;
-use scraper::{ElementRef, Html, Selector};
+use scraper::{Html, Selector};
 use uuid::Uuid;
-
-fn select<'a>(document: &'a Html, css: &str) -> Vec<ElementRef<'a>> {
-    document
-        .select(&Selector::parse(css).unwrap_or_else(|_| panic!("selector {css}")))
-        .collect()
-}
-
-fn text(element: ElementRef<'_>) -> String {
-    element.text().collect::<String>().trim().to_owned()
-}
-
-/// The query string of the first link matching `css`, as name and value pairs.
-fn link_params(document: &Html, css: &str) -> Vec<(String, String)> {
-    let link = select(document, css)
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| panic!("no link matches {css}"));
-    let href = link.value().attr("href").expect("href");
-    let query = href.split_once('?').map_or("", |(_, query)| query);
-    query
-        .split('&')
-        .filter_map(|pair| pair.split_once('='))
-        .map(|(key, value)| {
-            let decode = |text: &str| text.replace("%5B", "[").replace("%5D", "]");
-            (decode(key), decode(value))
-        })
-        .collect()
-}
-
-fn param<'a>(params: &'a [(String, String)], name: &str) -> Option<&'a str> {
-    params
-        .iter()
-        .find(|(key, _)| key == name)
-        .map(|(_, value)| value.as_str())
-}
 
 fn relative_month(months: u32) -> String {
     this_month()
