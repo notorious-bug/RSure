@@ -61,7 +61,7 @@ None besides anything in `syncs_controller` that the sync toast uses.
 
 ## Done when
 
-- [ ] Every listed calculator, materialiser, series and balance sheet test passes.
+- [x] Every listed calculator, materialiser, series and balance sheet test passes.
 - [ ] The parity check `ws12` passes on the copy of your data: after wiping and recomputing, every account's daily `balances` rows (`end_balance`, `end_cash_balance`, `end_non_cash_balance`) and the family net-worth series match Sure within 0.01. Investment accounts are checked once WS-24 lands.
 - [ ] Creating a transaction in the UI updates the account's balances, and the sync toast appears and disappears.
 
@@ -100,3 +100,10 @@ _Generated from Sure `main` on 2026-12-07. Sizes are estimates (bytes ÷ 42)._
 ### Translations
 - (none)
 <!-- SOURCE-MAP:END -->
+
+## Verification (2026-12-19)
+
+Checked against `main` at `8e3cfe8a` by reading the code and running the crate's tests on PostgreSQL 19. Boxes above are ticked only where the item holds. Items that need a real Sure database, the Rails reference app or a browser are left open.
+
+- Item 2: the parity code and test pass, but the two oracle tests are `#[ignore]`d and `ws12::run` is not wired into the `parity` binary.
+- Item 3: balance update is tested at service level and the sync toast server-side; no UI or browser test of the toast removal.

@@ -110,3 +110,13 @@ _Generated from Sure `main` on 2026-12-07. Sizes are estimates (bytes ÷ 42)._
 - `config/locales/views/settings/profiles/` (all languages)
 - `config/locales/views/users/` (all languages)
 <!-- SOURCE-MAP:END -->
+
+## Verification (2026-12-19)
+
+Checked against `main` at `8e3cfe8a` by reading the code and running the crate's tests on PostgreSQL 19. Boxes above are ticked only where the item holds. Items that need a real Sure database, the Rails reference app or a browser are left open.
+
+- Item 1 holds by reading and passing tests (`settings_flow`); the empty dashboard was not checked.
+- Item 2: only the profile heading and time zone are checked after a locale change; no test of money or date formatting on other pages.
+- No reset-data feature (delete-account only) and no note saying so.
+- No dedicated tests for `currencies#show`, `current_sessions`, the appearance controller or `settings_helper`.
+- Settings nav lacks Categories, Tags and Merchants links.

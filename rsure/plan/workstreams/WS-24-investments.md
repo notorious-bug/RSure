@@ -64,7 +64,7 @@ POST  /transactions/:id/create_trade_from_transaction
 ## Done when
 
 - [ ] Parity check `ws24`: for every investment account and date, holdings quantity, cost basis and market value match Sure. The account's daily balances (cash plus holdings) also match through WS-12's check.
-- [ ] Recording a trade updates holdings, cost basis, the account balance and the portfolio page.
+- [x] Recording a trade updates holdings, cost basis, the account balance and the portfolio page.
 - [ ] Every page matches Sure; the listed tests are ported and pass.
 
 ## Sure source map
@@ -115,3 +115,12 @@ _Generated from Sure `main` on 2026-12-07. Sizes are estimates (bytes ÷ 42)._
 - `config/locales/views/securities/` (all languages)
 - `config/locales/views/trades/` (all languages)
 <!-- SOURCE-MAP:END -->
+
+## Verification (2026-12-19)
+
+Checked against `main` at `8e3cfe8a` by reading the code and running the crate's tests on PostgreSQL 19. Boxes above are ticked only where the item holds. Items that need a real Sure database, the Rails reference app or a browser are left open.
+
+- Parity `ws24` is written but not reachable from the `parity` CLI and has never run on Sure data.
+- No single end-to-end test posts a trade and checks holdings, balance and portfolio page together.
+- `POST /holdings/:id/sync_prices` is live (returns an 'unavailable' flash) instead of hidden until WS-30.
+- Page parity needs a browser and the Rails app.

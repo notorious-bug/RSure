@@ -50,7 +50,7 @@ None. `GET /dashboard/cash_flow` is WS-20.
 
 ## Done when
 
-- [ ] Every listed test passes, including the legacy-comparison helpers.
+- [x] Every listed test passes, including the legacy-comparison helpers.
 - [ ] Parity check `ws15`: for each of the last 24 months, income, expense and per-category totals in the family currency match Sure within 0.01.
 - [ ] No query takes more than 50 ms on the copy of your data, measured in a test with `tracing` timings.
 
@@ -99,3 +99,11 @@ Deliberately skipped Sure tests, with the reason.
 **Rails.cache or Mocha only (report caching is out of scope):** "totals cache invalidates when family currency changes", "totals cache invalidates when an exchange rate is stored", "the security grouping computes no trends", the cache and stub tests of `income_statement_test.rb` and of the stats group, one `cash_flow_test` freshness test, XIRR "a series neither method solves" and the classifier "scope_account_ids is required" (no seam in compiled Rust).
 
 `CashFlowGraph` is ported without a model-level test: only controller tests reference it (WS-20 and the API).
+
+## Verification (2026-12-19)
+
+Checked against `main` at `8e3cfe8a` by reading the code and running the crate's tests on PostgreSQL 19. Boxes above are ticked only where the item holds. Items that need a real Sure database, the Rails reference app or a browser are left open.
+
+- Item 2 needs the Sure export; the real comparison test is `#[ignore]`d.
+- Item 3: `query_timing` is `#[ignore]`d and not in the default run; it passed with a slowest query of 49.4 ms on generated data, and the warm-up pass had queries at 51 to 61 ms.
+- Skipped Sure tests (WS-24/WS-30 holdings, Trade Republic, cache, JIT plan) may still be unported.

@@ -52,7 +52,7 @@ POST  /budgets/:month_year/budget_categories/move
 ## Done when
 
 - [ ] Parity check `ws22`: for every month in your data, budgeted, actual, rollover and available amounts per category match Sure.
-- [ ] Rollover, copy-previous and move behave like Sure; the ported tests (`budget_available_cash`, rollover, `budget_categories` controllers) pass.
+- [x] Rollover, copy-previous and move behave like Sure; the ported tests (`budget_available_cash`, rollover, `budget_categories` controllers) pass.
 - [ ] Every page matches Sure at desktop and mobile widths.
 
 ## Sure source map
@@ -86,3 +86,12 @@ _Generated from Sure `main` on 2026-12-07. Sizes are estimates (bytes ÷ 42)._
 ### Translations
 - `config/locales/views/budgets/` (all languages)
 <!-- SOURCE-MAP:END -->
+
+## Verification (2026-12-19)
+
+Checked against `main` at `8e3cfe8a` by reading the code and running the crate's tests on PostgreSQL 19. Boxes above are ticked only where the item holds. Items that need a real Sure database, the Rails reference app or a browser are left open.
+
+- Parity `ws22` only recomputes the rollover chain; it does not compare budgeted, actual or available amounts, and it has not run on Sure data.
+- No HTTP test for copy-previous (model-level tests only).
+- Only 5 snapshot tests, none at mobile width; `personal_budget_test` not ported (out of scope).
+- `locales/budget_categories/` does not exist.

@@ -13,7 +13,7 @@ How to read the status column:
 | 📋 Backlog | Deliberately left out of v1, may come later ([BACKLOG.md](BACKLOG.md)) |
 | ⛔ Never | Left out by decision |
 
-The gaps below come from reading the code on `main` (routes, module notes and the workstream files), not from running the app. The "Done when" lists in the workstream files have not been ticked by anyone, so a verification pass is part of what's left.
+The gaps below come from reading the code on `main` (routes, module notes and the workstream files), not from running the app. The "Done when" lists were checked on 2026-12-19 (see [Verification pass](#verification-pass-2026-12-19)); items that need a real Sure database, the Rails reference app or a browser are still open.
 
 ## 1. Workstreams recap
 
@@ -297,6 +297,41 @@ Chat assistant and its tools, chat reservations, MCP, LLM providers (OpenAI, Ant
 
 Changelog and release highlights, privacy and terms pages, intro and feedback pages, demo data, admin console, impersonation, subscriptions, telemetry.
 
+## Verification pass (2026-12-19)
+
+Each built workstream's "Done when" list was walked against `main` (`8e3cfe8a`) by reading routes, code and tests, and running each crate's tests on PostgreSQL 19. Boxes are ticked in the workstream files only where an item holds. Nothing needing your Sure data, the Rails app or a browser could be checked, so those boxes stay open. WS-30, WS-90 and WS-91 are not merged and were not checked.
+
+| Workstream | Ticked | Open, with the main reason |
+|---|---|---|
+| WS-00 | 7 of 9 | Reference app on an RSure database (needs Rails); `schema/README.md` lacks the per-column type list |
+| WS-01 | 2 of 5 | Gallery and layout match, console check (need a browser); gallery misses 8 components |
+| WS-02 | 1 of 5 | Need a real Sure database; `.gitignore` lacks the `data/` and `*.dump` rules the README promises |
+| WS-10 | 1 of 4 | No `DELETE /accounts/:id`; Sure-data match; deferred test groups |
+| WS-11 | 0 of 3 | Missing routes and Stimulus controllers (listed in item 1 above) and several unported Sure test files |
+| WS-12 | 1 of 3 | `ws12` oracle tests are ignored and `ws12` is not wired into the `parity` CLI; no UI test of the toast |
+| WS-13 | 0 of 3 | No test of a picker in a plain form; `utils/category_create` import may be broken; one Sure test not ported |
+| WS-14 | 1 of 3 | No end-to-end two-balance test; Sure-pairs match needs data |
+| WS-15 | 1 of 3 | Sure-data comparison; query-timing test is ignored and has thin margins (49.4 ms against 50) |
+| WS-16 | 0 of 3 | No test that a locale change formats other pages; no reset-data feature; settings nav lacks Categories, Tags, Merchants |
+| WS-20 | 1 of 3 | Sure-data comparison; about 16 Rust tests against about 115 in Sure |
+| WS-21 | 1 of 3 | Sure-data and CSV comparison |
+| WS-22 | 1 of 3 | `ws22` compares only the rollover chain; no HTTP test of copy-previous |
+| WS-23 | 0 of 4 | Sure-data checks; 17 ignored empty stub tests for the Identifier and Cleaner that now exist |
+| WS-24 | 1 of 3 | `ws24` not reachable from the CLI; `sync_prices` route is live instead of hidden |
+| WS-25 | 0 of 3 | Sure-data comparison; no simulator parity |
+| WS-31 | 4 of 8 | No `ws31` parity check; no IBKR cron entry registered; two Sure tests not fully ported; real account needed |
+
+### Gaps found that were not already listed
+
+- `DELETE /accounts/:id` is missing (already item 2 above), with 11 destroy tests.
+- WS-31: no daily cron entry for IBKR syncs, and no `ws31` parity check.
+- Parity: `ws24` is not selectable in the CLI, `ws12` is not wired into the binary, and `ws22` checks only rollover.
+- WS-23: 17 ignored stub tests should be ported now that the Identifier and Cleaner exist.
+- WS-13: `utils/category_create` may not resolve in the importmap; the settings nav links to Categories, Tags and Merchants are missing (WS-16).
+- WS-16: no reset-data feature, and no test that locale, currency or date-format changes reach other pages.
+- WS-24: `POST /holdings/:id/sync_prices` is live; hide it until WS-30 lands.
+- Housekeeping: WS-00 and WS-02 files still name baseline `6cc5d94`; the code uses `fcdf6bb7c`. `.gitignore` lacks `rsure/data/` and `*.dump`. `schema/README.md` has no per-column type list.
+
 ## What's left to do
 
 ### To finish v1 (before the switch-over)
@@ -311,7 +346,7 @@ Changelog and release highlights, privacy and terms pages, intro and feedback pa
 2. **Close the WS-10 gap:** `DELETE /accounts/:id`, with the confirmation dialog.
 3. **WS-30 market data:** Frankfurter exchange rates, Yahoo Finance prices and ticker search, the daily job and re-sync, the Hosting settings section, and re-enabling `holdings#sync_prices`. Then port the investment statement tests that wait for it (listed in the WS-15 file).
 4. ~~**Small follow-ups:**~~ done: the loan schedule parity check (`tools/parity/src/checks/ws25.rs`, with `ws25_export.rb`) and the investment statement's trade-history cost fallback.
-5. **Verification pass:** walk each workstream's "Done when" list against `main`, tick what holds, and run the full parity check on a fresh copy of your Sure database.
+5. **Finish the verification:** the code-and-tests pass is done (see below). What remains needs your data, the Rails app or a browser: run the full parity check on a fresh copy of your Sure database, and look at every page next to Sure at desktop and mobile widths.
 6. **WS-90 packaging and switch-over:** static binary and container image, `compose.yml`, systemd unit, nightly backups with `backup now` and `restore`, a Caddy example, measured idle memory and page times, a week side by side with Sure, then the switch.
 
 ### After v1 (backlog, in the order of [BACKLOG.md](BACKLOG.md))

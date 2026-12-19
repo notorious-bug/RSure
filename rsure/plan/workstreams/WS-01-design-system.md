@@ -55,8 +55,8 @@ Privacy and terms pages, the changelog, release highlights, PostHog, the AI side
 - [ ] `/design` renders every DS component, and each matches Sure's Lookbook preview side by side in light and dark mode.
 - [ ] An empty page in the `application` layout matches Sure's layout (sidebar, header, nav) at desktop and mobile widths.
 - [ ] Every shared Stimulus controller connects without console errors. Turbo navigation, Turbo frames and an SSE Turbo Stream from `kernel::events` work in the browser.
-- [ ] The form macros produce the same HTML as `StyledFormBuilder` for each field type, checked by snapshot tests.
-- [ ] The ported DS component tests and the i18n key check pass.
+- [x] The form macros produce the same HTML as `StyledFormBuilder` for each field type, checked by snapshot tests.
+- [x] The ported DS component tests and the i18n key check pass.
 
 ## Sure source map
 
@@ -122,3 +122,11 @@ _Generated from Sure `main` on 2026-12-07. Sizes are estimates (bytes ÷ 42)._
 - `config/locales/views/components/` (all languages)
 - `config/locales/views/shared/` (all languages)
 <!-- SOURCE-MAP:END -->
+
+## Verification (2026-12-19)
+
+Checked against `main` at `8e3cfe8a` by reading the code and running the crate's tests on PostgreSQL 19. Boxes above are ticked only where the item holds. Items that need a real Sure database, the Rails reference app or a browser are left open.
+
+- Items 1 to 3 need a browser and the Rails reference app.
+- The `/design` gallery leaves out Dialog, Table, Select, SearchInput, SearchResult, ExpandToggle, Buttonish and PeriodPicker.
+- The form-macro snapshots are compared with stored goldens, not with fresh Rails output.

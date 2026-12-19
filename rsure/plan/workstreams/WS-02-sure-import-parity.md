@@ -60,4 +60,13 @@ RSure runs on Sure's own schema (see WS-00), so there is no conversion: the copy
 - [ ] RSure starts on the copy and runs only its own migrations.
 - [ ] Logging into RSure with your Sure password works.
 - [ ] `parity` runs the row-count check green and the recompute harness end to end. The harness may fail until WS-12 and WS-24 land; that's expected.
-- [ ] A README explains how to run both tools against a Docker-hosted Sure.
+- [x] A README explains how to run both tools against a Docker-hosted Sure.
+
+## Verification (2026-12-19)
+
+Checked against `main` at `8e3cfe8a` by reading the code and running the crate's tests on PostgreSQL 19. Boxes above are ticked only where the item holds. Items that need a real Sure database, the Rails reference app or a browser are left open.
+
+- Items 1 to 3 need a real Sure database.
+- Item 4: `parity` row-count and recompute code exists and unit tests pass, but neither was run end to end; holdings recompute waits on WS-24.
+- The README says `rsure/data/` and `*.dump` are git-ignored, but no ignore rule exists.
+- No `ws31` check exists, and `ws24` is not reachable from the `parity` CLI.

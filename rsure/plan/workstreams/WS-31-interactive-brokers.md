@@ -160,11 +160,21 @@ Because upstream moves quickly, re-diff the IBKR file list (`git diff 6cc5d94 <t
 
 ## Done when
 
-- [ ] Adding a query id and token in the panel starts a sync that downloads, parses and stores the statement, and lists the IBKR accounts to set up. Bad credentials show "Credentials need attention" and never crash the sync.
+- [x] Adding a query id and token in the panel starts a sync that downloads, parses and stores the statement, and lists the IBKR accounts to set up. Bad credentials show "Credentials need attention" and never crash the sync.
 - [ ] Linking an IBKR account creates or fills an investment account with holdings, trades, dividends, fees, deposits and balance history that match Sure on the same statement (`ws31` parity check passes on both fixtures).
-- [ ] The history walk reaches back as far as Sure does, resumes across syncs, and gives up on a refused window after three tries.
-- [ ] Unsupported categories are skipped and reported in the debug log, not silently dropped.
+- [x] The history walk reaches back as far as Sure does, resumes across syncs, and gives up on a refused window after three tries.
+- [x] Unsupported categories are skipped and reported in the debug log, not silently dropped.
 - [ ] A daily sync runs from the cron list; throttle and pending responses back off and never block a page load.
-- [ ] Credentials and payloads are stored in Rails' encryption format and stay readable by Sure.
+- [x] Credentials and payloads are stored in Rails' encryption format and stay readable by Sure.
 - [ ] The ported tests pass (names kept one to one); the Phase A types have tests of their own.
 - [ ] One supervised run against a real IBKR account matches the numbers shown in Sure.
+
+## Verification (2026-12-19)
+
+Checked against `main` at `8e3cfe8a` by reading the code and running the crate's tests on PostgreSQL 19. Boxes above are ticked only where the item holds. Items that need a real Sure database, the Rails reference app or a browser are left open.
+
+- No `ws31` parity check exists, so item 2 fails on the parity half.
+- No IBKR cron entry is registered; the lib doc comment mentions a daily cron entry, but only `destroy_ibkr_item` is registered. Throttle and backoff code exists.
+- `funds_and_bonds_test` and `ibkr_account_processor_test` are not fully ported.
+- `static/js/controllers/providers/` is missing; `locales/providers` has only `en.yml`.
+- Item 8 needs a real IBKR account. The Wave row of this file still says 'planned only'.

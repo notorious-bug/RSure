@@ -47,7 +47,7 @@ GET   /reports/picker
 
 - [ ] For monthly, quarterly, year-to-date, last 6 months and all time, every section matches Sure on the copy of your data.
 - [ ] The CSV export has the same columns and values as Sure's.
-- [ ] The listed tests are ported and pass.
+- [x] The listed tests are ported and pass.
 
 ## Sure source map
 
@@ -73,3 +73,10 @@ _Generated from Sure `main` on 2026-12-07. Sizes are estimates (bytes ÷ 42)._
 ### Translations
 - `config/locales/views/reports/` (all languages)
 <!-- SOURCE-MAP:END -->
+
+## Verification (2026-12-19)
+
+Checked against `main` at `8e3cfe8a` by reading the code and running the crate's tests on PostgreSQL 19. Boxes above are ticked only where the item holds. Items that need a real Sure database, the Rails reference app or a browser are left open.
+
+- Items 1 and 2 need real Sure data and Sure's CSV.
+- `PORTING.md` maps all 175 Sure tests; caching and sharing cases are excluded on purpose.
