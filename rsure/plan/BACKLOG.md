@@ -32,7 +32,6 @@ About 46k lines in Sure. Roughly in order of how likely you are to want them:
 |---|---|
 | CSV / QIF import | `imports`, `import/*` controllers, `Import` subclasses, mapping and clean-up wizard |
 | Rules | `rules`, `rule_groups`, conditions, actions, rule runs, apply-rules jobs |
-| Splits and attachments | `transactions/:id/split`, `transaction_attachments` (needs file storage) |
 | Data export and full backup export | `family_exports`, `Family::DataExporter`, archived exports |
 | Bulk "categorise" wizard | `transactions/categorize`, `Transaction::Grouper` (not AI) |
 | Insights feed | `Insight` and its generators. Deterministic, not AI, but a preview feature in Sure. |

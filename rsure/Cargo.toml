@@ -29,13 +29,15 @@ feat-loans = { path = "crates/feat-loans" }
 market-data = { path = "crates/market-data" }
 provider-core = { path = "crates/provider-core" }
 feat-ibkr = { path = "crates/feat-ibkr" }
+file-storage = { path = "crates/file-storage" }
+feat-splits = { path = "crates/feat-splits" }
 
 # Third-party
 anyhow = "1"
 async-trait = "0.1"
 aes-gcm = "0.11"
 askama = "0.16"
-axum = { version = "0.8", features = ["macros"] }
+axum = { version = "0.8", features = ["macros", "multipart"] }
 axum-extra = { version = "0.12", features = ["cookie-signed"] }
 base64 = "0.23"
 bcrypt = "0.19"
@@ -48,6 +50,7 @@ hmac = "0.13"
 http-body-util = "0.1"
 lettre = { version = "0.11", default-features = false, features = ["builder", "hostname", "smtp-transport", "tokio1", "tokio1-rustls", "ring", "webpki-roots"] }
 insta = "1"
+md-5 = "0.11"
 pbkdf2 = "0.13"
 quick-xml = "0.42"
 rand = "0.10"

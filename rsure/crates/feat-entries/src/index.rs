@@ -17,6 +17,7 @@ use rust_decimal::Decimal;
 use serde_json::{Map, Value};
 use sqlx::{Postgres, QueryBuilder};
 use std::str::FromStr;
+use ui::ds::pill::Pill;
 use ui::html::Html;
 use ui::i18n::t;
 
@@ -285,6 +286,8 @@ struct ListRow {
     account_name: String,
     category_name: Option<String>,
     merchant_name: Option<String>,
+    split_parent: bool,
+    split_child: bool,
 }
 
 /// One row of the list as the template shows it. `amount` is the sign the user reads: Sure
@@ -298,6 +301,36 @@ pub struct TransactionRow {
     pub merchant: String,
     pub amount: String,
     pub excluded: bool,
+    /// Sure's split indicator: the "Split" pill on a parent, the corner arrow on a part.
+    pub split_marker: String,
+}
+
+/// `transactions/_transaction`'s split indicator.
+fn split_marker(parent: bool, child: bool) -> String {
+    let mut marker = String::new();
+    if parent {
+        marker.push_str(
+            &Pill::new()
+                .label(&t("transactions.transaction.split"))
+                .tone("neutral")
+                .marker(false)
+                .icon("split")
+                .title(&t("transactions.transaction.split_tooltip"))
+                .render()
+                .0,
+        );
+    }
+    if child {
+        marker.push_str(&format!(
+            "<span class=\"text-secondary\" title=\"{}\">{}</span>",
+            ui::html::escape(&t("transactions.transaction.split_child_tooltip")),
+            ui::icons::Icon::new("corner-down-right")
+                .size("sm")
+                .color("current")
+                .render()
+        ));
+    }
+    marker
 }
 
 async fn list(
@@ -313,7 +346,9 @@ async fn list(
 
     let mut rows = QueryBuilder::<Postgres>::new(
         "SELECT e.id, e.name, e.date, e.amount, e.currency, e.excluded, a.name AS account_name, \
-         c.name AS category_name, m.name AS merchant_name",
+         c.name AS category_name, m.name AS merchant_name, \
+         EXISTS (SELECT 1 FROM entries ce WHERE ce.parent_entry_id = e.id) AS split_parent, \
+         e.parent_entry_id IS NOT NULL AS split_child",
     );
     push_scope(&mut rows, family_id, filters);
     rows.push(" ORDER BY e.date DESC NULLS LAST, e.created_at DESC, e.id DESC LIMIT ")
@@ -333,6 +368,7 @@ async fn list(
             merchant: row.merchant_name.unwrap_or_default(),
             amount: amount_text(-row.amount, row.currency.as_deref()),
             excluded: row.excluded,
+            split_marker: split_marker(row.split_parent, row.split_child),
         })
         .collect();
     Ok((total.max(0) as u64, rows))
