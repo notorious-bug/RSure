@@ -19,6 +19,7 @@ enum Selection {
     Ws15,
     Ws22,
     Ws23,
+    Ws24,
     Ws25,
 }
 
@@ -108,6 +109,7 @@ async fn run(args: Args) -> Result<u8> {
         Selection::Ws15,
         Selection::Ws22,
         Selection::Ws23,
+        Selection::Ws24,
         Selection::Ws25,
     ]
     .into_iter()
@@ -188,6 +190,10 @@ async fn run(args: Args) -> Result<u8> {
         }
         if selected(Selection::Ws23) {
             let check = feature::Recurring(today);
+            total += report(check.name(), check.run(&sure, &rs).await?);
+        }
+        if selected(Selection::Ws24) {
+            let check = feature::Holdings(today);
             total += report(check.name(), check.run(&sure, &rs).await?);
         }
         if let Some(export) = loan_export {

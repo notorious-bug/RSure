@@ -419,8 +419,44 @@ fn is_credentials_error(error: &anyhow::Error) -> bool {
 /// `IbkrItem`). Its arguments are `{"item_id"}`.
 pub const DESTROY_ITEM_JOB: &str = "destroy_ibkr_item";
 
-/// The IBKR job handlers. The sync itself runs through the engine's `sync_provider_item` job.
+/// The job the daily cron entry runs: it requests a sync of every item that has its credentials.
+pub const DAILY_SYNC_JOB: &str = "sync_ibkr_items";
+
+/// Cron entry of the daily sync. IBKR's Flex statements cover whole days, so one run a day is all
+/// the data changes for.
+const DAILY_SYNC_CRON: &str = "0 6 * * *";
+
+/// Requests a sync of each syncable item of every family (`IbkrItem.syncable`). One item's failure
+/// is logged and does not stop the others. Returns how many syncs were requested.
+///
+/// # Errors
+///
+/// Returns the database error when the items cannot be read.
+pub async fn request_daily_syncs(db: &Db) -> anyhow::Result<usize> {
+    let items = {
+        let mut conn = db.acquire().await?;
+        item_model::syncable(&mut conn).await?
+    };
+    let mut requested = 0;
+    for item in items {
+        match kernel::sync::request_item(db, KIND, item.id, None).await {
+            Ok(_) => requested += 1,
+            Err(error) => tracing::error!(%error, "Failed to sync IbkrItem {}", item.id),
+        }
+    }
+    Ok(requested)
+}
+
+/// The IBKR job handlers and the daily sync's cron entry. The sync itself runs through the
+/// engine's `sync_provider_item` job.
 pub fn register_jobs(registry: &mut kernel::jobs::Registry) {
+    registry.register(DAILY_SYNC_JOB, |state, _args| async move {
+        request_daily_syncs(&state.db).await.map(|_| ())
+    });
+    registry.cron(
+        kernel::jobs::CronEntry::new("sync_ibkr_items", DAILY_SYNC_CRON, DAILY_SYNC_JOB)
+            .expect("a valid cron expression"),
+    );
     registry.register(DESTROY_ITEM_JOB, |state, args| async move {
         let item_id = args
             .get("item_id")

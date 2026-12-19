@@ -334,3 +334,38 @@ async fn destroying_an_item_deletes_its_accounts_links_and_syncs_and_keeps_the_a
     .expect("counts");
     assert_eq!(counts, (0, 0, 0, 0, 1));
 }
+
+#[tokio::test]
+async fn daily_job_requests_a_sync_of_each_syncable_item() {
+    let db = fixture_db().await;
+    let fixtures = load_ibkr_fixtures(&db).await;
+
+    let expected = {
+        let mut conn = db.acquire().await.expect("connection");
+        item::syncable(&mut conn).await.expect("syncable").len()
+    };
+    let requested = syncer::request_daily_syncs(&db).await.expect("requested");
+    assert!(requested >= 1);
+    assert_eq!(requested, expected);
+
+    let syncs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM syncs WHERE syncable_type = 'IbkrItem' AND syncable_id = $1",
+    )
+    .bind(fixtures.configured_item)
+    .fetch_one(&*db)
+    .await
+    .expect("count");
+    assert_eq!(syncs, 1);
+}
+
+#[test]
+fn daily_sync_is_registered_in_the_cron_list() {
+    let mut registry = kernel::jobs::Registry::default();
+    syncer::register_jobs(&mut registry);
+    assert!(
+        registry
+            .crons()
+            .iter()
+            .any(|entry| entry.job == syncer::DAILY_SYNC_JOB)
+    );
+}

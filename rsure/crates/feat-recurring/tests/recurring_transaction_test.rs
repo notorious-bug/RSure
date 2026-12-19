@@ -1,8 +1,8 @@
 //! Port of Sure's `test/models/recurring_transaction_test.rb`, same expectations, in the order of the
 //! Ruby file. Ported so far: validation, bank references, payment links, the variance band, the
 //! scopes, and the covering checks against persisted rows. Not yet ported (Sure's blocks after the
-//! covering tests): the creation, occurrence and price-change blocks. Tests that need the Identifier,
-//! the Cleaner or the matcher are ignored with the reason.
+//! covering tests): the creation, occurrence and price-change blocks. Tests that need the matcher or
+//! account deletion are ignored with the reason.
 #![allow(clippy::expect_used)]
 
 mod common;
@@ -709,18 +709,6 @@ async fn covering_ignores_a_bill_on_another_account() {
 
     assert_eq!(covered_by(db, entry).await, None);
 }
-
-#[test]
-#[ignore = "needs the Identifier (identify_patterns_for), later task"]
-fn identify_patterns_for_creates_recurring_transactions_for_patterns_with_3_plus_occurrences() {}
-
-#[test]
-#[ignore = "needs the Cleaner and persisted rows (cleanup_stale_for, later step)"]
-fn cleanup_stale_for_marks_inactive_when_no_recent_occurrences() {}
-
-#[test]
-#[ignore = "needs the Identifier (identify_patterns_for), later task"]
-fn matching_transactions_works_with_name_based_recurring_transactions() {}
 
 /// `months` before today, as Sure's `n.months.ago.to_date`.
 fn months_ago(months: u32) -> NaiveDate {
@@ -2811,72 +2799,9 @@ fn no_rules() -> Vec<kernel::models::RecurrenceRule> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Tests that need the Identifier, the Cleaner or Account's destroy path, as ignored stubs.
+// Tests that need Account's destroy path, as ignored stubs. The identifier and cleaner tests of this
+// Ruby file are in `recurring_transaction_identifier_test.rs` and `cleaner_test.rs`.
 // ---------------------------------------------------------------------------------------------
-
-#[test]
-#[ignore = "needs the Identifier (identify_patterns_for), later task"]
-fn identifier_skips_transfer_kind_transactions() {}
-
-#[test]
-#[ignore = "needs the Identifier (identify_patterns_for), later task"]
-fn identifier_creates_a_pattern_from_expense_halves_while_ignoring_co_resident_transfer_halves() {}
-
-#[test]
-#[ignore = "needs the Identifier (identify_patterns_for), later task"]
-fn identify_patterns_for_does_not_create_recurring_transaction_for_less_than_3_occurrences() {}
-
-#[test]
-#[ignore = "needs the Identifier (identify_patterns_for), later task"]
-fn identify_patterns_for_preserves_sign_for_income_transactions() {}
-
-#[test]
-#[ignore = "needs the Identifier (identify_patterns_for), later task"]
-fn identify_patterns_for_creates_name_based_recurring_transactions_for_transactions_without_merchants()
- {
-}
-
-#[test]
-#[ignore = "needs the Identifier (identify_patterns_for), later task"]
-fn identify_patterns_for_creates_separate_patterns_for_same_merchant_but_different_names() {}
-
-#[test]
-#[ignore = "needs the Identifier (identify_patterns_for), later task"]
-fn both_merchant_based_and_name_based_patterns_can_coexist() {}
-
-#[test]
-#[ignore = "needs the Identifier (identify_patterns_for), later task"]
-fn identify_patterns_for_updates_variance_for_manual_recurring_transactions() {}
-
-#[test]
-#[ignore = "needs the Identifier (identify_patterns_for), later task"]
-fn identify_patterns_for_does_not_re_blend_a_distinct_charge_type_into_an_existing_manual_recurring_transaction()
- {
-}
-
-#[test]
-#[ignore = "needs the Identifier (identify_patterns_for), later task"]
-fn identifier_creates_per_account_patterns_for_same_merchant_on_different_accounts() {}
-
-#[test]
-#[ignore = "needs the Identifier (identify_patterns_for), later task"]
-fn identifier_update_manual_recurring_transactions_skips_recurring_transfers() {}
-
-#[test]
-#[ignore = "needs the Identifier (identify_patterns_for), later task"]
-fn identify_patterns_for_does_not_re_suggest_a_renamed_name_matched_bill() {}
-
-#[test]
-#[ignore = "needs the Identifier (identify_patterns_for), later task"]
-fn identifier_leaves_a_reference_only_manual_bills_variance_to_the_matcher() {}
-
-#[test]
-#[ignore = "needs the Cleaner (cleanup_stale_for), later task"]
-fn cleaners_retirement_leaves_the_bill_detectable_again_once_the_transfers_are_unlinked() {}
-
-#[test]
-#[ignore = "needs the Cleaner (cleanup_stale_for), later task"]
-fn cleaner_never_retires_confirmed_manual_or_transfer_series_whose_matches_are_transfer_legs() {}
 
 #[test]
 #[ignore = "Account#destroy cascades inbound transfers; account deletion belongs to feat-accounts (WS-10)"]

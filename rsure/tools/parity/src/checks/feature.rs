@@ -6,7 +6,7 @@ use chrono::NaiveDate;
 use engine_balances::parity::Difference;
 use kernel::db::Db;
 
-use super::{Check, Mismatch, ws12, ws15, ws23, ws25};
+use super::{Check, Mismatch, ws12, ws15, ws23, ws24, ws25};
 
 pub(crate) struct BalanceOracle(pub NaiveDate);
 
@@ -203,5 +203,90 @@ impl Check for LoanSchedule<'_> {
             .into_iter()
             .map(|difference| Mismatch::values("loan_schedule", "loan", "Sure", difference))
             .collect())
+    }
+}
+
+/// WS-24: the holdings, quantities, market values and cost bases Sure stored for investment
+/// accounts without a provider, against the forward calculator.
+pub(crate) struct Holdings(pub NaiveDate);
+
+impl Check for Holdings {
+    fn name(&self) -> &'static str {
+        "WS-24 holdings"
+    }
+
+    async fn run(&self, sure: &Db, rs: &Db) -> Result<Vec<Mismatch>> {
+        use ws24::HoldingDifference as Difference;
+
+        let family = crate::family(sure, rs).await?;
+        let report = ws24::run(rs, family, self.0).await?;
+        let mismatches = report
+            .differences
+            .into_iter()
+            .map(|difference| match difference {
+                Difference::Extra {
+                    account_id,
+                    security_id,
+                    date,
+                } => Mismatch::values(
+                    "holdings",
+                    format!("{account_id} {security_id}"),
+                    "present",
+                    "missing",
+                )
+                .on(date),
+                Difference::Missing {
+                    account_id,
+                    security_id,
+                    date,
+                } => Mismatch::values(
+                    "holdings",
+                    format!("{account_id} {security_id}"),
+                    "missing",
+                    "present",
+                )
+                .on(date),
+                Difference::Quantity {
+                    account_id,
+                    security_id,
+                    date,
+                    stored,
+                    calculated,
+                } => Mismatch::values(
+                    "holdings",
+                    format!("{account_id} {security_id} qty"),
+                    stored,
+                    calculated,
+                )
+                .on(date),
+                Difference::Amount {
+                    account_id,
+                    security_id,
+                    date,
+                    stored,
+                    calculated,
+                } => Mismatch::values(
+                    "holdings",
+                    format!("{account_id} {security_id} amount"),
+                    stored,
+                    calculated,
+                )
+                .on(date),
+                Difference::CostBasis {
+                    account_id,
+                    security_id,
+                    date,
+                    stored,
+                    calculated,
+                } => Mismatch::values(
+                    "holdings",
+                    format!("{account_id} {security_id} cost_basis"),
+                    stored,
+                    calculated,
+                )
+                .on(date),
+            })
+            .collect();
+        Ok(mismatches)
     }
 }
