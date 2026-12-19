@@ -27,15 +27,23 @@ pub struct Frankfurter {
     base_url: String,
 }
 
+fn configured_base_url() -> String {
+    std::env::var("FRANKFURTER_URL")
+        .ok()
+        .filter(|url| !url.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_BASE_URL.to_string())
+}
+
 impl Frankfurter {
     /// `Provider::Frankfurter#initialize` with the defaults of a background sync: 20 s per
     /// attempt and 3 retries. The base URL is `FRANKFURTER_URL` when set and not blank.
     pub fn new() -> Self {
-        let base_url = std::env::var("FRANKFURTER_URL")
-            .ok()
-            .filter(|url| !url.trim().is_empty())
-            .unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
-        Self::with_options(&base_url, DEFAULT_TIMEOUT, DEFAULT_MAX_RETRIES)
+        Self::with_options(&configured_base_url(), DEFAULT_TIMEOUT, DEFAULT_MAX_RETRIES)
+    }
+
+    /// The request-thread lookup's provider: `Provider::Frankfurter.new(timeout: 3, max_retries: 0)`.
+    pub fn fail_fast() -> Self {
+        Self::with_options(&configured_base_url(), Duration::from_secs(3), 0)
     }
 
     /// `Provider::Frankfurter.new(timeout:, max_retries:)` against `base_url`, the URL that the

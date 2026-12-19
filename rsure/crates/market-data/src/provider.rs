@@ -333,6 +333,9 @@ pub const KEYLESS_EXCHANGE_RATE_PROVIDER: &str = "frankfurter";
 pub struct Providers {
     /// `ExchangeRate.provider`, already wrapped in [`ValidatedRates`]. `None` only in tests.
     pub exchange_rates: Option<Arc<dyn ExchangeRateProvider>>,
+    /// The keyless fallback for a request thread: one short try, no retries
+    /// (`Provider::Frankfurter.new(timeout: 3, max_retries: 0)`), wrapped in [`ValidatedRates`].
+    pub fail_fast_exchange_rates: Option<Arc<dyn ExchangeRateProvider>>,
     /// `ExchangeRate.configured_provider_name`: what the settings ask for, which may be a provider
     /// RSure lacks.
     pub configured_exchange_rate_provider: String,
@@ -392,8 +395,14 @@ impl Providers {
         // Sure builds every enabled provider it has a key for and puts Yahoo in first place when
         // the first one can't be built. RSure builds only Yahoo, so Yahoo is always the list.
         let enabled = enabled_securities_providers(db).await?;
+        let fail_fast: Arc<dyn ExchangeRateProvider> =
+            Arc::new(crate::providers::frankfurter::Frankfurter::fail_fast());
         Ok(Self {
             exchange_rates: Some(Arc::new(ValidatedRates::new(rates, Some(db.clone())))),
+            fail_fast_exchange_rates: Some(Arc::new(ValidatedRates::new(
+                fail_fast,
+                Some(db.clone()),
+            ))),
             configured_exchange_rate_provider: configured,
             securities: vec![Arc::new(
                 crate::providers::yahoo_finance::YahooFinance::new().with_db(db.clone()),
