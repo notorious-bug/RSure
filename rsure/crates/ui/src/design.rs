@@ -386,14 +386,14 @@ fn tables() -> String {
             .row_class(|payment| (payment.0 <= 6).then(|| "bg-container-inset".to_string()))
             .column(
                 Column::new("#", |payment: &(u32, u32), _| Html::text(
-                    &payment.0.to_string()
+                    payment.0.to_string()
                 ))
                 .class("text-secondary tabular-nums")
             )
             .column(Column::new("Payment", |_: &(u32, u32), _| Html::text("$1,000.00")).numeric())
             .column(
                 Column::new("Remaining balance", |payment: &(u32, u32), _| Html::text(
-                    &format!("${}.00", payment.1)
+                    format!("${}.00", payment.1)
                 ))
                 .numeric()
             )

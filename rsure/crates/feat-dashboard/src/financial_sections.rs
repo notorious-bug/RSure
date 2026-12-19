@@ -8,12 +8,12 @@ use kernel::{
     AppState,
     auth::CurrentUser,
     error::AppError,
-    money::{FormatOptions, Money, round},
+    money::{FormatOptions, Money},
     period::Period,
 };
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
-use ui::i18n::{t, t_or, t_with};
+use ui::i18n::{t, t_with};
 
 #[derive(Default)]
 pub(crate) struct FinancialSectionPayloads {
@@ -129,7 +129,24 @@ fn sheet_payload(sheet: &BalanceSheet, current: &CurrentUser) -> Value {
             "groups": groups,
         })
     });
-    json!({"always_expanded": expanded, "classifications": classifications})
+    let picked: Option<Vec<uuid::Uuid>> = current
+        .user
+        .preferences()
+        .net_cash_account_ids()
+        .map(|ids| ids.iter().filter_map(|id| id.parse().ok()).collect());
+    let net_cash_accounts = sheet.net_cash_accounts(picked.as_deref());
+    let selected: Vec<uuid::Uuid> = net_cash_accounts.iter().map(|row| row.id).collect();
+    let choices: Vec<_> = sheet
+        .net_cash_account_choices()
+        .into_iter()
+        .map(|row| json!({"id": row.id, "name": row.name, "checked": selected.contains(&row.id)}))
+        .collect();
+    let net_cash = json!({
+        "total": sheet.net_cash(&net_cash_accounts).format_with(&whole_amount),
+        "count": net_cash_accounts.len(),
+        "choices": choices,
+    });
+    json!({"always_expanded": expanded, "classifications": classifications, "net_cash": net_cash})
 }
 
 async fn investments_payload(
@@ -180,10 +197,7 @@ async fn investments_payload(
 }
 
 fn percentage(value: Decimal, precision: u32) -> String {
-    let value = round(value, precision);
-    let separator = t_or("number.format.separator", ".");
-    let number = format!("{value:.precision$}", precision = precision as usize);
-    format!("{}%", number.replace('.', &separator))
+    kernel::i18n::number_to_percentage(value, precision, false)
 }
 
 fn filled_bars(weight: Decimal) -> usize {

@@ -111,6 +111,14 @@ async fn update_preferences(
         let mut preferences = serde_json::Map::new();
         for (key, value) in form_urlencoded::parse(&bytes) {
             match key.as_ref() {
+                "preferences[net_cash_account_ids][]" => {
+                    let ids = preferences
+                        .entry("net_cash_account_ids")
+                        .or_insert_with(|| json!([]));
+                    if let Some(ids) = ids.as_array_mut() {
+                        ids.push(Value::String(value.into_owned()));
+                    }
+                }
                 "preferences[cashflow_preview_enabled]" => {
                     preferences.insert(
                         "cashflow_preview_enabled".into(),
@@ -315,6 +323,16 @@ fn sanitize_preferences(input: &Value) -> Value {
         .filter(|value| value.is_object())
     {
         output.insert("dashboard_section_layout".to_string(), value.clone());
+    }
+    if let Some(ids) = input.get("net_cash_account_ids").and_then(Value::as_array) {
+        // A blank id lets unchecking every account save an empty selection.
+        let ids: Vec<Value> = ids
+            .iter()
+            .filter(|id| id.as_str().is_none_or(|text| !text.trim().is_empty()))
+            .filter(|id| !id.is_null())
+            .cloned()
+            .collect();
+        output.insert("net_cash_account_ids".to_string(), Value::Array(ids));
     }
     if input
         .get("cashflow_sankey_group_by")

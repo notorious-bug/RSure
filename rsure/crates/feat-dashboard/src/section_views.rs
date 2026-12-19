@@ -68,9 +68,41 @@ fn balance_sheet(section: &DashboardSectionData) -> Html {
         }
         html.push_str("</div></div></div></div>");
     }
+    if let Some(net_cash) = payload.get("net_cash").filter(|value| value.is_object()) {
+        html.push_str(&net_cash_line(net_cash));
+    }
     html.push_str("</div>");
     Html::raw(html)
 }
+
+/// The net cash line under the balance sheet: the total and a checklist of the accounts it counts,
+/// saved as the user's preference.
+fn net_cash_line(net_cash: &Value) -> String {
+    use ui::ds::controls::Tooltip;
+    use ui::html::hidden_field_tag;
+    let count = net_cash["count"].as_u64().unwrap_or(0);
+    let button_text = t_with("pages.dashboard.balance_sheet.net_cash_accounts", &[("count", &count)]);
+    let mut fields = hidden_field_tag("_method", "patch").0;
+    if let Some(token) = ui::context::csrf_token() {
+        fields.push_str(&hidden_field_tag("authenticity_token", &token).0);
+    }
+    // The blank id lets unchecking every account save an empty selection.
+    fields.push_str(&hidden_field_tag("preferences[net_cash_account_ids][]", "").0);
+    let mut options = String::new();
+    for account in items(net_cash, "choices") {
+        options.push_str(&format!("<label class=\"filterable-item flex items-center gap-2 p-1.5 rounded-md hover:bg-container-inset-hover cursor-pointer\" data-filter-name=\"{name}\"><input type=\"checkbox\" name=\"preferences[net_cash_account_ids][]\" value=\"{id}\" class=\"checkbox checkbox--light\"{checked}><span class=\"text-sm text-primary truncate\">{name}</span></label>",
+            name = field(&account, "name"), id = field(&account, "id"),
+            checked = if account["checked"] == true { " checked" } else { "" }));
+    }
+    let search = t("pages.dashboard.balance_sheet.search_accounts");
+    format!("<div id=\"net-cash\" class=\"px-4 flex items-center justify-between gap-4\"><h2 class=\"text-lg font-medium inline-flex items-center gap-1.5\">{title}<span class=\"text-secondary\">&middot;</span><span class=\"text-secondary font-medium text-lg privacy-sensitive\">{total}</span>{tooltip}</h2><details class=\"relative\"><summary class=\"cursor-pointer text-sm rounded-lg border border-secondary px-3 py-2\">{button_text}</summary><form action=\"/dashboard/preferences\" method=\"post\" data-turbo-frame=\"dashboard_sections\" class=\"absolute right-0 z-10 bg-container border border-primary rounded-lg p-3 w-56 space-y-2\">{fields}<div data-controller=\"list-filter\"><input type=\"search\" placeholder=\"{search}\" aria-label=\"{search}\" class=\"form-field__input\" data-list-filter-target=\"input\" data-action=\"input->list-filter#filter\"><div class=\"my-2 max-h-64 overflow-y-auto space-y-1\" data-list-filter-target=\"list\">{options}</div></div><button type=\"submit\" class=\"w-full text-sm font-medium\">{apply}</button></form></details></div>",
+        title = escape(&t("pages.dashboard.balance_sheet.net_cash")),
+        total = field(net_cash, "total"),
+        tooltip = Tooltip::new().text(&t("pages.dashboard.balance_sheet.net_cash_hint")).render().0,
+        search = escape(&search),
+        apply = escape(&t("pages.dashboard.balance_sheet.apply")))
+}
+
 fn weight_bars(value: &Value, color: &str) -> String {
     let filled = value.get("filled_bars").and_then(Value::as_u64).unwrap_or(0);
     let mut html = String::from("<div class=\"w-full flex items-center justify-between gap-2\"><div class=\"flex gap-[3px]\">");

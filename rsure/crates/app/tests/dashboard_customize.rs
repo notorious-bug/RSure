@@ -316,3 +316,82 @@ async fn the_phone_only_weight_and_return_lines_are_labelled_with_a_dash_when_th
         .collect();
     assert_eq!("-", dash);
 }
+
+async fn net_cash_account_ids(session: &DashboardSession) -> serde_json::Value {
+    let preferences: serde_json::Value =
+        sqlx::query_scalar("SELECT preferences FROM users WHERE id = $1")
+            .bind(identify("family_admin"))
+            .fetch_one(&*session.db)
+            .await
+            .unwrap();
+    preferences["net_cash_account_ids"].clone()
+}
+
+#[tokio::test]
+async fn balance_sheet_net_cash_saves_the_accounts_the_user_picks_including_none() {
+    let session = DashboardSession::signed_in().await;
+    let depository = identify("depository");
+    let credit_card = identify("credit_card");
+    let connected = identify("connected");
+    let field = "preferences%5Bnet_cash_account_ids%5D%5B%5D";
+
+    patch_form(
+        &session,
+        "/dashboard/preferences",
+        &format!("{field}=&{field}={depository}&{field}={credit_card}"),
+    )
+    .await;
+    assert_eq!(
+        serde_json::json!([depository.to_string(), credit_card.to_string()]),
+        net_cash_account_ids(&session).await
+    );
+
+    let document = Html::parse_document(&session.page("/").await);
+    assert_eq!(
+        1,
+        select(
+            &document,
+            &format!("#net-cash input[type='checkbox'][checked][value='{depository}']")
+        )
+        .len()
+    );
+    assert_eq!(
+        0,
+        select(
+            &document,
+            &format!("#net-cash input[type='checkbox'][checked][value='{connected}']")
+        )
+        .len()
+    );
+
+    patch_form(&session, "/dashboard/preferences", &format!("{field}=")).await;
+    assert_eq!(serde_json::json!([]), net_cash_account_ids(&session).await);
+}
+
+#[tokio::test]
+async fn net_cash_counts_checking_cash_and_credit_cards_until_the_user_picks() {
+    let session = DashboardSession::signed_in().await;
+
+    let document = Html::parse_document(&session.page("/").await);
+
+    let line = select(&document, "#net-cash");
+    assert_eq!(1, line.len());
+    let checked = select(&document, "#net-cash input[type='checkbox'][checked]");
+    assert!(!checked.is_empty(), "the default selection is not empty");
+    for input in checked {
+        let id = input.value().attr("value").unwrap();
+        let (kind, subtype): (String, Option<String>) = sqlx::query_as(
+            "SELECT a.accountable_type, d.subtype FROM accounts a \
+             LEFT JOIN depositories d ON a.accountable_type = 'Depository' AND d.id = a.accountable_id \
+             WHERE a.id = $1::uuid",
+        )
+        .bind(id)
+        .fetch_one(&*session.db)
+        .await
+        .unwrap();
+        assert!(
+            kind == "CreditCard" || matches!(subtype.as_deref(), Some("checking" | "cash") | None),
+            "{kind} {subtype:?} is not part of the default net cash"
+        );
+    }
+}
