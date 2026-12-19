@@ -1,7 +1,78 @@
-//! TODO(WS-31 Phase B): the `/ibkr_items` routes, the Providers panel and the connection card.
+//! The HTTP layer of the IBKR screens: the `/ibkr_items` routes, the Settings → Providers page
+//! with its IBKR panel, and the connection card. Ports `IbkrItemsController`, the provider panel
+//! and `ibkr_items/_ibkr_item`.
 
+mod card;
+mod items;
+mod panel;
+mod providers;
+mod queries;
+mod setup;
+mod turbo;
+
+use axum::Router;
+use axum::routing::{get, patch, post};
 use kernel::AppState;
 
-pub fn routes() -> axum::Router<AppState> {
-    axum::Router::new()
+pub use card::{ConnectionCard, render_card};
+
+/// The page the Providers panel lives on, and the page a deleted connection returns to.
+pub const PROVIDERS_PATH: &str = "/settings/providers";
+/// Sure's `accounts_path`.
+pub const ACCOUNTS_PATH: &str = "/accounts";
+
+/// The DOM id of the panel that the form responses replace (`ibkr-providers-panel`).
+pub const PANEL_ID: &str = "ibkr-providers-panel";
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route(PROVIDERS_PATH, get(providers::show))
+        .route("/ibkr_items", post(items::create))
+        .route("/ibkr_items/select_accounts", get(setup::select_accounts))
+        .route(
+            "/ibkr_items/select_existing_account",
+            get(setup::select_existing_account),
+        )
+        .route(
+            "/ibkr_items/link_existing_account",
+            post(setup::link_existing_account),
+        )
+        .route(
+            "/ibkr_items/{id}",
+            patch(items::update)
+                .put(items::update)
+                .delete(items::destroy),
+        )
+        .route("/ibkr_items/{id}/sync", post(items::sync))
+        .route(
+            "/ibkr_items/{id}/setup_accounts",
+            get(setup::setup_accounts),
+        )
+        .route(
+            "/ibkr_items/{id}/complete_account_setup",
+            post(setup::complete_account_setup),
+        )
+}
+
+/// `t(key)` for templates, as a view calls it: `{{ tx.get("ibkr_items.create.success") }}`.
+pub struct Tx;
+
+impl Tx {
+    pub fn get(&self, key: &str) -> String {
+        ui::i18n::t(key)
+    }
+
+    /// `t(key, **args)`, with each `%{name}` in the translation given its value.
+    pub fn with(&self, key: &str, args: &[(&str, &str)]) -> String {
+        let pairs: Vec<(&str, &dyn std::fmt::Display)> = args
+            .iter()
+            .map(|(name, value)| (*name, value as &dyn std::fmt::Display))
+            .collect();
+        ui::i18n::t_with(key, &pairs)
+    }
+}
+
+/// The `Turbo-Frame` header or a Turbo Stream `Accept`, which Sure's `turbo_panel_request?` checks.
+pub fn is_panel_request(headers: &axum::http::HeaderMap) -> bool {
+    headers.contains_key("turbo-frame") || turbo::accepts_stream(headers)
 }
