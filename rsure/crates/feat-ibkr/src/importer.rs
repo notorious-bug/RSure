@@ -98,10 +98,8 @@ impl HistoryActivities for ProcessorActivities {
         account: &Account,
         now: NaiveDateTime,
     ) -> anyhow::Result<Vec<String>> {
-        activities_processor::process(db, ibkr_account, account, now).await?;
-        // The processor does not report failed rows yet, so until it does, every row of a window
-        // counts as imported.
-        Ok(Vec::new())
+        let outcome = activities_processor::import_activities(db, ibkr_account, account, now).await?;
+        Ok(outcome.failed_rows)
     }
 }
 
