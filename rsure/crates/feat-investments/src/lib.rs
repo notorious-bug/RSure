@@ -17,7 +17,14 @@ pub fn routes() -> axum::Router<AppState> {
 
 pub fn register_jobs(_registry: &mut kernel::jobs::Registry) {}
 
+/// Gives the investment statement the trade-history average cost for holdings with no stored basis.
+/// `register_hooks` does this; call it directly where the hooks are not built.
+pub fn install_statement_cost_fallback() {
+    analytics::investment_statement::install_avg_cost_fallback(holding::replayed_avg_costs);
+}
+
 pub fn register_hooks(hooks: &mut kernel::hooks::Hooks) {
+    install_statement_cost_fallback();
     web::hooks::register(hooks);
     hooks.set_holdings_materializer(|state, request| async move {
         let values = engine::materializer::materialize_account(

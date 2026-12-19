@@ -11,6 +11,7 @@ analytics.workspace = true
 engine-balances.workspace = true
 feat-recurring.workspace = true
 feat-investments.workspace = true
+feat-loans.workspace = true
 feat-budgets.workspace = true
 anyhow.workspace = true
 clap.workspace = true

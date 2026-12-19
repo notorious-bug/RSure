@@ -1,15 +1,12 @@
 //! Port of the data-quality tests of `test/models/investment_statement_test.rb` (lines 2339-2619):
 //! missing cost basis, stale prices, unhealthy providers and negative positions, in kind order.
 //!
-//! Skipped, because they need what is not ported yet:
-//! - "flags missing cost basis, stale prices and unhealthy providers" (2339): a buy trade has to
-//!   compute a cost basis by trade replay (WS-24).
-//! - "flags a position that went below zero, with its account" (2380),
-//!   "still flags a negative position that later recovered" (2393) and
-//!   "flags a negative position with no holding left today" (2406): they build holdings with
-//!   `Holding::Materializer` from trades (WS-24).
-//! - "does not count old carried-forward prices as quotes" (2576): it runs `Security::Price::Importer`
-//!   against a provider mock (WS-30).
+//! The tests that need the trade-history cost replay or the holdings materializer (WS-24) live in
+//! `crates/feat-investments/tests/investment_statement_cost_fallback.rs`, since `analytics` cannot depend
+//! on `feat-investments`.
+//!
+//! Skipped: "does not count old carried-forward prices as quotes" (2576) runs
+//! `Security::Price::Importer` against a provider mock.
 //!
 //! Adapted:
 //! - "reads an as_of given as a time as its date" (2530): `as_of` is a `NaiveDate`, so the test asks
@@ -20,7 +17,7 @@
 //!   only the order in which the statement returns them is checked.
 //!
 //! Added, not from Sure: `negative_position_is_listed_for_a_negative_holding_row` covers the
-//! negative-position rule directly, since the skipped tests that exercised it need the materializer.
+//! negative-position rule without the materializer.
 
 mod support;
 

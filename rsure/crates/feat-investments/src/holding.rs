@@ -1128,6 +1128,26 @@ pub async fn preload_avg_costs(db: &Db, holdings: &mut [Holding]) -> sqlx::Resul
     Ok(())
 }
 
+/// The trade-history fallback of `avg_cost` for the investment statement: the average cost per
+/// holding id, for the rows that have no known stored basis, in each row's currency. Rows with no
+/// figure are left out.
+pub fn replayed_avg_costs<'a>(
+    db: &'a Db,
+    rows: &'a [Row],
+) -> analytics::investment_statement::AvgCostFuture<'a> {
+    Box::pin(async move {
+        let mut holdings: Vec<Holding> = rows.iter().cloned().map(Holding::from_row).collect();
+        preload_avg_costs(db, &mut holdings).await?;
+        let mut costs = HashMap::new();
+        for mut holding in holdings {
+            if let Some(cost) = holding.avg_cost(db).await? {
+                costs.insert(holding.row.id, cost.amount());
+            }
+        }
+        Ok(costs)
+    })
+}
+
 /// `Holding.fifo_avg_costs`: the mean of each holding's open lots, by holding id, for the holdings
 /// whose lots are readable (`open_lots_for`). The opening lot stays out. A holding with no lots, or
 /// with an open lot of no cost or no rate, has no figure.
