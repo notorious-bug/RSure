@@ -226,6 +226,62 @@ impl World {
             .unwrap();
     }
 
+    pub async fn set_entry_date(&self, entry: Uuid, date: NaiveDate) {
+        sqlx::query("UPDATE entries SET date = $2 WHERE id = $1")
+            .bind(entry)
+            .bind(date)
+            .execute(&*self.db)
+            .await
+            .unwrap();
+    }
+
+    pub async fn set_entry_excluded_to(&self, entry: Uuid, excluded: bool) {
+        sqlx::query("UPDATE entries SET excluded = $2 WHERE id = $1")
+            .bind(entry)
+            .bind(excluded)
+            .execute(&*self.db)
+            .await
+            .unwrap();
+    }
+
+    /// `transaction.update!(extra:)` for the transaction an entry points at.
+    pub async fn set_transaction_extra(&self, entry: Uuid, extra: serde_json::Value) {
+        sqlx::query("UPDATE transactions SET extra = $2 WHERE id = $1")
+            .bind(self.transaction_of(entry).await)
+            .bind(extra)
+            .execute(&*self.db)
+            .await
+            .unwrap();
+    }
+
+    /// One child of a split parent: a transaction entry whose `parent_entry_id` is the parent and
+    /// whose label is its own (or none).
+    pub async fn split_child(&self, parent: Uuid, label: Option<&str>, amount: &str) -> Uuid {
+        let account: Uuid = sqlx::query_scalar("SELECT account_id FROM entries WHERE id = $1")
+            .bind(parent)
+            .fetch_one(&*self.db)
+            .await
+            .unwrap();
+        let transaction = self.bare_transaction("standard", label).await;
+        let child = self
+            .insert_entry(
+                account,
+                today(),
+                dec(amount),
+                false,
+                "Transaction",
+                transaction,
+            )
+            .await;
+        sqlx::query("UPDATE entries SET parent_entry_id = $2 WHERE id = $1")
+            .bind(child)
+            .bind(parent)
+            .execute(&*self.db)
+            .await
+            .unwrap();
+        child
+    }
+
     pub async fn set_entry_excluded(&self, entry: Uuid) {
         sqlx::query("UPDATE entries SET excluded = true WHERE id = $1")
             .bind(entry)
