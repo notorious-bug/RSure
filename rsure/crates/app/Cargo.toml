@@ -39,6 +39,7 @@ feat-investments.workspace = true
 feat-loans.workspace = true
 market-data.workspace = true
 provider-core.workspace = true
+feat-ibkr.workspace = true
 
 [dev-dependencies]
 insta.workspace = true

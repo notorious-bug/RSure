@@ -13,6 +13,12 @@ pub fn settings_nav(active: &str) -> Html {
             "Profile",
         ),
         (
+            "providers",
+            "/settings/providers",
+            "settings.settings_nav.bank_sync_label",
+            "Bank sync",
+        ),
+        (
             "preferences",
             "/settings/preferences",
             "settings.settings_nav.preferences_label",

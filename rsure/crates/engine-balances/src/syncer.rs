@@ -9,10 +9,13 @@ use anyhow::{Context, anyhow};
 use chrono::{NaiveDate, NaiveDateTime, Utc};
 use kernel::AppState;
 use kernel::db::Db;
-use kernel::hooks::{AccountSynced, FamilySynced, HoldingsRequest};
+use kernel::hooks::{
+    AccountSynced, BalanceOverrideRequest, FamilySynced, HoldingsRequest, ItemSyncRequest,
+    ProviderItemKind, ProviderItemSyncer,
+};
 use kernel::jobs::{CronEntry, Registry};
 use kernel::models::{Family, SyncRecord, SyncStatus};
-use kernel::sync::{self, SYNC_ACCOUNT_JOB, SYNC_FAMILY_JOB};
+use kernel::sync::{self, SYNC_ACCOUNT_JOB, SYNC_FAMILY_JOB, SYNC_PROVIDER_ITEM_JOB};
 use uuid::Uuid;
 
 use crate::cache::HoldingsSource;
@@ -33,6 +36,9 @@ pub fn register_jobs(registry: &mut Registry) {
         perform(&state, sync_id(&args)?).await
     });
     registry.register(SYNC_FAMILY_JOB, |state, args| async move {
+        perform(&state, sync_id(&args)?).await
+    });
+    registry.register(SYNC_PROVIDER_ITEM_JOB, |state, args| async move {
         perform(&state, sync_id(&args)?).await
     });
     registry.register(
@@ -100,22 +106,49 @@ async fn load_family(db: &Db, family_id: Uuid) -> sqlx::Result<Option<Family>> {
         .await
 }
 
-/// The family a sync belongs to: the syncable itself, or its account's family.
-async fn family_id_of(db: &Db, sync: &SyncRecord) -> sqlx::Result<Option<Uuid>> {
+/// The family a sync belongs to: the syncable itself, or its account's or provider item's family.
+async fn family_id_of(state: &AppState, sync: &SyncRecord) -> sqlx::Result<Option<Uuid>> {
+    let (table, id_column) = match sync.syncable_type.as_str() {
+        "Family" => ("families", "id"),
+        "Account" => ("accounts", "family_id"),
+        other => match state.hooks.provider_item(other) {
+            Some(item) => (item.kind().table, "family_id"),
+            None => return Ok(None),
+        },
+    };
+    let sql = format!("SELECT {id_column} FROM {table} WHERE id = $1");
+    sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(sql))
+        .bind(sync.syncable_id)
+        .fetch_optional(&state.db)
+        .await
+}
+
+/// Whether the syncable was scheduled for deletion while its sync was queued. Accounts use their
+/// `pending_deletion` status; a provider item its `scheduled_for_deletion` flag.
+async fn is_scheduled_for_deletion(state: &AppState, sync: &SyncRecord) -> sqlx::Result<bool> {
+    let db = &state.db;
     match sync.syncable_type.as_str() {
-        "Family" => {
-            sqlx::query_scalar("SELECT id FROM families WHERE id = $1")
-                .bind(sync.syncable_id)
-                .fetch_optional(db)
-                .await
-        }
         "Account" => {
-            sqlx::query_scalar("SELECT family_id FROM accounts WHERE id = $1")
-                .bind(sync.syncable_id)
-                .fetch_optional(db)
-                .await
+            let status: Option<String> =
+                sqlx::query_scalar("SELECT status FROM accounts WHERE id = $1")
+                    .bind(sync.syncable_id)
+                    .fetch_one(db)
+                    .await?;
+            Ok(status.as_deref() == Some("pending_deletion"))
         }
-        _ => Ok(None),
+        other => match state.hooks.provider_item(other) {
+            Some(item) => {
+                let sql = format!(
+                    "SELECT coalesce(scheduled_for_deletion, false) FROM {} WHERE id = $1",
+                    item.kind().table
+                );
+                sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
+                    .bind(sync.syncable_id)
+                    .fetch_one(db)
+                    .await
+            }
+            None => Ok(false),
+        },
     }
 }
 
@@ -156,20 +189,14 @@ pub async fn perform_at(
         return Ok(());
     }
 
-    let family_id = family_id_of(db, &sync).await?;
+    let family_id = family_id_of(state, &sync).await?;
     // The syncable may have been deleted, or scheduled for deletion, while the job was queued.
-    let unavailable = match (&family_id, sync.syncable_type.as_str()) {
-        (None, _) => Some("Syncable record was deleted"),
-        (Some(_), "Account") => {
-            let status: Option<String> =
-                sqlx::query_scalar("SELECT status FROM accounts WHERE id = $1")
-                    .bind(sync.syncable_id)
-                    .fetch_one(db)
-                    .await?;
-            (status.as_deref() == Some("pending_deletion"))
-                .then_some("Syncable record is scheduled for deletion")
+    let unavailable = match family_id {
+        None => Some("Syncable record was deleted"),
+        Some(_) if is_scheduled_for_deletion(state, &sync).await? => {
+            Some("Syncable record is scheduled for deletion")
         }
-        _ => None,
+        Some(_) => None,
     };
     if let Some(reason) = unavailable {
         tracing::warn!("Sync {sync_id} - {reason}. Marking as failed.");
@@ -190,7 +217,10 @@ pub async fn perform_at(
         let result = match sync.syncable_type.as_str() {
             "Account" => perform_account_sync(state, &sync, family_id, today).await,
             "Family" => perform_family_sync(state, &sync).await,
-            other => Err(anyhow!("unsupported syncable type {other}")),
+            other => match state.hooks.provider_item(other) {
+                Some(item) => perform_item_sync(state, item, &sync, family_id, today).await,
+                None => Err(anyhow!("unsupported syncable type {other}")),
+            },
         };
         if let Err(error) = result {
             tracing::error!("Sync {sync_id} failed: {error:#}");
@@ -293,12 +323,73 @@ async fn perform_account_sync(
         .holdings(holdings)
         .materialize_balances(db)
         .await?;
+
+    // `Account::Syncer#apply_provider_balance_overrides`: a provider's own figures replace the
+    // balances just materialized. A failing override is logged and the sync carries on.
+    let errors = state
+        .hooks
+        .apply_balance_overrides(
+            state,
+            BalanceOverrideRequest {
+                family_id,
+                account_id,
+                sync_id: sync.id,
+                today,
+            },
+        )
+        .await;
+    for error in errors {
+        tracing::error!(
+            "Error applying provider balance overrides for account {account_id}: {error:#}"
+        );
+    }
     Ok(())
 }
 
-/// `Family::Syncer#perform_sync`: starts a child sync for every manual account.
+/// `<Item>::Syncer#perform_sync`: runs a provider item's sync through its registered performer.
+async fn perform_item_sync(
+    state: &AppState,
+    item: &ProviderItemSyncer,
+    sync: &SyncRecord,
+    family_id: Uuid,
+    today: NaiveDate,
+) -> anyhow::Result<()> {
+    item.perform(
+        state,
+        ItemSyncRequest {
+            sync_id: sync.id,
+            item_id: sync.syncable_id,
+            family_id,
+            today,
+            window_start: sync.window_start_date,
+            window_end: sync.window_end_date,
+        },
+    )
+    .await
+}
+
+/// `Family::Syncer#perform_sync`: starts a child sync for every provider item and every manual
+/// account, in that order.
 async fn perform_family_sync(state: &AppState, sync: &SyncRecord) -> anyhow::Result<()> {
     let db = &state.db;
+    let family_id = sync.syncable_id;
+    for item in state.hooks.provider_items() {
+        for item_id in item.syncable_ids(state, family_id).await? {
+            // Cooperative cancellation: the flag is set from another process, so read it fresh.
+            if cancel_requested(db, sync.id).await? {
+                return Ok(());
+            }
+            sync_item_later(
+                db,
+                item.kind(),
+                item_id,
+                Some(sync.id),
+                sync.window_start_date,
+                sync.window_end_date,
+            )
+            .await?;
+        }
+    }
     let accounts: Vec<Uuid> = sqlx::query_scalar(
         "SELECT a.id FROM accounts a WHERE a.family_id = $1 \
            AND NOT EXISTS (SELECT 1 FROM account_providers ap WHERE ap.account_id = a.id) \
@@ -306,7 +397,7 @@ async fn perform_family_sync(state: &AppState, sync: &SyncRecord) -> anyhow::Res
            AND NOT EXISTS (SELECT 1 FROM simplefin_accounts sa WHERE sa.id = a.simplefin_account_id) \
          ORDER BY a.created_at, a.id",
     )
-    .bind(sync.syncable_id)
+    .bind(family_id)
     .fetch_all(db)
     .await?;
     for account_id in accounts {
@@ -343,6 +434,34 @@ pub async fn sync_later(
 ) -> sqlx::Result<kernel::sync::Requested> {
     let mut tx = db.begin().await?;
     let requested = sync::request_in(&mut tx, account_id, window_start, now()).await?;
+    link_child(&mut tx, requested, parent, window_end).await?;
+    tx.commit().await?;
+    Ok(requested)
+}
+
+/// `Syncable#sync_later(parent_sync:, window_start_date:, window_end_date:)` for a provider item.
+pub async fn sync_item_later(
+    db: &Db,
+    kind: ProviderItemKind,
+    item_id: Uuid,
+    parent: Option<Uuid>,
+    window_start: Option<NaiveDate>,
+    window_end: Option<NaiveDate>,
+) -> sqlx::Result<kernel::sync::Requested> {
+    let mut tx = db.begin().await?;
+    let requested = sync::request_item_in(&mut tx, kind, item_id, window_start, now()).await?;
+    link_child(&mut tx, requested, parent, window_end).await?;
+    tx.commit().await?;
+    Ok(requested)
+}
+
+/// Sets the window end of a newly created child sync, and its parent when it has none.
+async fn link_child(
+    tx: &mut sqlx::PgConnection,
+    requested: kernel::sync::Requested,
+    parent: Option<Uuid>,
+    window_end: Option<NaiveDate>,
+) -> sqlx::Result<()> {
     if requested.created && window_end.is_some() {
         sqlx::query("UPDATE syncs SET window_end_date = $2 WHERE id = $1")
             .bind(requested.sync_id)
@@ -361,8 +480,7 @@ pub async fn sync_later(
         .execute(&mut *tx)
         .await?;
     }
-    tx.commit().await?;
-    Ok(requested)
+    Ok(())
 }
 
 /// `Sync#finalize_if_all_children_finalized`: finalizes the sync and then, on up the chain, its
@@ -434,7 +552,7 @@ async fn finalize(state: &AppState, sync_id: Uuid) -> anyhow::Result<Option<Uuid
         queue_full_resync(state, sync_id).await;
     }
     if status == Some(SyncStatus::Completed)
-        && let Ok(Some(family_id)) = family_id_of(db, &sync).await
+        && let Ok(Some(family_id)) = family_id_of(state, &sync).await
     {
         touch_family(db, family_id, "latest_sync_completed_at").await;
     }
@@ -464,7 +582,7 @@ async fn perform_post_sync(state: &AppState, sync: &SyncRecord) {
 }
 
 async fn post_sync(state: &AppState, sync: &SyncRecord) -> anyhow::Result<()> {
-    let Some(family_id) = family_id_of(&state.db, sync).await? else {
+    let Some(family_id) = family_id_of(state, sync).await? else {
         return Ok(());
     };
     let errors = match sync.syncable_type.as_str() {

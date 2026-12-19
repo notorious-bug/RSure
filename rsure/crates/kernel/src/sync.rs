@@ -13,11 +13,14 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::db::Db;
+use crate::hooks::ProviderItemKind;
 use crate::jobs::{self, JobOptions};
 use crate::models::{NewSync, SyncRecord, VISIBLE_FOR};
 
 pub const SYNC_ACCOUNT_JOB: &str = "sync_account";
 pub const SYNC_FAMILY_JOB: &str = "sync_family";
+/// The job of a provider item sync; its arguments are `{"sync_id", "item_id"}`.
+pub const SYNC_PROVIDER_ITEM_JOB: &str = "sync_provider_item";
 
 /// The sync that will cover the request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +93,43 @@ pub async fn request_family_in(
     .await
 }
 
+/// Requests a sync of a provider item (`<Item>#sync_later`), as [`request`] does for an account.
+pub async fn request_item(
+    db: &Db,
+    kind: ProviderItemKind,
+    item_id: Uuid,
+    window_start: Option<NaiveDate>,
+) -> sqlx::Result<Requested> {
+    let mut tx = db.begin().await?;
+    let requested =
+        request_item_in(&mut tx, kind, item_id, window_start, Utc::now().naive_utc()).await?;
+    tx.commit().await?;
+    Ok(requested)
+}
+
+/// Like [`request_item`], inside the caller's transaction.
+pub async fn request_item_in(
+    conn: &mut PgConnection,
+    kind: ProviderItemKind,
+    item_id: Uuid,
+    window_start: Option<NaiveDate>,
+    now: NaiveDateTime,
+) -> sqlx::Result<Requested> {
+    request_syncable(
+        conn,
+        Syncable {
+            kind: kind.syncable_type,
+            table: kind.table,
+            id: item_id,
+            job: SYNC_PROVIDER_ITEM_JOB,
+            id_arg: "item_id",
+        },
+        window_start,
+        now,
+    )
+    .await
+}
+
 struct Syncable {
     kind: &'static str,
     table: &'static str,
@@ -105,11 +145,9 @@ async fn request_syncable(
     now: NaiveDateTime,
 ) -> sqlx::Result<Requested> {
     // `with_lock`: concurrent requests for the same record queue up here.
-    let lock = match syncable.table {
-        "accounts" => "SELECT id FROM accounts WHERE id = $1 FOR UPDATE",
-        _ => "SELECT id FROM families WHERE id = $1 FOR UPDATE",
-    };
-    sqlx::query_scalar::<_, Uuid>(lock)
+    // The table is a `'static` name: the account and family tables, or a registered item kind's.
+    let lock = format!("SELECT id FROM {} WHERE id = $1 FOR UPDATE", syncable.table);
+    sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(lock))
         .bind(syncable.id)
         .fetch_one(&mut *conn)
         .await?;

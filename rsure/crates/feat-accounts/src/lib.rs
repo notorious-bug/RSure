@@ -21,6 +21,7 @@ pub mod forms;
 pub mod handlers;
 mod health;
 mod index;
+mod linked_balance;
 pub mod logo;
 pub mod projection;
 mod properties;
@@ -40,10 +41,18 @@ use kernel::AppState;
 /// The persisted name of an account type's opening anchor (Sure's `Valuation`). WS-11 writes
 /// anchors with the same names.
 pub use address::{AddressParts, format_address};
+pub use balances::{
+    Account as BalanceAccount, Outcome as BalanceOutcome, Written as BalanceWritten,
+    set_opening_balance,
+};
 /// The balance card a list links to (Sure's `accounts/_balance_card`).
 pub use cards::{BalanceCard, balance_card};
 /// Sure's `Account#history_start_date` for an account that is not provider-linked.
 pub use chart::history_start_date;
+pub use linked_balance::{
+    ExplainedAnchor, LinkedOutcome, current_anchor_date, ensure_opening_anchor_precedes_entries,
+    set_linked_current_balance,
+};
 pub use service::opening_anchor_name;
 /// A loan's own columns, written inside the account edit's transaction under one lock.
 pub use update::{AccountableOutcome, AccountableWrite};

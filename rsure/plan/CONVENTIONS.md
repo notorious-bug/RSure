@@ -30,6 +30,7 @@ rsure/
     feat-loans/                  WS-25
     market-data/                 WS-30
     provider-core/               WS-31  (shared provider plumbing: links, import adapter, sync stats)
+    feat-ibkr/                   WS-31  (Interactive Brokers Flex sync)
   tools/
     sure-copy/                   WS-02
     parity/                      WS-02 (every workstream adds its own check module under parity/src/checks/<ws>.rs)
@@ -82,6 +83,7 @@ feat-loans ─► feat-accounts (account page shell), engine-balances (read API:
 feat-budgets ─► feat-recurring (open bills due for a line's reserved bills), feat-taxonomy (category display names)
 feat-recurring ─► feat-entries (transaction row partials), feat-taxonomy (category badge); dev only: feat-transfers (confirming and unlinking transfers in tests)
 parity (tool) ─► feat-recurring (ws23 check: Schedule, Matcher::explain, Identifier), feat-investments (ws24 check: the forward calculator), feat-budgets (ws22 check: the rollover calculator)
+feat-ibkr ─► provider-core, market-data (HTTP client, securities), feat-accounts (account creation), feat-investments (securities, holdings)
 provider-core ─► feat-investments (cost basis reconciler, securities), feat-transfers (a matched leg's kind)
 market-data ─► kernel, ui (never a feat-* crate: feat-investments and the provider crates depend on it)
 analytics, engine-balances ─► kernel

@@ -1,0 +1,8 @@
+<div id="{{ panel_id }}" class="space-y-4">
+  {{ steps_html|safe }}
+  {% if let Some(error) = error_html %}{{ error|safe }}{% endif %}
+  {{ flex_html|safe }}
+  {{ items_html|safe }}
+  {% if let Some(heading) = add_heading_html %}{{ heading|safe }}{% endif %}
+  {{ add_form_html|safe }}
+</div>

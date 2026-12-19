@@ -239,6 +239,93 @@ pub struct ActivityRowContext {
     pub today: NaiveDate,
 }
 
+/// A provider item type the sync engine runs, such as `IbkrItem` on `ibkr_items` (Sure's
+/// `Syncable` provider items). The table must have `id` and `family_id` columns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderItemKind {
+    /// The `syncs.syncable_type` string, as Sure writes it.
+    pub syncable_type: &'static str,
+    pub table: &'static str,
+}
+
+/// One provider item sync for the registered syncer to perform (`<Item>::Syncer#perform_sync`).
+#[derive(Debug, Clone)]
+pub struct ItemSyncRequest {
+    pub sync_id: Uuid,
+    pub item_id: Uuid,
+    pub family_id: Uuid,
+    /// The family's today.
+    pub today: NaiveDate,
+    pub window_start: Option<NaiveDate>,
+    pub window_end: Option<NaiveDate>,
+}
+
+type ItemSyncablesLister =
+    Arc<dyn Fn(AppState, Uuid) -> BoxFuture<anyhow::Result<Vec<Uuid>>> + Send + Sync>;
+type ItemSyncPerformer =
+    Arc<dyn Fn(AppState, ItemSyncRequest) -> BoxFuture<anyhow::Result<()>> + Send + Sync>;
+
+/// A registered provider item type: which of a family's items a family sync starts, and how one
+/// item's sync runs.
+#[derive(Clone)]
+pub struct ProviderItemSyncer {
+    kind: ProviderItemKind,
+    syncable: ItemSyncablesLister,
+    perform: ItemSyncPerformer,
+}
+
+impl ProviderItemSyncer {
+    pub fn kind(&self) -> ProviderItemKind {
+        self.kind
+    }
+
+    /// The family's items a family sync starts a child sync for (the item model's `syncable`
+    /// scope), in the order to start them.
+    pub async fn syncable_ids(
+        &self,
+        state: &AppState,
+        family_id: Uuid,
+    ) -> anyhow::Result<Vec<Uuid>> {
+        (self.syncable)(state.clone(), family_id).await
+    }
+
+    /// Runs one item sync. An error fails the sync.
+    pub async fn perform(&self, state: &AppState, request: ItemSyncRequest) -> anyhow::Result<()> {
+        (self.perform)(state.clone(), request).await
+    }
+}
+
+/// The account whose balances were just materialized, for the providers that overwrite them with
+/// their own figures (Sure's `Account::Syncer#apply_provider_balance_overrides`).
+#[derive(Debug, Clone)]
+pub struct BalanceOverrideRequest {
+    pub family_id: Uuid,
+    pub account_id: Uuid,
+    pub sync_id: Uuid,
+    /// The family's today.
+    pub today: NaiveDate,
+}
+
+type BalanceOverride = Handler<BalanceOverrideRequest>;
+
+/// Where a provider card wants the accounts page to put the accounts it feeds (Sure's
+/// `accounts/index/account_groups` inside the card).
+pub const PROVIDER_CARD_ACCOUNTS: &str = "<!--provider-card-accounts-->";
+
+/// One provider connection on the accounts page. The page lists `account_ids` inside the card, at
+/// [`PROVIDER_CARD_ACCOUNTS`] in `html`, rather than among the manual accounts.
+#[derive(Debug, Clone)]
+pub struct ProviderCard {
+    /// Cards are shown oldest connection first.
+    pub created_at: chrono::NaiveDateTime,
+    pub account_ids: Vec<Uuid>,
+    pub html: String,
+}
+
+type ProviderCardsRenderer = Arc<
+    dyn Fn(AppState, FamilyContext) -> BoxFuture<anyhow::Result<Vec<ProviderCard>>> + Send + Sync,
+>;
+
 /// Everything feature crates register through `register_hooks`.
 #[derive(Default)]
 pub struct Hooks {
@@ -253,6 +340,9 @@ pub struct Hooks {
     market_data_importer: Option<MarketDataImporter>,
     activity_rows: HashMap<String, Renderer<ActivityRowContext>>,
     account_chart_bodies: HashMap<AccountableType, ChartBodyRenderer>,
+    provider_items: Vec<ProviderItemSyncer>,
+    balance_overrides: Vec<BalanceOverride>,
+    provider_cards: Vec<ProviderCardsRenderer>,
 }
 
 fn handler<E, F, Fut>(f: F) -> Handler<E>
@@ -531,6 +621,88 @@ impl Hooks {
             Some(render) => render(state, context).await,
             None => Ok(None),
         }
+    }
+
+    /// Registers a provider item type with the sync engine: `syncable` lists a family's items that
+    /// a family sync starts (Sure's `<item>s.syncable`), and `perform` runs one item's sync.
+    ///
+    /// # Panics
+    /// If the syncable type is already registered.
+    pub fn add_provider_item<L, LFut, P, PFut>(
+        &mut self,
+        kind: ProviderItemKind,
+        syncable: L,
+        perform: P,
+    ) where
+        L: Fn(AppState, Uuid) -> LFut + Send + Sync + 'static,
+        LFut: Future<Output = anyhow::Result<Vec<Uuid>>> + Send + 'static,
+        P: Fn(AppState, ItemSyncRequest) -> PFut + Send + Sync + 'static,
+        PFut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        assert!(
+            self.provider_item(kind.syncable_type).is_none(),
+            "the provider item {} is already registered",
+            kind.syncable_type
+        );
+        self.provider_items.push(ProviderItemSyncer {
+            kind,
+            syncable: Arc::new(move |s, f| Box::pin(syncable(s, f))),
+            perform: Arc::new(move |s, r| Box::pin(perform(s, r))),
+        });
+    }
+
+    /// The registered provider item types, in registration order.
+    pub fn provider_items(&self) -> &[ProviderItemSyncer] {
+        &self.provider_items
+    }
+
+    /// The provider item type registered for a `syncs.syncable_type`.
+    pub fn provider_item(&self, syncable_type: &str) -> Option<&ProviderItemSyncer> {
+        self.provider_items
+            .iter()
+            .find(|item| item.kind.syncable_type == syncable_type)
+    }
+
+    /// Adds a provider's connection cards to the accounts page.
+    pub fn add_provider_cards<F, Fut>(&mut self, render: F)
+    where
+        F: Fn(AppState, FamilyContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = anyhow::Result<Vec<ProviderCard>>> + Send + 'static,
+    {
+        self.provider_cards
+            .push(Arc::new(move |s, c| Box::pin(render(s, c))));
+    }
+
+    /// Every registered provider's cards for the family, in registration order; one result per
+    /// provider, so a failing one leaves the others.
+    pub async fn render_provider_cards(
+        &self,
+        state: &AppState,
+        context: FamilyContext,
+    ) -> Vec<anyhow::Result<Vec<ProviderCard>>> {
+        let mut rendered = Vec::new();
+        for render in &self.provider_cards {
+            rendered.push(render(state.clone(), context.clone()).await);
+        }
+        rendered
+    }
+
+    /// Adds a provider's balance override, run after an account's balances are materialized.
+    pub fn add_balance_override<F, Fut>(&mut self, apply: F)
+    where
+        F: Fn(AppState, BalanceOverrideRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        self.balance_overrides.push(handler(apply));
+    }
+
+    /// Runs every balance override in registration order and returns their errors.
+    pub async fn apply_balance_overrides(
+        &self,
+        state: &AppState,
+        request: BalanceOverrideRequest,
+    ) -> Vec<anyhow::Error> {
+        fire(&self.balance_overrides, state, request).await
     }
 
     /// The holdings values, or `None` when no materializer is registered (the non-cash part is 0).
