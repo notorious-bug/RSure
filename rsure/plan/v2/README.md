@@ -33,7 +33,7 @@ Not in v2: anything in [v3](../v3/README.md), AI ([BACKLOG.md](../BACKLOG.md)), 
 | WS-40 | [Email delivery, password reset, email confirmation](../workstreams/WS-40-email.md) | WS-00, WS-16 | `password_resets`, `email_confirmations`, mailers |
 | WS-41 | 2FA (TOTP, backup codes) and passkeys | WS-00, WS-16 | `mfa`, `webauthn_credentials`, `passkey_sessions`, `settings/securities`, [webauthn.md](../../../docs/hosting/webauthn.md) |
 | WS-42 | SSO: OIDC and SAML, SSO identities | WS-00, WS-16 | `oidc_accounts`, `settings/sso_identities`, [oidc.md](../../../docs/hosting/oidc.md) |
-| WS-43 | Household: members, invitations, invite codes, roles, account sharing | WS-10, WS-16 | `invitations`, `invite_codes`, `bulk_invitation`, `account_sharings` |
+| WS-43 | [Household: members, invitations, invite codes, roles, account sharing](../workstreams/WS-43-household.md) | WS-10, WS-16 | `invitations`, `invite_codes`, `bulk_invitation`, `account_sharings` |
 | WS-44 | Crypto accounts | WS-10, WS-12 | `cryptos_controller`, `crypto` model |
 | WS-45 | Splits and attachments (adds file storage) | WS-11 | `splits_controller`, `transaction_attachments` |
 | WS-46 | Bulk categorise wizard | WS-11, WS-13 | `transactions/categorize`, `Transaction::Grouper` |
