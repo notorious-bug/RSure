@@ -1,0 +1,238 @@
+---
+source: crates/feat-ibkr/tests/report_parser.rs
+expression: "serde_json::to_string_pretty(account(&parsed,\n0)).expect(\"the account serialises\")"
+---
+{
+  "cash_balance": "1000.5",
+  "cash_report": [
+    {
+      "currency": "BASE_SUMMARY",
+      "ending_cash": "1000.50"
+    },
+    {
+      "currency": "CHF",
+      "ending_cash": "1000.50"
+    },
+    {
+      "currency": "USD",
+      "ending_cash": "500.00"
+    }
+  ],
+  "cash_transactions": [
+    {
+      "amount": "500.00",
+      "currency": "CHF",
+      "fx_rate_to_base": "1",
+      "report_date": "2026-05-03",
+      "transaction_id": "4001",
+      "type": "Deposits/Withdrawals"
+    },
+    {
+      "amount": "2.50",
+      "conid": "265598",
+      "currency": "USD",
+      "fx_rate_to_base": "0.91",
+      "report_date": "2026-05-04",
+      "transaction_id": "4002",
+      "type": "Dividends"
+    },
+    {
+      "amount": "-0.38",
+      "conid": "265598",
+      "currency": "USD",
+      "fx_rate_to_base": "0.91",
+      "report_date": "2026-05-04",
+      "transaction_id": "4003",
+      "type": "Withholding Tax"
+    }
+  ],
+  "currency": "CHF",
+  "current_balance": "3351.0",
+  "equity_summary_in_base": [
+    {
+      "cash": "900.50",
+      "currency": "CHF",
+      "report_date": "2026-05-07",
+      "stock": "2300.50",
+      "total": "3201.00"
+    },
+    {
+      "cash": "1000.50",
+      "currency": "CHF",
+      "report_date": "2026-05-08",
+      "stock": "2350.50",
+      "total": "3351.00"
+    }
+  ],
+  "ibkr_account_id": "U1234567",
+  "name": "U1234567",
+  "open_positions": [
+    {
+      "asset_category": "STK",
+      "conid": "265598",
+      "cost_basis_price": "125.50",
+      "currency": "USD",
+      "fx_rate_to_base": "0.90",
+      "mark_price": "150.00",
+      "position": "10",
+      "report_date": "2026-05-08",
+      "security_id": "US0378331005",
+      "security_id_type": "ISIN",
+      "side": "Long",
+      "symbol": "AAPL"
+    }
+  ],
+  "raw_payload": {
+    "cash_report": [
+      {
+        "currency": "BASE_SUMMARY",
+        "ending_cash": "1000.50"
+      },
+      {
+        "currency": "CHF",
+        "ending_cash": "1000.50"
+      },
+      {
+        "currency": "USD",
+        "ending_cash": "500.00"
+      }
+    ],
+    "cash_transactions": [
+      {
+        "amount": "500.00",
+        "currency": "CHF",
+        "fx_rate_to_base": "1",
+        "report_date": "2026-05-03",
+        "transaction_id": "4001",
+        "type": "Deposits/Withdrawals"
+      },
+      {
+        "amount": "2.50",
+        "conid": "265598",
+        "currency": "USD",
+        "fx_rate_to_base": "0.91",
+        "report_date": "2026-05-04",
+        "transaction_id": "4002",
+        "type": "Dividends"
+      },
+      {
+        "amount": "-0.38",
+        "conid": "265598",
+        "currency": "USD",
+        "fx_rate_to_base": "0.91",
+        "report_date": "2026-05-04",
+        "transaction_id": "4003",
+        "type": "Withholding Tax"
+      }
+    ],
+    "equity_summary_in_base": [
+      {
+        "cash": "900.50",
+        "currency": "CHF",
+        "report_date": "2026-05-07",
+        "stock": "2300.50",
+        "total": "3201.00"
+      },
+      {
+        "cash": "1000.50",
+        "currency": "CHF",
+        "report_date": "2026-05-08",
+        "stock": "2350.50",
+        "total": "3351.00"
+      }
+    ],
+    "open_positions": [
+      {
+        "asset_category": "STK",
+        "conid": "265598",
+        "cost_basis_price": "125.50",
+        "currency": "USD",
+        "fx_rate_to_base": "0.90",
+        "mark_price": "150.00",
+        "position": "10",
+        "report_date": "2026-05-08",
+        "security_id": "US0378331005",
+        "security_id_type": "ISIN",
+        "side": "Long",
+        "symbol": "AAPL"
+      }
+    ],
+    "statement": {
+      "account_id": "U1234567",
+      "from_date": "2025-05-08",
+      "to_date": "2026-05-08",
+      "when_generated": "2026-05-08;12:00:00"
+    },
+    "trades": [
+      {
+        "asset_category": "STK",
+        "buy_sell": "BUY",
+        "conid": "265598",
+        "currency": "USD",
+        "fx_rate_to_base": "0.90",
+        "ib_commission": "-1.25",
+        "ib_commission_currency": "USD",
+        "quantity": "2",
+        "symbol": "AAPL",
+        "trade_date": "2026-05-01",
+        "trade_id": "1001",
+        "trade_price": "140.00",
+        "transaction_id": "1001a"
+      },
+      {
+        "asset_category": "STK",
+        "buy_sell": "SELL",
+        "conid": "265598",
+        "currency": "USD",
+        "fx_rate_to_base": "0.92",
+        "ib_commission": "-1.10",
+        "ib_commission_currency": "USD",
+        "quantity": "-1",
+        "symbol": "AAPL",
+        "trade_date": "2026-05-05",
+        "trade_id": "1002",
+        "trade_price": "155.00",
+        "transaction_id": "1002a"
+      }
+    ]
+  },
+  "report_date": "2026-05-08",
+  "statement": {
+    "account_id": "U1234567",
+    "from_date": "2025-05-08",
+    "to_date": "2026-05-08",
+    "when_generated": "2026-05-08;12:00:00"
+  },
+  "trades": [
+    {
+      "asset_category": "STK",
+      "buy_sell": "BUY",
+      "conid": "265598",
+      "currency": "USD",
+      "fx_rate_to_base": "0.90",
+      "ib_commission": "-1.25",
+      "ib_commission_currency": "USD",
+      "quantity": "2",
+      "symbol": "AAPL",
+      "trade_date": "2026-05-01",
+      "trade_id": "1001",
+      "trade_price": "140.00",
+      "transaction_id": "1001a"
+    },
+    {
+      "asset_category": "STK",
+      "buy_sell": "SELL",
+      "conid": "265598",
+      "currency": "USD",
+      "fx_rate_to_base": "0.92",
+      "ib_commission": "-1.10",
+      "ib_commission_currency": "USD",
+      "quantity": "-1",
+      "symbol": "AAPL",
+      "trade_date": "2026-05-05",
+      "trade_id": "1002",
+      "trade_price": "155.00",
+      "transaction_id": "1002a"
+    }
+  ]
+}
