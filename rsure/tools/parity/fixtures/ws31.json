@@ -1,0 +1,162 @@
+{
+  "accounts": [
+    {
+      "cash": [
+        {
+          "date": "2026-05-03",
+          "amount": "-500.0000",
+          "currency": "CHF"
+        },
+        {
+          "date": "2026-05-04",
+          "amount": "-2.5000",
+          "currency": "USD"
+        },
+        {
+          "date": "2026-05-04",
+          "amount": "0.3800",
+          "currency": "USD"
+        }
+      ],
+      "trades": [
+        {
+          "fee": "1.1000",
+          "date": "2026-05-05",
+          "price": "155.0000000000",
+          "amount": "-153.9000",
+          "ticker": "AAPL",
+          "currency": "USD",
+          "quantity": "-1.000000000000000000"
+        },
+        {
+          "fee": "1.2500",
+          "date": "2026-05-01",
+          "price": "140.0000000000",
+          "amount": "281.2500",
+          "ticker": "AAPL",
+          "currency": "USD",
+          "quantity": "2.000000000000000000"
+        }
+      ],
+      "balance": "3351.0000",
+      "currency": "CHF",
+      "holdings": [
+        {
+          "date": "2026-05-08",
+          "price": "150.0000",
+          "value": "1500.0000",
+          "ticker": "AAPL",
+          "currency": "USD",
+          "quantity": "10.000000000000000000",
+          "cost_basis": "125.5000"
+        }
+      ],
+      "cash_balance": "1000.5000",
+      "historical_balances": [
+        {
+          "date": "2026-05-07",
+          "balance": "3201.0000",
+          "currency": "CHF",
+          "cash_balance": "0.0000"
+        },
+        {
+          "date": "2026-05-08",
+          "balance": "3351.0000",
+          "currency": "CHF",
+          "cash_balance": "0.0000"
+        }
+      ],
+      "fixture": "flex_statement.xml",
+      "account_id": "U1234567"
+    },
+    {
+      "cash": [],
+      "trades": [],
+      "balance": "250.0000",
+      "currency": "USD",
+      "holdings": [],
+      "cash_balance": "250.0000",
+      "historical_balances": [
+        {
+          "date": "2026-05-08",
+          "balance": "250.0000",
+          "currency": "USD",
+          "cash_balance": "0.0000"
+        }
+      ],
+      "fixture": "flex_statement.xml",
+      "account_id": "U7654321"
+    },
+    {
+      "cash": [
+        {
+          "date": "2026-04-02",
+          "amount": "15.0000",
+          "currency": "EUR"
+        }
+      ],
+      "trades": [
+        {
+          "fee": "0.0000",
+          "date": "2026-04-01",
+          "price": "180.0000000000",
+          "amount": "2250.0000",
+          "ticker": "SURFUND",
+          "currency": "EUR",
+          "quantity": "12.500000000000000000"
+        },
+        {
+          "fee": "5.0000",
+          "date": "2026-04-02",
+          "price": "97.2500000000",
+          "amount": "9730.0000",
+          "ticker": "BOND:SURCO 3 1/2 06/15/30:900003",
+          "currency": "EUR",
+          "quantity": "100.000000000000000000"
+        }
+      ],
+      "balance": "15150.0000",
+      "currency": "EUR",
+      "holdings": [
+        {
+          "date": "2026-05-08",
+          "price": "100.0000",
+          "value": "2000.0000",
+          "ticker": "SURETST",
+          "currency": "EUR",
+          "quantity": "20.000000000000000000",
+          "cost_basis": "90.0000"
+        },
+        {
+          "date": "2026-05-08",
+          "price": "200.0000",
+          "value": "2500.0000",
+          "ticker": "SURFUND",
+          "currency": "EUR",
+          "quantity": "12.500000000000000000",
+          "cost_basis": "180.0000"
+        },
+        {
+          "date": "2026-05-08",
+          "price": "98.5000",
+          "value": "9850.0000",
+          "ticker": "BOND:SURCO 3 1/2 06/15/30:900003",
+          "currency": "EUR",
+          "quantity": "100.000000000000000000",
+          "cost_basis": "97.2500"
+        }
+      ],
+      "cash_balance": "1000.0000",
+      "historical_balances": [
+        {
+          "date": "2026-05-08",
+          "balance": "15150.0000",
+          "currency": "EUR",
+          "cash_balance": "0.0000"
+        }
+      ],
+      "fixture": "flex_statement_funds_bonds.xml",
+      "account_id": "U0000042"
+    }
+  ]
+}

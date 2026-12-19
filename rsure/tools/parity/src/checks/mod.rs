@@ -8,6 +8,7 @@ pub mod ws22;
 pub mod ws23;
 pub mod ws24;
 pub mod ws25;
+pub mod ws31;
 
 pub(crate) mod feature;
 pub(crate) mod recompute;

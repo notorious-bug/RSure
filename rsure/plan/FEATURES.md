@@ -327,7 +327,8 @@ Each built workstream's "Done when" list was walked against `main` (`8e3cfe8a`) 
 - IBKR: the daily sync is in the cron list (`sync_ibkr_items`, 06:00 UTC), with tests.
 - Settings: the profile page has "Reset account" (admin only, queued as `family_reset`, deletes the family's financial data and keeps its users). The settings navigation already links Categories, Tags and Merchants. Sure's "reset and preload sample data" is not ported (demo data).
 - WS-13: `utils/category_create` resolves in the import map; a test now pins it.
-- Parity: `ws12` was already wired; `ws24` is now selectable (`--check ws24`). `ws22` still checks only the rollover chain, and there is still no `ws31` check (it needs a Rails export of the two Flex fixtures).
+- Parity: `ws12` was already wired and `ws24` is selectable (`--check ws24`). [Financial checks](../tools/parity/FINANCIAL.md) add WS-22 category amounts and WS-31 Flex fixture comparison. The synthetic household budget and both bundled Flex statements matched Rails. Real-ledger verification remains open.
+- WS-14 and WS-24 now have integration tests for both transfer balances and the trade-to-portfolio flow.
 - WS-23: the 17 stub tests are ported in `recurring_transaction_identifier_test.rs` and `cleaner_test.rs`, plus the name-based `matching_transactions` test.
 - WS-20: 12 more `pages_controller_test` ports (hidden sections, section hide and re-add, malformed layout, spending trend months and comparisons). About 90 of Sure's 101 still need porting where the feature exists.
 - `.gitignore`: `rsure/data/` and `*.dump`.
