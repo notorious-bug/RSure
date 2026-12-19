@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+axum-extra.workspace = true
 askama.workspace = true
 async-trait.workspace = true
 axum.workspace = true
@@ -26,7 +27,10 @@ ui.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+insta.workspace = true
 rust_decimal_macros.workspace = true
+scraper.workspace = true
+tower.workspace = true
 url.workspace = true
 
 [lints]
