@@ -217,6 +217,16 @@ type Materializer = Arc<
     dyn Fn(AppState, HoldingsRequest) -> BoxFuture<anyhow::Result<HoldingsValues>> + Send + Sync,
 >;
 
+/// The account whose sync is about to materialize its balances.
+#[derive(Debug, Clone)]
+pub struct MarketDataRequest {
+    pub family_id: Uuid,
+    pub account_id: Uuid,
+}
+
+type MarketDataImporter =
+    Arc<dyn Fn(AppState, MarketDataRequest) -> BoxFuture<anyhow::Result<()>> + Send + Sync>;
+
 /// One entry of an account's activity feed, for a renderer that owns its entryable type (the trade
 /// rows of WS-24's investments crate, for `Trade` entries).
 #[derive(Debug, Clone)]
@@ -240,6 +250,7 @@ pub struct Hooks {
     sync_toast: Option<Renderer<LayoutContext>>,
     sync_complete_streams: Vec<Renderer<FamilyContext>>,
     holdings_materializer: Option<Materializer>,
+    market_data_importer: Option<MarketDataImporter>,
     activity_rows: HashMap<String, Renderer<ActivityRowContext>>,
     account_chart_bodies: HashMap<AccountableType, ChartBodyRenderer>,
 }
@@ -460,6 +471,35 @@ impl Hooks {
             "the holdings materializer is already registered"
         );
         self.holdings_materializer = Some(Arc::new(move |s, r| Box::pin(materialize(s, r))));
+    }
+
+    /// Registers the market data import (WS-30) that an account sync runs before its balances:
+    /// Sure's `Account::Syncer#import_market_data`.
+    ///
+    /// # Panics
+    /// If one is already registered.
+    pub fn set_market_data_importer<F, Fut>(&mut self, import: F)
+    where
+        F: Fn(AppState, MarketDataRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        assert!(
+            self.market_data_importer.is_none(),
+            "the market data importer is already registered"
+        );
+        self.market_data_importer = Some(Arc::new(move |s, r| Box::pin(import(s, r))));
+    }
+
+    /// Imports the account's exchange rates and prices, or `None` when no importer is registered.
+    pub async fn import_market_data(
+        &self,
+        state: AppState,
+        request: MarketDataRequest,
+    ) -> Option<anyhow::Result<()>> {
+        match &self.market_data_importer {
+            Some(import) => Some(import(state, request).await),
+            None => None,
+        }
     }
 
     /// Fills the balance chart card's body for an accountable type (WS-25's loan balance chart). A

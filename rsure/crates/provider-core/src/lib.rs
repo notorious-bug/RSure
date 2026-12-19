@@ -8,7 +8,7 @@
 //! - [`import_adapter`](crate::import_adapter): `Account::ProviderImportAdapter`
 
 pub mod account_provider;
-pub mod debug_log;
+pub use kernel::debug_log;
 pub mod encrypted;
 pub mod import_adapter;
 pub mod sync_stats;

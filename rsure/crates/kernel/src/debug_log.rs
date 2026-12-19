@@ -1,9 +1,9 @@
 //! `DebugLogEntry.log!` and `DebugLogEntry.capture`: support-relevant events written to
-//! `debug_log_entries`. The family, account and user of an entry are resolved from whichever ids
+//! `debug_log_entries`, shared by every provider crate. The family, account and user of an entry are resolved from whichever ids
 //! the caller knows, as Sure does, so a row written from an account page still shows its family.
 
+use crate::db::Db;
 use chrono::NaiveDateTime;
-use kernel::db::Db;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;

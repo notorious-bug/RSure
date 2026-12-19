@@ -5,6 +5,7 @@ pub mod auth;
 pub mod backup;
 pub mod config;
 pub mod db;
+pub mod debug_log;
 pub mod encryption;
 pub mod error;
 pub mod events;
