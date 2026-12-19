@@ -1161,6 +1161,7 @@ dependencies = [
  "anyhow",
  "askama",
  "axum",
+ "axum-extra",
  "chrono",
  "feat-accounts",
  "feat-investments",

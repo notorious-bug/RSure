@@ -291,9 +291,11 @@ async fn perform_sync_schedules_linked_account_sync_under_this_sync() {
     .await
     .expect("the sync succeeds even when processing an account fails");
 
+    // The processor requested the account sync first, with the whole history; scheduling joins
+    // that sync and adopts it, and an unbounded window stays unbounded (Sure's `sync_later`).
     let syncs = account_syncs(&db, account_id).await;
     assert_eq!(syncs.len(), 1);
-    assert_eq!(syncs[0], (Some(sync_id), Some(today_plus_one())));
+    assert_eq!(syncs[0], (Some(sync_id), None));
 
     let stats = sync_stats(&db, sync_id).await;
     assert_eq!(stats["linked_accounts"], 1);
