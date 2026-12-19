@@ -9,6 +9,7 @@ publish.workspace = true
 anyhow.workspace = true
 askama.workspace = true
 axum.workspace = true
+axum-extra.workspace = true
 chrono.workspace = true
 feat-accounts.workspace = true
 feat-investments.workspace = true
