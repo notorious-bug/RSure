@@ -2,7 +2,8 @@
 //!
 //! The reset runs against fake providers with the windows and pairs computed from real rows. The
 //! Redis guard of Sure is the reset's own `jobs` row here, so the Redis-key tests are not ported.
-//! Each test uses its own currency: the import lock is process-wide.
+//! Each test uses its own currency: the import lock is process-wide, so two tests sharing one
+//! would skip each other's import when they run in parallel.
 
 #[path = "market_data_support/mod.rs"]
 mod support;
@@ -256,7 +257,7 @@ async fn still_syncs_every_account_when_an_import_fails() {
 #[tokio::test]
 async fn still_imports_exchange_rates_and_syncs_every_account_when_the_price_import_fails() {
     let db = test_db().await;
-    let scenario = scenario(&db, "ISK").await;
+    let scenario = scenario(&db, "THB").await;
     sqlx::query(
         "CREATE FUNCTION rsure_test_fail_prices() RETURNS trigger LANGUAGE plpgsql AS \
          $$ BEGIN RAISE EXCEPTION 'provider down'; END $$",
@@ -274,7 +275,7 @@ async fn still_imports_exchange_rates_and_syncs_every_account_when_the_price_imp
     .unwrap();
 
     let rates = FakeRates::new();
-    rates.answer("ISK", "USD", vec![(days_ago(20), dec!(0.007))]);
+    rates.answer("THB", "USD", vec![(days_ago(20), dec!(0.007))]);
     let securities = FakeSecurities::new(None);
     securities.answer_prices(
         "AAPL",
@@ -299,7 +300,7 @@ async fn still_imports_exchange_rates_and_syncs_every_account_when_the_price_imp
         before + 1
     );
     assert!(
-        !rates.calls_for("ISK", "USD").is_empty(),
+        !rates.calls_for("THB", "USD").is_empty(),
         "the rates still import"
     );
     assert_eq!(sync_jobs(&db).await, 1);
