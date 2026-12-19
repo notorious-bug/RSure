@@ -12,7 +12,7 @@ use kernel::auth::CurrentUser;
 use kernel::models::{Role, UiLayout};
 use std::collections::HashMap;
 use ui::html::Html;
-use ui::i18n::t_or;
+use ui::i18n::{t_or, t_with};
 use ui::layouts::{Layout, Page};
 use uuid::Uuid;
 
@@ -23,6 +23,8 @@ struct ProfilePage {
     first_name: String,
     last_name: String,
     email: String,
+    pending_email_notice: Option<String>,
+    email_field_label: String,
     user_id: String,
     csrf_token: String,
     first_name_label: String,
@@ -96,6 +98,24 @@ async fn profile(State(state): State<AppState>, current: CurrentUser) -> Respons
             .unwrap_or_default()
             .to_owned(),
         email: current.user.email.as_deref().unwrap_or_default().to_owned(),
+        pending_email_notice: current.user.unconfirmed_email.as_ref().map(|pending| {
+            let link = format!(
+                "<a class=\"hover:underline text-secondary\" href=\"/users/{}/resend_confirmation_email\">{}</a>",
+                current.user.id,
+                ui::html::escape(&t_or(
+                    "settings.profiles.show.resend_confirmation_link",
+                    "request a new confirmation email",
+                )),
+            );
+            t_with(
+                "settings.profiles.show.unconfirmed_email_notice_html",
+                &[
+                    ("email", &ui::html::escape(pending.as_str())),
+                    ("resend_link", &link),
+                ],
+            )
+        }),
+        email_field_label: t_or("settings.profiles.show.email", "Email"),
         user_id: current.user.id.to_string(),
         csrf_token: current.csrf_token(&state.config.secret_key_base),
         first_name_label: label("first_name", "First name"),
@@ -663,6 +683,7 @@ async fn update_appearance(
 async fn update_user(
     State(state): State<AppState>,
     current: CurrentUser,
+    jar: SignedCookieJar,
     Path(id): Path<Uuid>,
     Form(fields): Form<Vec<(String, String)>>,
 ) -> Result<Response, kernel::AppError> {
@@ -670,6 +691,12 @@ async fn update_user(
         return Ok(StatusCode::NOT_FOUND.into_response());
     }
     let form: HashMap<_, _> = fields.iter().cloned().collect();
+    if let Some(new_email) = form_value(&form, "user[email]")
+        && kernel::models::normalize_email(new_email)
+            != current.user.email.as_deref().unwrap_or_default()
+    {
+        return Ok(crate::recovery::change_email(&state, &current, jar, new_email).await);
+    }
     let family_key = |name: &str| format!("user[family_attributes][{name}]");
     let regional = ["currency", "locale", "date_format", "timezone"];
     let family_fields = ["name", "moniker", "country", "month_start_day"];
