@@ -5,6 +5,10 @@
 //! caller asked for. The strictness is the point: a test that quietly absorbed its own arithmetic
 //! error into `cash_adjustments` would be asserting the author's mistake rather than the rule.
 #![allow(dead_code)]
+#![expect(
+    clippy::too_many_arguments,
+    reason = "the helpers mirror the Ruby keyword arguments"
+)]
 
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
