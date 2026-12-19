@@ -2,6 +2,7 @@
 
 mod auth;
 mod helpers;
+mod reset;
 mod settings;
 
 use axum::Router;
@@ -18,6 +19,8 @@ pub fn routes() -> Router<AppState> {
         .merge(helpers::routes())
 }
 
-pub fn register_jobs(_registry: &mut kernel::jobs::Registry) {}
+pub fn register_jobs(registry: &mut kernel::jobs::Registry) {
+    reset::register_jobs(registry);
+}
 
 pub fn register_hooks(_hooks: &mut kernel::hooks::Hooks) {}

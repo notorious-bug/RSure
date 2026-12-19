@@ -9,7 +9,7 @@ use axum::routing::{get, patch};
 use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
 use kernel::AppState;
 use kernel::auth::CurrentUser;
-use kernel::models::UiLayout;
+use kernel::models::{Role, UiLayout};
 use std::collections::HashMap;
 use ui::html::Html;
 use ui::i18n::t_or;
@@ -32,6 +32,10 @@ struct ProfilePage {
     danger_title: String,
     delete_label: String,
     confirm_delete: String,
+    show_reset: bool,
+    reset_label: String,
+    reset_warning: String,
+    confirm_reset: String,
 }
 
 fn form_value<'a>(form: &'a HashMap<String, String>, key: &str) -> Option<&'a str> {
@@ -50,6 +54,7 @@ pub(super) fn routes() -> Router<AppState> {
             get(appearance).patch(update_appearance),
         )
         .route("/users/{id}", patch(update_user).delete(delete_user))
+        .route("/users/{id}/reset", axum::routing::delete(super::reset::reset))
 }
 
 async fn render(
@@ -97,6 +102,13 @@ async fn profile(State(state): State<AppState>, current: CurrentUser) -> Respons
         danger_title: label("danger_zone_title", "Danger zone"),
         delete_label: label("delete_account", "Delete account"),
         confirm_delete: label("confirm_delete.title", "Delete account?"),
+        show_reset: matches!(current.user.role, Role::Admin | Role::SuperAdmin),
+        reset_label: label("reset_account", "Reset account"),
+        reset_warning: label(
+            "reset_account_warning",
+            "Resetting your account will delete all your accounts, categories, merchants, tags, and other data, but keep your user account intact.",
+        ),
+        confirm_reset: label("confirm_reset.title", "Reset account?"),
     }
     .render();
     let body = match body {
@@ -961,6 +973,77 @@ mod tests {
             assert!(html.contains("/settings/appearance"));
         }
     }
+    #[tokio::test]
+    async fn admin_reset_queues_a_job_that_clears_the_family_but_keeps_its_users() {
+        let (db, router, cookie, token) = signed_in_router().await;
+        let user_id = identify("family_admin");
+        let family_id: uuid::Uuid = sqlx::query_scalar("SELECT family_id FROM users WHERE id = $1")
+            .bind(user_id)
+            .fetch_one(&*db)
+            .await
+            .unwrap();
+        let count = |table: &'static str| {
+            let db = db.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+                    "SELECT count(*) FROM {table} WHERE family_id = '{family_id}'"
+                )))
+                .fetch_one(&db)
+                .await
+                .unwrap()
+            }
+        };
+        assert!(count("accounts").await > 0);
+
+        let page = get(router.clone(), &cookie, "/settings/profile").await;
+        assert!(page.contains(&format!("/users/{user_id}/reset")), "{page}");
+
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/users/{user_id}/reset"))
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &token)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::SEE_OTHER);
+        let queued: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM rsure_jobs WHERE name = 'family_reset'")
+                .fetch_one(&*db)
+                .await
+                .unwrap();
+        assert_eq!(queued, 1);
+
+        let users = count("users").await;
+        crate::reset::reset_family(&db, family_id).await.unwrap();
+        for table in ["accounts", "categories", "tags", "merchants", "budgets", "rules"] {
+            assert_eq!(count(table).await, 0, "{table}");
+        }
+        assert_eq!(count("users").await, users);
+        for table in ["entries", "transactions", "balances", "holdings", "taggings"] {
+            let left: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT count(*) FROM {table}"
+            )))
+            .fetch_one(&*db)
+            .await
+            .unwrap();
+            let other_family: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM accounts WHERE family_id <> $1",
+            )
+            .bind(family_id)
+            .fetch_one(&*db)
+            .await
+            .unwrap();
+            if other_family == 0 {
+                assert_eq!(left, 0, "{table}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn user_profile_and_appearance_updates_persist() {
         let (db, router, cookie, token) = signed_in_router().await;
