@@ -383,8 +383,12 @@ impl Providers {
     }
 
     /// The providers the instance settings ask for: Sure's registry lookups, limited to the
-    /// keyless providers RSure has.
+    /// keyless providers RSure has. A test of a web handler replaces them with
+    /// [`override_providers`], so no test reaches a real provider.
     pub async fn from_settings(db: &Db) -> anyhow::Result<Self> {
+        if let Some(providers) = overridden() {
+            return Ok(providers);
+        }
         let configured = configured_exchange_rate_provider(db).await?;
         let rates: Arc<dyn ExchangeRateProvider> = match configured.as_str() {
             "yahoo_finance" => {
@@ -469,4 +473,27 @@ async fn setting_present(db: &Db, key: &str) -> anyhow::Result<Option<String>> {
         .map(str::trim)
         .filter(|v| !v.is_empty())
         .map(str::to_string))
+}
+
+fn override_slot() -> &'static std::sync::RwLock<Option<Providers>> {
+    static SLOT: std::sync::OnceLock<std::sync::RwLock<Option<Providers>>> =
+        std::sync::OnceLock::new();
+    SLOT.get_or_init(|| std::sync::RwLock::new(None))
+}
+
+fn overridden() -> Option<Providers> {
+    override_slot()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+/// Makes every later [`Providers::from_settings`] in this process return `providers`. For tests of
+/// handlers that build their own providers: set it once per test binary, with fakes that answer
+/// every test of that binary, since tests run in parallel.
+#[doc(hidden)]
+pub fn override_providers(providers: Providers) {
+    *override_slot()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(providers);
 }

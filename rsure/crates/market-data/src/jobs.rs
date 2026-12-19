@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 
-use anyhow::{Context, bail};
+use anyhow::bail;
 use chrono::Utc;
 use chrono_tz::America::New_York;
 use kernel::AppState;
@@ -15,7 +15,7 @@ use kernel::jobs::{CronEntry, Enqueued, JobOptions, Registry, enqueue_with};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::exchange_rates::balance_refresh::{self, StoredRate};
+use crate::exchange_rates::balance_refresh;
 use crate::importer::{
     AccountMarketDataImporter, MarketDataImporter, Mode, RatePair, end_date, price_data_provider,
     price_sources, today,
@@ -32,7 +32,7 @@ pub const RESET_GUARD_KEY: &str = "market_data_reset_job:enqueued";
 /// read as hex, modulo 2**62. Sure and RSure hold the same lock for a reset.
 const RESET_LOCK_KEY: i64 = 1_549_865_777_575_302_297;
 /// `SecurityHealthCheckJob`'s job name.
-pub const SECURITY_HEALTH_CHECK_JOB: &str = "security_health_check";
+pub const SECURITY_HEALTH_CHECK_JOB: &str = crate::prices::health_checker::JOB;
 /// PostgreSQL's `deadlock_detected`.
 const DEADLOCK_DETECTED: &str = "40P01";
 
@@ -78,12 +78,10 @@ pub fn register_hooks(hooks: &mut Hooks) {
     });
 }
 
-/// `SecurityHealthCheckJob` and `run_security_health_checks` (02:00 on weekdays in New York). The
-/// job's body, `Security::HealthChecker`, is ported separately; this registers the name and the
-/// schedule, and the handler does nothing until the body is wired in.
+/// `SecurityHealthCheckJob` and `run_security_health_checks` (02:00 on weekdays in New York).
 fn register_security_health_check(registry: &mut Registry) {
-    registry.register(SECURITY_HEALTH_CHECK_JOB, |_state, _args| async {
-        Ok::<(), anyhow::Error>(())
+    registry.register(SECURITY_HEALTH_CHECK_JOB, |state, _args| async move {
+        crate::prices::health_checker::perform(&state.db).await
     });
     registry.cron(
         CronEntry::new(
@@ -124,9 +122,7 @@ async fn schedule_job(state: &AppState) -> anyhow::Result<()> {
 
 /// `ExchangeRateBalanceRefreshJob`: the job's argument is the list of rates the write stored.
 async fn balance_refresh_job(state: &AppState, args: Value) -> anyhow::Result<()> {
-    let rates: Vec<StoredRate> = serde_json::from_value(args)
-        .context("the balance refresh arguments are a list of stored rates")?;
-    balance_refresh::schedule(&state.db, &rates).await
+    balance_refresh::perform(&state.db, args).await
 }
 
 /// The account-sync hook: `Account::Syncer#import_market_data` imports the account's rates and prices.

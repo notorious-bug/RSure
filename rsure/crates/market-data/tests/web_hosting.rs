@@ -27,7 +27,8 @@ use chrono::Utc;
 use kernel::auth::{cookie_key, csrf, session_cookie};
 use kernel::models::{Session, Settings};
 use kernel::test_support::{self, TestDb, identify};
-use market_data::web::hosting::{ResetEnqueue, reset_flash};
+use market_data::jobs::ResetEnqueue;
+use market_data::web::hosting::reset_flash;
 use serde_json::json;
 use tower::ServiceExt;
 

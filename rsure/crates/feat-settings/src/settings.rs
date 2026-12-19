@@ -11,7 +11,7 @@ use kernel::AppState;
 use kernel::auth::CurrentUser;
 use kernel::models::UiLayout;
 use std::collections::HashMap;
-use ui::html::{Html, escape};
+use ui::html::Html;
 use ui::i18n::t_or;
 use ui::layouts::{Layout, Page};
 use uuid::Uuid;
@@ -52,52 +52,6 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/users/{id}", patch(update_user).delete(delete_user))
 }
 
-fn nav(active: &str) -> Html {
-    let links = [
-        (
-            "profile",
-            "/settings/profile",
-            "settings.settings_nav.profile_label",
-            "Profile",
-        ),
-        (
-            "preferences",
-            "/settings/preferences",
-            "settings.settings_nav.preferences_label",
-            "Preferences",
-        ),
-        (
-            "appearance",
-            "/settings/appearance",
-            "settings.settings_nav.appearance_label",
-            "Appearance",
-        ),
-        (
-            "categories",
-            "/categories",
-            "settings.settings_nav.categories_label",
-            "Categories",
-        ),
-        ("tags", "/tags", "settings.settings_nav.tags_label", "Tags"),
-        (
-            "merchants",
-            "/family_merchants",
-            "settings.settings_nav.merchants_label",
-            "Merchants",
-        ),
-    ];
-    let pages: Vec<_> = links.iter().map(|(_, path, key, fallback)| serde_json::json!({"path": path, "label": t_or(key, fallback)})).collect();
-    let pages = escape(&serde_json::to_string(&pages).unwrap_or_default());
-    let items = links.iter().map(|(key, path, label_key, fallback)| {
-        let current = if *key == active { " aria-current=\"page\"" } else { "" };
-        let style = if *key == active { "bg-container text-primary" } else { "text-secondary hover:text-primary" };
-        format!("<li data-settings-search-target=\"item\" data-page-path=\"{path}\" data-search-label=\"{label}\" data-search-text=\"{label}\"><a href=\"{path}\"{current} class=\"block rounded-lg px-3 py-2 text-sm {style}\">{label}</a></li>", label = escape(&t_or(label_key, fallback)))
-    }).collect::<String>();
-    Html::raw(format!(
-        "<div class=\"space-y-4\" data-controller=\"settings-search\" data-settings-search-pages-value=\"{pages}\" data-settings-search-scope-value=\"settings\"><label class=\"block\"><span class=\"sr-only\">Search settings</span><input type=\"search\" placeholder=\"Search settings…\" class=\"w-full rounded-lg border border-primary bg-container px-3 py-2 text-sm\" data-settings-search-target=\"input\" data-action=\"input->settings-search#filter keydown->settings-search#keydown focus->settings-search#load\"></label><div data-settings-search-target=\"results\" class=\"hidden\"><ul id=\"settings-search-listbox\" role=\"listbox\"></ul><p data-settings-search-target=\"empty\" class=\"hidden px-3 py-2 text-sm text-secondary\" role=\"status\">No settings found.</p><template data-settings-search-target=\"template\"><li role=\"presentation\"><a href=\"#\" role=\"option\" class=\"flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-primary\"><span data-slot=\"icon\"></span><span data-slot=\"title\"></span><span data-slot=\"subtitle\"></span></a></li></template></div><div data-settings-search-target=\"nav\"><nav aria-label=\"Settings\" class=\"flex flex-col gap-1\"><ul>{items}</ul></nav></div></div>"
-    ))
-}
-
 async fn render(
     state: &AppState,
     current: &CurrentUser,
@@ -112,7 +66,7 @@ async fn render(
     }
     let mut page = Page::new(Html::raw(body)).title(title);
     page.page_title = Some(title.to_string());
-    page.settings_nav = nav(section);
+    page.settings_nav = ui::layouts::settings_nav::settings_nav(section);
     HtmlResponse(layout.settings(&page).0).into_response()
 }
 

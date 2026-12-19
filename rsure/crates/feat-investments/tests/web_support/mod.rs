@@ -65,6 +65,8 @@ impl App {
 
     fn over(db: TestDb, pool: Option<Db>) -> Self {
         kernel::i18n::ensure_loaded();
+        // Handlers build their providers from the settings; none may reach a real provider.
+        market_data::provider::override_providers(market_data::provider::Providers::default());
         let state = test_support::app_state(pool.as_ref().unwrap_or(&db));
         let router = ui::context::layer(feat_investments::routes(), &state).layer(
             axum::middleware::from_fn_with_state(state.clone(), kernel::localize::localize),

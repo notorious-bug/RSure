@@ -115,6 +115,8 @@ impl SignedIn {
     /// Signed in as `family_admin`, the user of Sure's `TradesControllerTest`.
     pub async fn admin() -> Self {
         let db = fixture_db().await;
+        // Handlers build their providers from the settings; none may reach a real provider.
+        market_data::provider::override_providers(market_data::provider::Providers::default());
         let state = test_support::app_state(&db);
         let session = Session::create(
             &db,

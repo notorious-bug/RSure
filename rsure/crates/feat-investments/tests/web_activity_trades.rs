@@ -41,6 +41,7 @@ impl AccountPage {
         feat_accounts::register_hooks(&mut hooks);
         feat_entries::register_hooks(&mut hooks);
         feat_investments::register_hooks(&mut hooks);
+        market_data::provider::override_providers(market_data::provider::Providers::default());
         let state = AppState {
             hooks: Arc::new(hooks),
             ..test_support::app_state(&db)

@@ -22,9 +22,6 @@ pub const SCHEDULE_JOB: &str = "market_data_schedule";
 const DEFAULT_TIME: (u32, u32) = (22, 0);
 /// Keeps two schedule runs from queueing the same fire twice.
 const SCHEDULE_LOCK: &str = "market_data_schedule";
-/// The IANA names Rails' friendly time zone names map to (`ActiveSupport::TimeZone::MAPPING`).
-/// Kernel's `period` reads the same file.
-const TIME_ZONE_MAPPING: &str = include_str!("../../kernel/data/time_zone_mapping.txt");
 
 /// The `market_data_sync_*` settings the schedule reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,7 +58,7 @@ pub fn daily_fire(time: &str, timezone: &str) -> DailyFire {
         .expect("the hour and minute were validated");
     DailyFire {
         cron,
-        zone: resolve_zone(timezone).unwrap_or(Tz::UTC),
+        zone: kernel::period::resolve_zone(timezone).unwrap_or(Tz::UTC),
     }
 }
 
@@ -166,15 +163,4 @@ fn parse_time(text: &str) -> Option<(u32, u32)> {
     let hour: u32 = hour.parse().ok()?;
     let minute: u32 = minute.parse().ok()?;
     (hour <= 23 && minute <= 59).then_some((hour, minute))
-}
-
-/// `ActiveSupport::TimeZone[name]`: a Rails friendly name or an IANA identifier.
-fn resolve_zone(name: &str) -> Option<Tz> {
-    let name = name.trim();
-    let iana = TIME_ZONE_MAPPING
-        .lines()
-        .filter_map(|line| line.split_once('\t'))
-        .find_map(|(friendly, iana)| (friendly == name).then_some(iana))
-        .unwrap_or(name);
-    iana.parse().ok()
 }

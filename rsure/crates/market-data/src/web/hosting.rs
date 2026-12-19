@@ -17,8 +17,9 @@ use axum_extra::extract::cookie::SignedCookieJar;
 use kernel::AppState;
 use kernel::auth::CurrentUser;
 use kernel::auth::flash::{self, Flash};
-use kernel::db::Db;
 use kernel::models::Settings;
+
+use crate::jobs::{ResetEnqueue, enqueue_reset};
 use serde_json::json;
 use ui::ds::button::Button;
 use ui::forms::FormBuilder;
@@ -40,22 +41,6 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route(PATH, get(show).patch(update).put(update))
         .route(RESET_MARKET_DATA_PATH, delete(reset_market_data))
-}
-
-/// Outcome of queueing a market data reset (`MarketDataResetJob.enqueue_once`).
-///
-/// TEMPORARY SHIM: task I owns `market_data::jobs::{enqueue_reset, ResetEnqueue}`. Once it lands,
-/// delete this enum and `enqueue_reset` below and import the jobs module's items instead.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ResetEnqueue {
-    Queued,
-    AlreadyQueued,
-    Failed,
-}
-
-/// TEMPORARY SHIM for `market_data::jobs::enqueue_reset`; always reports `Queued` and enqueues nothing.
-pub async fn enqueue_reset(_db: &Db) -> Result<ResetEnqueue> {
-    Ok(ResetEnqueue::Queued)
 }
 
 /// `flash[:notice]` or `flash[:alert]` for a queued reset, as `MarketDataResetsController` reports it.
@@ -240,6 +225,7 @@ async fn page(
         (t_or("breadcrumbs.home", "Home"), Some("/".into())),
         (title, None),
     ];
+    page.settings_nav = ui::layouts::settings_nav::settings_nav("hosting");
     (jar, HtmlResponse(layout.settings(&page).0)).into_response()
 }
 
