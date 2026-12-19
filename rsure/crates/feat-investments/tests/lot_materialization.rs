@@ -83,6 +83,23 @@ impl ReferenceCalculatorTracker {
 }
 
 impl CostBook for ReferenceCalculatorTracker {
+    /// A user's figure covering every unit held: the pool restarts at it.
+    fn restate(
+        &mut self,
+        unit_cost: Decimal,
+        held_qty: Decimal,
+        _covered_qty: Option<Decimal>,
+        _entered: Option<&feat_investments::engine::lot_book::LotRank<'_>>,
+    ) {
+        self.reset();
+        self.total_qty = held_qty;
+        self.total_cost = unit_cost * held_qty;
+    }
+
+    fn open_lots(&self) -> Vec<feat_investments::engine::lot_book::Lot> {
+        Vec::new()
+    }
+
     fn apply(
         &mut self,
         price: Option<Decimal>,

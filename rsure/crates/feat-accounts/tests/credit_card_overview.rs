@@ -218,7 +218,7 @@ async fn credit_card_overview_shows_the_apr_card_when_apr_is_present() {
 }
 
 #[tokio::test]
-async fn credit_card_overview_shows_the_estimated_monthly_interest_for_the_apr() {
+async fn credit_card_overview_shows_the_interest_if_the_statement_is_not_paid_by_its_due_date() {
     let app = SignedIn::new().await;
     let account = credit_card(&app).await;
     let today = date(2026, 10, 16);
@@ -229,12 +229,17 @@ async fn credit_card_overview_shows_the_estimated_monthly_interest_for_the_apr()
 
     assert!(html.contains(&t("credit_cards.tabs.overview.estimated_interest_label")));
     assert!(html.contains(&t_with(
-        "credit_cards.tabs.overview.per_month",
-        &[("amount", &Money::new(dec("12"), "USD").format())]
+        "credit_cards.tabs.overview.interest_if_not_paid_by",
+        &[
+            ("amount", &Money::new(dec("2.37"), "USD").format()),
+            ("date", &"Oct 26, 2026"),
+        ]
     )));
-    assert!(html.contains(&t("credit_cards.tabs.overview.monthly_rate_label")));
+    assert!(html.contains(&t("credit_cards.tabs.overview.daily_rate_label")));
+    assert!(html.contains("0.03288%"));
     assert!(html.contains(&t("credit_cards.tabs.overview.balance_carried_label")));
-    assert!(html.contains("1.000%"));
+    assert!(html.contains("data-testid=\"apr-value\""));
+    assert!(html.contains("12.000%"));
 }
 
 #[tokio::test]
@@ -416,4 +421,248 @@ async fn credit_card_overview_asks_for_a_cycle_when_none_is_set() {
     let html = overview_at(&app, account, at(date(2026, 10, 16))).await;
 
     assert!(html.contains(&t("credit_cards.tabs.overview.no_cycle_title")));
+}
+
+/// Sets other columns of the card's row, as `card.update!` does.
+async fn set_columns(app: &SignedIn, account: Uuid, assignments: &str) {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE credit_cards SET {assignments} \
+          WHERE id = (SELECT accountable_id FROM accounts WHERE id = $1)"
+    )))
+    .bind(account)
+    .execute(&*app.db)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn credit_card_overview_shows_the_limit_and_how_much_of_it_the_balance_uses() {
+    let app = SignedIn::new().await;
+    let account = credit_card(&app).await;
+    let today = date(2026, 10, 16);
+    sqlx::query("UPDATE accounts SET balance = 4800 WHERE id = $1")
+        .bind(account)
+        .execute(&*app.db)
+        .await
+        .unwrap();
+    set_columns(
+        &app,
+        account,
+        "credit_limit = 6000, statement_close_day = NULL, due_day = NULL",
+    )
+    .await;
+
+    let html = overview_at(&app, account, at(today)).await;
+
+    // The limit shows even though no statement cycle is set.
+    assert!(html.contains(&t("credit_cards.tabs.overview.credit_limit")));
+    assert!(html.contains(&Money::new(dec("6000"), "USD").format()));
+    assert!(html.contains(&t_with(
+        "credit_cards.tabs.overview.utilization",
+        &[("percent", &"80%")]
+    )));
+    assert!(html.contains(&t("credit_cards.tabs.overview.no_cycle_title")));
+
+    set_columns(&app, account, "credit_limit = NULL").await;
+    let html = overview_at(&app, account, at(today)).await;
+    assert!(!html.contains(&t("credit_cards.tabs.overview.credit_limit")));
+}
+
+#[tokio::test]
+async fn credit_card_overview_shows_the_intro_rate_and_when_it_steps_up() {
+    let app = SignedIn::new().await;
+    let account = credit_card(&app).await;
+    let today = date(2026, 10, 16);
+    set_card(&app, account, Some(10), Some(26), Some("0"), None).await;
+    set_columns(
+        &app,
+        account,
+        "after_intro_apr = 22.9, intro_apr_expires_on = '2026-11-15'",
+    )
+    .await;
+
+    let html = overview_at(&app, account, at(today)).await;
+
+    assert!(html.contains("data-testid=\"intro-apr\""));
+    assert!(html.contains(&t_with(
+        "credit_cards.tabs.overview.intro_apr_until",
+        &[
+            ("date", &long(date(2026, 11, 15))),
+            ("rate", &"22.900%"),
+            ("count", &30),
+        ]
+    )));
+    assert!(
+        html.contains("0.000%"),
+        "the intro rate is the rate in force"
+    );
+
+    // From the expiry the step-up rate is the rate shown and the intro line is gone.
+    let later = overview_at(&app, account, at(date(2026, 11, 15))).await;
+    assert!(!later.contains("data-testid=\"intro-apr\""));
+    assert!(later.contains("22.900%"));
+}
+
+#[tokio::test]
+async fn credit_card_overview_shows_a_percentage_minimum_on_the_statement() {
+    let app = SignedIn::new().await;
+    let account = credit_card(&app).await;
+    let today = date(2026, 10, 16);
+    set_card(&app, account, Some(10), Some(26), Some("12"), Some("100")).await;
+    set_columns(
+        &app,
+        account,
+        "minimum_payment_percent = 2, minimum_payment_floor = 20",
+    )
+    .await;
+    entry(&app, account, date(2026, 9, 20), "2242.12", today).await;
+
+    let html = overview_at(&app, account, at(today)).await;
+
+    assert!(html.contains("data-testid=\"statement-minimum\""));
+    assert!(html.contains(&t("credit_cards.tabs.overview.minimum_label")));
+    assert!(html.contains(&Money::new(dec("44.84"), "USD").format()));
+    // The warning compares the statement with the computed minimum, not the fixed one.
+    assert!(html.contains(&t_with(
+        "credit_cards.tabs.overview.above_minimum",
+        &[
+            ("balance", &Money::new(dec("2242.12"), "USD").format()),
+            ("minimum", &Money::new(dec("44.84"), "USD").format()),
+        ]
+    )));
+}
+
+#[tokio::test]
+async fn credit_card_overview_promises_grace_when_paying_the_bill_by_its_due_date_keeps_interest_off()
+ {
+    let app = SignedIn::new().await;
+    let account = credit_card(&app).await;
+    let today = date(2026, 10, 16);
+    set_card(&app, account, Some(10), Some(26), Some("12"), Some("100")).await;
+    entry(&app, account, date(2026, 9, 20), "1200", today).await;
+
+    let html = overview_at(&app, account, at(today)).await;
+
+    assert!(html.contains("data-testid=\"grace-line\""));
+    assert!(html.contains(&t_with(
+        "credit_cards.tabs.overview.grace_line",
+        &[
+            ("amount", &Money::new(dec("1200"), "USD").format()),
+            ("date", &long(date(2026, 10, 26))),
+        ]
+    )));
+
+    // Part paid and then overdue, the promise is gone and the warning says what is still unpaid.
+    entry(
+        &app,
+        account,
+        date(2026, 10, 20),
+        "-200",
+        date(2026, 10, 28),
+    )
+    .await;
+    let overdue = overview_at(&app, account, at(date(2026, 10, 28))).await;
+    assert!(!overdue.contains("data-testid=\"grace-line\""));
+    assert!(overdue.contains(&t_with(
+        "credit_cards.tabs.overview.unpaid_after_due_date",
+        &[("remaining", &Money::new(dec("1000"), "USD").format())]
+    )));
+}
+
+#[tokio::test]
+async fn credit_card_overview_forecasts_the_next_statement_with_its_due_date() {
+    let app = SignedIn::new().await;
+    let account = credit_card(&app).await;
+    let today = date(2026, 10, 16);
+    set_card(&app, account, Some(10), Some(26), None, None).await;
+    entry(&app, account, date(2026, 9, 20), "1200", today).await;
+    entry(&app, account, date(2026, 10, 12), "300", today).await;
+
+    let html = overview_at(&app, account, at(today)).await;
+
+    assert!(html.contains("data-testid=\"next-statement\""));
+    assert!(html.contains(&t_with(
+        "credit_cards.tabs.overview.next_statement_forecast",
+        &[
+            ("amount", &Money::new(dec("1500"), "USD").format()),
+            ("date", &long(date(2026, 11, 26))),
+        ]
+    )));
+}
+
+#[tokio::test]
+async fn credit_card_overview_names_an_earlier_bill_that_sets_the_deadline() {
+    let app = SignedIn::new().await;
+    let account = credit_card(&app).await;
+    let today = date(2026, 10, 12);
+    set_card(&app, account, Some(10), None, Some("18"), None).await;
+    set_columns(&app, account, "due_days_after_close = 45").await;
+    entry(&app, account, date(2026, 9, 1), "100", today).await;
+    entry(&app, account, date(2026, 9, 20), "50", today).await;
+    entry(&app, account, date(2026, 10, 5), "-30", today).await;
+
+    let html = overview_at(&app, account, at(today)).await;
+
+    assert!(html.contains("data-testid=\"earlier-bill-remaining\""));
+    assert!(html.contains(&t_with(
+        "credit_cards.tabs.overview.earlier_bill_remaining",
+        &[("amount", &Money::new(dec("70"), "USD").format())]
+    )));
+    assert!(html.contains(&t_with(
+        "credit_cards.tabs.overview.due_on_days",
+        &[("date", &long(date(2026, 10, 25))), ("count", &13)]
+    )));
+}
+
+#[tokio::test]
+async fn credit_card_overview_marks_interest_that_waits_for_a_sync() {
+    let app = SignedIn::new().await;
+    let account = credit_card(&app).await;
+    let today = date(2026, 10, 16);
+    set_card(&app, account, Some(10), Some(26), Some("12"), None).await;
+    entry(&app, account, date(2026, 9, 20), "1200", today).await;
+    sqlx::query(
+        "INSERT INTO syncs (id, syncable_type, syncable_id, status, window_start_date, \
+             full_resync_requested, created_at, updated_at) \
+         VALUES (gen_random_uuid(), 'Account', $1, 'pending', '2026-10-12', false, now(), now())",
+    )
+    .bind(account)
+    .execute(&*app.db)
+    .await
+    .unwrap();
+
+    let html = overview_at(&app, account, at(today)).await;
+
+    assert!(html.contains("data-testid=\"interest-awaiting-sync\""));
+    assert!(html.contains(&t("credit_cards.tabs.overview.interest_awaiting_sync")));
+}
+
+#[tokio::test]
+async fn credit_card_overview_shows_the_part_of_a_printed_statement_the_records_do_not_hold() {
+    let app = SignedIn::new().await;
+    let account = credit_card(&app).await;
+    let today = date(2026, 10, 16);
+    set_card(&app, account, Some(10), Some(26), None, None).await;
+    entry(&app, account, date(2026, 9, 20), "1000", today).await;
+    sqlx::query(
+        "INSERT INTO account_statements (id, account_id, family_id, byte_size, checksum, \
+             content_type, filename, period_start_on, period_end_on, closing_balance, currency, \
+             upload_status, review_status, source, sanitized_parser_output, created_at, updated_at) \
+         VALUES (gen_random_uuid(), $1, $2, 100, 'abc', 'application/pdf', 'statement.pdf', \
+             '2026-09-11', '2026-10-10', 1200, 'USD', 'stored', 'linked', 'manual_upload', '{}', \
+             now(), now())",
+    )
+    .bind(account)
+    .bind(common::family_id())
+    .execute(&*app.db)
+    .await
+    .unwrap();
+
+    let html = overview_at(&app, account, at(today)).await;
+
+    assert!(html.contains("data-testid=\"statement-gap\""));
+    assert!(html.contains(&ui::html::escape(&t(
+        "credit_cards.tabs.overview.statement_gap"
+    ))));
+    assert!(html.contains(&Money::new(dec("200"), "USD").format()));
 }

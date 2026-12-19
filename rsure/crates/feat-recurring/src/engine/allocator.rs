@@ -66,6 +66,10 @@ pub enum AllocatorError {
     /// `MissingRateError`.
     #[error("{0}")]
     MissingRate(String),
+    /// `RejectedPairError`: the person rejected the entry for this series after the matcher read its
+    /// rejections.
+    #[error("the entry was rejected for this bill")]
+    RejectedPair,
     /// `ArgumentError`: a payment without a transaction needs an amount.
     #[error("an amount is required for a payment without a transaction")]
     AmountRequired,
@@ -161,11 +165,33 @@ impl Allocator {
     /// `Allocator#unallocate!`: removes an allocation and refreshes the close state. An auto-closed
     /// occurrence reopens; a user-closed one stays closed.
     pub async fn unallocate(&self, db: &Db, allocation_id: Uuid) -> Result<(), AllocatorError> {
+        self.unallocate_inner(db, allocation_id, false).await
+    }
+
+    /// `Allocator#unallocate!(reject: true)`: the person taking a payment off the bill. The pair is
+    /// recorded like a dismissed suggestion, so the next match run does not link it again.
+    pub async fn unallocate_and_reject(
+        &self,
+        db: &Db,
+        allocation_id: Uuid,
+    ) -> Result<(), AllocatorError> {
+        self.unallocate_inner(db, allocation_id, true).await
+    }
+
+    async fn unallocate_inner(
+        &self,
+        db: &Db,
+        allocation_id: Uuid,
+        reject: bool,
+    ) -> Result<(), AllocatorError> {
         let mut tx = db.begin().await?;
         let mut bill = self.lock_bill(&mut tx).await?;
         let allocation = self.load_allocation(&mut tx, allocation_id).await?;
         let entry = self.entry_of(&mut tx, &allocation).await?;
         lock_entry(&mut tx, entry.as_ref()).await?;
+        if reject && let Some(entry) = entry.as_ref() {
+            record_rejection(&mut tx, bill.series.id, entry.id, self.clock).await?;
+        }
         sqlx::query("DELETE FROM recurring_allocations WHERE id = $1")
             .bind(allocation.id)
             .execute(&mut *tx)
@@ -269,17 +295,7 @@ impl Allocator {
         let entry = self.entry_of(&mut tx, &allocation).await?;
         lock_entry(&mut tx, entry.as_ref()).await?;
         if let Some(entry) = entry.as_ref() {
-            sqlx::query(
-                "INSERT INTO recurring_match_rejections \
-                 (recurring_transaction_id, entry_id, created_at, updated_at) \
-                 VALUES ($1, $2, $3, $3) \
-                 ON CONFLICT (recurring_transaction_id, entry_id) DO NOTHING",
-            )
-            .bind(bill.series.id)
-            .bind(entry.id)
-            .bind(self.clock.now)
-            .execute(&mut *tx)
-            .await?;
+            record_rejection(&mut tx, bill.series.id, entry.id, self.clock).await?;
         }
         sqlx::query("DELETE FROM recurring_allocations WHERE id = $1")
             .bind(allocation.id)
@@ -425,6 +441,20 @@ impl Allocator {
         let mut bill = self.lock_bill(conn).await?;
         let entry = load_entry(conn, self.family_id, input.entry_id).await?;
         lock_entry(conn, Some(&entry)).await?;
+
+        // The matcher reads rejections before it takes these locks; an Unlink or "Not this one"
+        // committed since then takes the same entry lock, so it is visible here.
+        let rejected: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM recurring_match_rejections \
+              WHERE recurring_transaction_id = $1 AND entry_id = $2)",
+        )
+        .bind(bill.occurrence.recurring_transaction_id)
+        .bind(entry.id)
+        .fetch_one(&mut *conn)
+        .await?;
+        if rejected {
+            return Err(AllocatorError::RejectedPair);
+        }
 
         // A payment the series' bank reference identified is the bill's own whatever it amounted to,
         // so it is recorded at what was really paid instead of being capped.
@@ -673,6 +703,27 @@ async fn lock_entry(conn: &mut PgConnection, entry: Option<&Entry>) -> sqlx::Res
         }
         None => Ok(()),
     }
+}
+
+/// `record_rejection!`: the (series, entry) pair the matcher never proposes again.
+async fn record_rejection(
+    conn: &mut PgConnection,
+    series_id: Uuid,
+    entry_id: Uuid,
+    clock: Clock,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO recurring_match_rejections \
+         (recurring_transaction_id, entry_id, created_at, updated_at) \
+         VALUES ($1, $2, $3, $3) \
+         ON CONFLICT (recurring_transaction_id, entry_id) DO NOTHING",
+    )
+    .bind(series_id)
+    .bind(entry_id)
+    .bind(clock.now)
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 /// `freeze_expected_amount!`: a confirmed payment pins the obligation it was made against.

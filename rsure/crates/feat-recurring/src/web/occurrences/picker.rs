@@ -214,9 +214,20 @@ pub async fn ranked(
                 query.push("FALSE");
             }
             None => {
+                // `named_on?` for a merchant, with `normalize_name` written in SQL so the stored
+                // name is normalised too.
                 query
                     .push("e.name ILIKE ANY(")
                     .push_bind(patterns.clone())
+                    .push(
+                        ") OR (SELECT LOWER(TRIM(REGEXP_REPLACE(m.name, '\\s+', ' ', 'g'))) \
+                         FROM merchants m WHERE m.id = t.merchant_id) = ANY(",
+                    )
+                    .push_bind(
+                        series::own_names(bill.series)
+                            .into_iter()
+                            .collect::<Vec<_>>(),
+                    )
                     .push(")");
             }
         }

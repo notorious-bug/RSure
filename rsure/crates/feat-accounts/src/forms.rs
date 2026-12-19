@@ -12,6 +12,7 @@ use ui::layouts::{Layout, Page};
 use uuid::Uuid;
 
 use crate::accountable::humanized_class_name;
+use crate::credit_card_form::{self, CardFormValues};
 use crate::sidebar::snake_case;
 
 /// What the form shows: the submitted values, or a stored account's.
@@ -47,6 +48,8 @@ pub struct FormValues {
     /// The form places them where Sure's `accounts/_form` yields, after the opening balance; `None`
     /// for every other type.
     pub loan_section: Option<Html>,
+    /// A credit card's own fields; `None` for every other type.
+    pub card: Option<CardFormValues>,
 }
 
 /// What an investment's form shows beyond the shared fields.
@@ -316,6 +319,9 @@ pub fn account_form(
         }
         if let Some(section) = &values.loan_section {
             body.push_str(&section.0);
+        }
+        if let (AccountableType::CreditCard, Some(card)) = (kind, &values.card) {
+            body.push_str(&credit_card_form::section(card).0);
         }
         if let Some((keys, label, prefix)) = subtype_options(kind) {
             // Sure's overview asks a property's type with a prompt and as required.

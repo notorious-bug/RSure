@@ -953,3 +953,187 @@ async fn a_loan_payment_is_all_principal_when_preview_is_off() {
     assert_eq!(row.balance, dd("10933.81"));
     assert_eq!(row.non_cash_inflows, dd("1066.19"));
 }
+
+// holdings valued at 1:1
+
+fn parity_of(calculation: &Calculation) -> std::collections::BTreeMap<chrono::NaiveDate, bool> {
+    calculation
+        .balances
+        .iter()
+        .map(|b| (b.date, b.holdings_valued_at_parity))
+        .collect()
+}
+
+fn eur_holding(
+    date: chrono::NaiveDate,
+    ticker: &'static str,
+    parity: bool,
+    currency: &'static str,
+    qty: i64,
+) -> HoldingSpec {
+    HoldingSpec {
+        currency: Some(currency),
+        price_at_parity: parity,
+        ..holding(date, ticker, qty, 100, qty * 100)
+    }
+}
+
+#[tokio::test]
+async fn a_balance_built_from_a_holding_valued_at_1_1_is_marked_as_such() {
+    let w = world().await;
+    let account = w
+        .account(
+            "Investment",
+            "USD",
+            Ledger {
+                entries: vec![opening_anchor(days_ago(2), 5000)],
+                holdings: vec![eur_holding(days_ago(1), "EURH", false, "EUR", 1)],
+                ..Default::default()
+            },
+        )
+        .await;
+
+    let parity = parity_of(&forward(&w, account).await);
+
+    assert_eq!(Some(&false), parity.get(&days_ago(2)));
+    assert_eq!(Some(&true), parity.get(&days_ago(1)));
+}
+
+#[tokio::test]
+async fn cash_derived_from_a_1_1_anchor_stays_marked_until_a_valuation_resets_it() {
+    let w = world().await;
+    let account = w
+        .account(
+            "Investment",
+            "USD",
+            Ledger {
+                entries: vec![
+                    opening_anchor(days_ago(3), 1000),
+                    reconciliation(days_ago(1), 1000),
+                ],
+                holdings: vec![eur_holding(days_ago(3), "EURA", false, "EUR", 1)],
+                ..Default::default()
+            },
+        )
+        .await;
+
+    let calculated = forward(&w, account).await;
+    let parity = parity_of(&calculated);
+
+    let day = calculated
+        .balances
+        .iter()
+        .find(|b| b.date == days_ago(2))
+        .unwrap();
+    assert_eq!(d(900), day.cash_balance);
+    assert_eq!(Some(&true), parity.get(&days_ago(3)));
+    assert_eq!(Some(&true), parity.get(&days_ago(2)));
+    assert_eq!(Some(&false), parity.get(&days_ago(1)));
+}
+
+#[tokio::test]
+async fn a_non_investment_account_is_never_marked_whatever_holding_rows_it_has() {
+    let w = world().await;
+    let account = w
+        .account(
+            "Depository",
+            "USD",
+            Ledger {
+                entries: vec![opening_anchor(days_ago(2), 5000)],
+                holdings: vec![
+                    eur_holding(days_ago(1), "EURD", false, "EUR", 1),
+                    eur_holding(days_ago(2), "EURD", true, "USD", 1),
+                ],
+                ..Default::default()
+            },
+        )
+        .await;
+
+    let calculated = forward(&w, account).await;
+
+    assert!(!calculated.balances.is_empty());
+    assert!(
+        calculated
+            .balances
+            .iter()
+            .all(|b| !b.holdings_valued_at_parity)
+    );
+}
+
+#[tokio::test]
+async fn incremental_sync_keeps_the_parity_mark_carried_in_a_seeded_balance() {
+    use engine_balances::materializer::Materializer;
+    let w = world().await;
+    let account = w
+        .account(
+            "Investment",
+            "USD",
+            Ledger {
+                entries: vec![opening_anchor(days_ago(4), 1000), txn(days_ago(1), -50)],
+                holdings: vec![
+                    eur_holding(days_ago(4), "PARS", true, "USD", 1),
+                    HoldingSpec {
+                        currency: Some("USD"),
+                        price_at_parity: true,
+                        ..holding(days_ago(3), "PARS", 0, 100, 0)
+                    },
+                ],
+                ..Default::default()
+            },
+        )
+        .await;
+    // The rows above stand as the holdings calculator's output: read them from the table.
+    Materializer::new(account, Strategy::Forward, today())
+        .materialize_balances(&w)
+        .await
+        .unwrap();
+    let full: Vec<bool> = sqlx::query_scalar(
+        "SELECT holdings_valued_at_parity FROM balances WHERE account_id = $1 AND date >= $2 ORDER BY date",
+    )
+    .bind(account)
+    .bind(days_ago(2))
+    .fetch_all(&*w.db)
+    .await
+    .unwrap();
+    assert_eq!(vec![true, true], full);
+
+    let incremental = forward_from(&w, account, Some(days_ago(2))).await;
+
+    let mut marks: Vec<_> = incremental
+        .balances
+        .iter()
+        .filter(|b| b.date >= days_ago(2))
+        .map(|b| (b.date, b.holdings_valued_at_parity))
+        .collect();
+    marks.sort();
+    assert_eq!(
+        full,
+        marks.into_iter().map(|(_, mark)| mark).collect::<Vec<_>>()
+    );
+    assert!(!incremental.incremental);
+}
+
+#[tokio::test]
+async fn incremental_sync_still_seeds_from_an_unmarked_balance_with_no_non_cash() {
+    use engine_balances::materializer::Materializer;
+    let w = world().await;
+    let account = w
+        .account(
+            "Investment",
+            "USD",
+            Ledger {
+                entries: vec![opening_anchor(days_ago(4), 1000), txn(days_ago(1), -50)],
+                ..Default::default()
+            },
+        )
+        .await;
+    Materializer::new(account, Strategy::Forward, today())
+        .materialize_balances(&w)
+        .await
+        .unwrap();
+
+    let calculation = forward_from(&w, account, Some(days_ago(2))).await;
+
+    assert!(calculation.incremental);
+    assert_eq!(vec![days_ago(2), days_ago(1)], dates(&calculation));
+}

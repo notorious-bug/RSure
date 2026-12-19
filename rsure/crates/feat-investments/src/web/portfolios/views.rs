@@ -18,6 +18,8 @@ use ui::icons::Icon;
 use ui::partials::trend_figure;
 use uuid::Uuid;
 
+pub mod figures;
+
 use crate::investment::portfolio_sections::{holdings_aria_sort, holdings_sort_link};
 use crate::web::holdings::views::percent;
 
@@ -44,6 +46,54 @@ pub struct HoldingRowView {
 pub struct SortState {
     pub sort: String,
     pub dir: String,
+    /// The account filter, which the sort links keep.
+    pub account_id: Option<Uuid>,
+    /// The custom range (`start_date`, `end_date`), which lives only in the request and so goes
+    /// with every link. A named period does not: the page saves it as the user's default.
+    pub range: Vec<(String, String)>,
+    /// The holdings sort the request itself carried (`sort`, `dir`), which the account filter keeps.
+    pub requested: Vec<(String, String)>,
+}
+
+/// `portfolio_path(**params)`: the hub's address, with its query when there is one.
+fn portfolio_path(params: &[(String, String)]) -> String {
+    if params.is_empty() {
+        "/portfolio".to_string()
+    } else {
+        format!("/portfolio?{}", ui::html::to_query(params))
+    }
+}
+
+impl SortState {
+    /// `holdings_sort_link`: where a holdings column header links. The same column flips its
+    /// direction; another column opens on its natural one. The custom range and the account
+    /// filter go with it.
+    pub fn sort_href(&self, key: &str) -> String {
+        let base = holdings_sort_link(key, &self.sort, &self.dir);
+        let mut params = self.range.clone();
+        params.extend(
+            self.account_id
+                .map(|id| ("account_id".to_string(), id.to_string())),
+        );
+        if let Some((_, query)) = base.split_once('?') {
+            params.extend(query.split('&').filter_map(|pair| {
+                pair.split_once('=')
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+            }));
+        }
+        params.sort();
+        portfolio_path(&params)
+    }
+
+    /// `portfolio_account_filter_path`: where an account filter option links. The custom range and
+    /// the holdings sort stay, the account changes; None shows every account.
+    pub fn account_filter_href(&self, account: Option<Uuid>) -> String {
+        let mut params = self.range.clone();
+        params.extend(self.requested.clone());
+        params.extend(account.map(|id| ("account_id".to_string(), id.to_string())));
+        params.sort();
+        portfolio_path(&params)
+    }
 }
 
 /// One investment account card.
@@ -121,16 +171,18 @@ pub fn reorderable_sections(sections: &[SectionView]) -> Html {
     Html(out)
 }
 
-/// `portfolios/show`: the page header with its preview pill, then the body.
-pub fn page(body: Html) -> Html {
-    Html(format!(
-        "<div class=\"@container space-y-6 pb-6 lg:pb-12\">\
-         <header>\
+/// `portfolios/show`: the page header with its preview pill, then the body. With sections, the
+/// header shares a row with the `controls` (the account filter and the period picker) inside the
+/// `portfolio_sections` frame, because the picker's label has to re-render with the sections when a
+/// period is picked.
+pub fn page(controls: Html, body: Html, framed: bool) -> Html {
+    let header = format!(
+        "<header>\
          <div class=\"flex items-center gap-2\">\
          <h1 class=\"text-2xl font-semibold text-primary\">{title}</h1>{pill}\
          </div>\
          <p class=\"text-sm text-secondary mt-1\">{subtitle}</p>\
-         </header>{body}</div>",
+         </header>",
         title = escape(&t("portfolios.show.title")),
         pill = Pill::new()
             .label(&t("shared.preview"))
@@ -138,7 +190,20 @@ pub fn page(body: Html) -> Html {
             .render()
             .0,
         subtitle = escape(&t("portfolios.show.subtitle")),
-        body = body.0,
+    );
+    let inner = if framed {
+        format!(
+            "<turbo-frame id=\"portfolio_sections\" target=\"_top\" class=\"block space-y-6\">\
+             <div class=\"flex items-start justify-between gap-4\">{header}\
+             <div class=\"flex flex-wrap items-center justify-end gap-2\">{controls}</div></div>{body}</turbo-frame>",
+            controls = controls.0,
+            body = body.0,
+        )
+    } else {
+        format!("{header}{}", body.0)
+    };
+    Html(format!(
+        "<div class=\"@container space-y-6 pb-6 lg:pb-12\">{inner}</div>"
     ))
 }
 
@@ -207,7 +272,7 @@ fn sort_link(label: &str, key: &str, state: &SortState) -> String {
     };
     format!(
         "<a href=\"{href}\" class=\"{class}\">{label}{chevron}</a>",
-        href = escape(&holdings_sort_link(key, &state.sort, &state.dir)),
+        href = escape(&state.sort_href(key)),
         label = escape(label),
     )
 }
@@ -315,10 +380,23 @@ fn holding_row(row: &HoldingsTableRow, detail_id: &str) -> String {
     };
     let unrealized = match &row.unrealized {
         Some(trend) => trend_figure(trend, None, &Attrs::new()).0,
-        None => format!(
-            "<p class=\"text-secondary\">—</p><p class=\"text-xs text-secondary\">{}</p>",
-            escape(&t("portfolios.holdings.no_cost_basis"))
-        ),
+        None => {
+            let reason = if row.amount.is_none() {
+                Some(t("shared.holding_value.no_exchange_rate"))
+            } else if !row.any_cost_basis {
+                Some(t("portfolios.holdings.no_cost_basis"))
+            } else {
+                None
+            };
+            format!(
+                "<p class=\"text-secondary\">{}</p>{}",
+                escape(&t("shared.holding_value.unavailable")),
+                reason.map_or_else(String::new, |reason| format!(
+                    "<p class=\"text-xs text-secondary\">{}</p>",
+                    escape(&reason)
+                ))
+            )
+        }
     };
     let day_change = match &row.day_change {
         Some(trend) => {
@@ -327,7 +405,7 @@ fn holding_row(row: &HoldingsTableRow, detail_id: &str) -> String {
                     "portfolios.holdings.day_change_partial",
                     &[
                         ("covered", &row.day_change_positions),
-                        ("total", &row.position_count),
+                        ("total", &row.priced_positions),
                     ],
                 )
             });
@@ -336,16 +414,24 @@ fn holding_row(row: &HoldingsTableRow, detail_id: &str) -> String {
         }
         None => "<p class=\"text-secondary\">—</p>".to_string(),
     };
-    let weight_ring = ProgressRing::new(row.weight.round().to_i64().unwrap_or(0))
-        .size(16)
-        .stroke_width(2)
-        .show_percent(false)
-        .render()
-        .0;
-    let weight = format!(
-        "<div class=\"flex justify-end items-center gap-2\">{weight_ring}<span>{}</span></div>",
-        escape(&percent(row.weight, 1)),
-    );
+    let weight = match row.weight {
+        Some(share) => {
+            let ring = ProgressRing::new(share.round().to_i64().unwrap_or(0))
+                .size(16)
+                .stroke_width(2)
+                .show_percent(false)
+                .render()
+                .0;
+            format!(
+                "<div class=\"flex justify-end items-center gap-2\" data-portfolio-weight>{ring}<span>{}</span></div>",
+                escape(&percent(share, 1)),
+            )
+        }
+        None => format!(
+            "<span class=\"text-secondary\" data-portfolio-weight>{}</span>",
+            escape(&t("shared.holding_value.unavailable"))
+        ),
+    };
     format!(
         "<tr data-portfolio-holding=\"{ticker_attr}\" class=\"hover:bg-container-hover\">\
          <th scope=\"row\" class=\"px-4 py-3 border-t border-subdued font-medium text-left\">\
@@ -367,8 +453,13 @@ fn holding_row(row: &HoldingsTableRow, detail_id: &str) -> String {
         value = cell(
             "",
             &format!(
-                "<span class=\"privacy-sensitive\" data-portfolio-value=\"true\">{}</span>",
-                escape(&money_text(&row.amount_money()))
+                "<div class=\"privacy-sensitive\" data-portfolio-value=\"true\">{}</div>",
+                ui::holding_value::render(
+                    row.amount.as_ref(),
+                    row.unvalued_positions,
+                    ui::holding_value::NOTE_CLASS
+                )
+                .0
             ),
         ),
         weight_cell = cell("", &weight),

@@ -21,6 +21,7 @@ use super::lot_book::{CostBasisMethod, LotBook, OPENING_RESIDUAL_BOUND};
 use super::portfolio_cache::EntryTrade;
 use super::portfolio_snapshot::PortfolioSnapshot;
 use super::split;
+use super::trade_helpers::ManualCostBasis;
 
 const ZERO: Decimal = Decimal::ZERO;
 
@@ -32,6 +33,8 @@ type CostBasisRecord = (NaiveDate, Option<Decimal>, bool);
 enum Event<'e> {
     Split(&'e SecuritySplit),
     Trade(&'e EntryTrade),
+    /// A figure the user locked, applied after its date's trades.
+    Lock(&'e ManualCostBasis),
 }
 
 /// Sure's `Holding::ReverseCalculator`. `F` is the book factory, as on the forward calculator.
@@ -205,6 +208,7 @@ where
                 cost_basis: self.cost_basis_for(security_id, date),
                 cost_basis_unknown: self.transferred_by(security_id, date)
                     || self.clamped.contains(&security_id),
+                price_at_parity: inputs.cache.price_at_parity(security_id, date, source),
             });
         }
         holdings
@@ -244,6 +248,19 @@ where
                 quantity_of(&snapshot, entry.trade.security_id),
             );
         }
+        let traded: HashSet<Uuid> = positions.keys().copied().collect();
+        // A position no imported trade touches still runs through the replay: splits restate its
+        // units, and a figure the user locked on it applies.
+        for &(security_id, qty) in &snapshot {
+            if positions.contains_key(&security_id)
+                || self
+                    .security_ids
+                    .is_some_and(|wanted| !wanted.contains(&security_id))
+            {
+                continue;
+            }
+            positions.insert(security_id, qty);
+        }
         for event in events.iter().rev() {
             match event {
                 Event::Split(split_row) => {
@@ -258,6 +275,7 @@ where
                     let position = positions.get(&security_id).copied().unwrap_or(ZERO);
                     positions.insert(security_id, position - entry.trade.qty.unwrap_or(ZERO));
                 }
+                Event::Lock(_) => {}
             }
         }
         // The snapshot covers the whole account; a scoped run books only its own.
@@ -268,11 +286,29 @@ where
         if let Some(wanted) = self.security_ids {
             baselines.retain(|(security_id, _)| wanted.contains(security_id));
         }
-        let traded: HashSet<Uuid> = positions.keys().copied().collect();
         self.open_lots(&baselines, &traded);
 
+        let events = with_manual_cost_bases(events, inputs);
         for event in &events {
             match event {
+                Event::Lock(lock) => {
+                    let security_id = lock.security_id;
+                    let held = positions.get(&security_id).copied().unwrap_or(ZERO);
+                    if held <= ZERO {
+                        continue;
+                    }
+                    let book = self.book(security_id);
+                    inputs.restate_at_manual_cost_basis(book, lock, held);
+                    let all_costed = book.open_lots().iter().all(|lot| lot.unit_cost.is_some());
+                    self.record_cost_basis(security_id, lock.date);
+                    // The user costed the units held, transferred-in ones included.
+                    if all_costed && let Some(start) = open_unknown_start.remove(&security_id) {
+                        self.unknown_spans
+                            .entry(security_id)
+                            .or_default()
+                            .push((start, Some(lock.date)));
+                    }
+                }
                 Event::Split(split_row) => {
                     let security_id = split_row.security_id;
                     let Some(position) = positions.get(&security_id).copied() else {
@@ -457,6 +493,39 @@ fn replay_events<'e>(trades: &[&'e EntryTrade], inputs: &'e CalcInputs) -> Vec<E
     );
     events.sort_by_key(|(date, kind, index, _)| (*date, *kind, *index));
     events.into_iter().map(|(_, _, _, event)| event).collect()
+}
+
+/// The replay's events with each locked figure placed after its date's trades, as the basis of
+/// the units held at the end of that day.
+fn with_manual_cost_bases<'e>(events: Vec<Event<'e>>, inputs: &'e CalcInputs) -> Vec<Event<'e>> {
+    let locks: Vec<&ManualCostBasis> = inputs
+        .manual_cost_bases
+        .values()
+        .flat_map(|by_date| by_date.values())
+        .collect();
+    if locks.is_empty() {
+        return events;
+    }
+
+    let mut keyed: Vec<(NaiveDate, u8, usize, Event<'e>)> = events
+        .into_iter()
+        .enumerate()
+        .map(|(index, event)| {
+            let date = match &event {
+                Event::Split(split_row) => split_row.ex_date,
+                Event::Trade(entry) => entry.date,
+                Event::Lock(lock) => lock.date,
+            };
+            (date, 0, index, event)
+        })
+        .collect();
+    keyed.extend(
+        locks
+            .into_iter()
+            .map(|lock| (lock.date, 1, 0, Event::Lock(lock))),
+    );
+    keyed.sort_by_key(|(date, kind, index, _)| (*date, *kind, *index));
+    keyed.into_iter().map(|(_, _, _, event)| event).collect()
 }
 
 /// The reverse calculation for `account_id` as of `today`, from `snapshot`, with the lot book Sure

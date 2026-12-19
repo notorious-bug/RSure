@@ -235,8 +235,10 @@ async fn without_a_holdings_materializer_there_are_no_holdings_values() {
     );
 
     hooks.set_holdings_materializer(|_state, _request| async {
-        let mut values = std::collections::BTreeMap::new();
-        values.insert(NaiveDate::from_ymd_opt(2026, 12, 7).unwrap(), dec!(1250.50));
+        let mut values = kernel::hooks::HoldingsValues::default();
+        values
+            .totals
+            .insert(NaiveDate::from_ymd_opt(2026, 12, 7).unwrap(), dec!(1250.50));
         Ok(values)
     });
 
@@ -246,7 +248,7 @@ async fn without_a_holdings_materializer_there_are_no_holdings_values() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        values[&NaiveDate::from_ymd_opt(2026, 12, 7).unwrap()],
+        values.totals[&NaiveDate::from_ymd_opt(2026, 12, 7).unwrap()],
         dec!(1250.50)
     );
 }

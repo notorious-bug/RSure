@@ -5,11 +5,12 @@
 use std::cmp::Ordering;
 use std::collections::HashSet;
 
-use kernel::money::{Money, round};
+use kernel::money::Money;
+use kernel::name_sort_key::name_sort_key;
 use kernel::period::Trend;
 use rust_decimal::Decimal;
 
-use crate::investment_statement::{HeldSecurity, InvestmentStatement};
+use crate::investment_statement::{Ctx, HeldSecurity, InvestmentStatement, Position};
 
 /// The sort keys `holdings_table_rows` accepts. Anything else falls back to `Value`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,14 +38,21 @@ pub struct HoldingsTableRow {
     pub accounts_count: usize,
     pub qty: Decimal,
     pub avg_cost: Option<Money>,
-    pub amount: Money,
-    /// A percentage, rounded to two places.
-    pub weight: Decimal,
+    /// None for a security held only in currencies with no rate into the family currency.
+    pub amount: Option<Money>,
+    /// A percentage, rounded to two places; None without an amount.
+    pub weight: Option<Decimal>,
     pub unrealized: Option<Trend<Money>>,
     pub day_change: Option<Trend<Money>>,
-    /// The positions the day change sums. The row's value sums every position.
+    /// The priced positions the day change sums.
     pub day_change_positions: usize,
+    /// The positions with a family-currency value and a positive amount.
+    pub priced_positions: usize,
     pub missing_cost_basis: bool,
+    /// Whether any position has a known cost basis.
+    pub any_cost_basis: bool,
+    /// The positions with no family-currency value.
+    pub unvalued_positions: usize,
 }
 
 impl HoldingsTableRow {
@@ -56,13 +64,13 @@ impl HoldingsTableRow {
         self.security.display_name()
     }
 
-    pub fn amount_money(&self) -> Money {
+    pub fn amount_money(&self) -> Option<Money> {
         self.amount
     }
 
-    /// The day change covers only some of the positions.
+    /// The day change covers only some of the priced positions.
     pub fn day_change_partial(&self) -> bool {
-        self.day_change.is_some() && self.day_change_positions < self.position_count
+        self.day_change.is_some() && self.day_change_positions < self.priced_positions
     }
 }
 
@@ -94,14 +102,34 @@ impl InvestmentStatement {
         let (key, direction) = holdings_sort(sort, dir);
         let ctx = self.ctx().await?;
         let rolled = ctx.holdings_rolled_up_by_security();
-        let holdings_total: Decimal = rolled.iter().map(|group| group.value).sum();
-        let total = ctx.weight_denominator(holdings_total);
+        let total = ctx.weight_denominator(Ctx::rolled_total(&rolled));
 
         let mut rows = Vec::with_capacity(rolled.len());
         for group in &rolled {
+            let mut positions = group.positions.clone();
+            positions.sort_by(|a, b| {
+                let value = |p: &Position| ctx.convert(p.holding.amount, &p.holding.currency);
+                value(b)
+                    .cmp(&value(a))
+                    .then_with(|| a.holding.id.cmp(&b.holding.id))
+            });
+            let qty: Decimal = positions.iter().map(|p| p.holding.qty).sum();
+
+            // The return covers the priced positions with a known cost; the rest are counted in
+            // `unvalued_positions` or have no price.
+            let based: Vec<&Position> = positions
+                .iter()
+                .copied()
+                .filter(|p| p.avg_cost().is_some())
+                .collect();
+            let missing_cost_basis = based.len() < positions.len();
+            let known = ctx.priced(&based);
+            let unrealized = ctx.combined_holding_trend(&known);
+
+            let priced = ctx.priced(&positions);
             let mut currents = Vec::new();
             let mut previouses = Vec::new();
-            for position in &group.positions {
+            for position in &priced {
                 let Some(change) = self.holding_day_change(position).await? else {
                     continue;
                 };
@@ -113,41 +141,27 @@ impl InvestmentStatement {
             let day_change = (day_change_positions > 0)
                 .then(|| ctx.family_trend(currents.iter().sum(), previouses.iter().sum()));
 
-            let unrealized = ctx.combined_holding_trend(&group.positions);
-            let qty: Decimal = group.positions.iter().map(|p| p.holding.qty).sum();
-            let qty_with_basis: Decimal = group
-                .positions
-                .iter()
-                .filter(|p| p.avg_cost().is_some())
-                .map(|p| p.holding.qty)
-                .sum();
-            let avg_cost = unrealized
-                .as_ref()
-                .filter(|_| !qty_with_basis.is_zero())
-                .map(|trend| {
-                    Money::new(
-                        trend.previous().amount() / qty_with_basis,
-                        ctx.family_currency(),
-                    )
-                });
-
             rows.push(HoldingsTableRow {
                 security: group.security.clone(),
-                position_count: group.positions.len(),
-                accounts_count: group
-                    .positions
+                position_count: positions.len(),
+                accounts_count: positions
                     .iter()
                     .map(|p| p.holding.account_id)
                     .collect::<HashSet<_>>()
                     .len(),
                 qty,
-                avg_cost,
-                amount: Money::new(group.value, ctx.family_currency()),
-                weight: round(group.value / total * Decimal::from(100), 2),
+                avg_cost: ctx.average_cost(&based),
+                amount: group
+                    .value
+                    .map(|value| Money::new(value, ctx.family_currency())),
+                weight: ctx.weight_of(group.value, total),
                 unrealized,
                 day_change,
                 day_change_positions,
-                missing_cost_basis: group.positions.iter().any(|p| p.avg_cost().is_none()),
+                priced_positions: priced.len(),
+                missing_cost_basis,
+                any_cost_basis: !based.is_empty(),
+                unvalued_positions: positions.len() - ctx.valued(&positions).len(),
             });
         }
 
@@ -156,19 +170,32 @@ impl InvestmentStatement {
     }
 }
 
-fn sort_rows(rows: &mut [HoldingsTableRow], key: HoldingsSort, direction: SortDirection) {
-    rows.sort_by(|a, b| {
+/// Rows without the sorted figure go last whichever direction is asked. Ties break by name, then
+/// security id, in both directions, so rows with the same figure keep their order between requests.
+fn sort_rows(rows: &mut Vec<HoldingsTableRow>, key: HoldingsSort, direction: SortDirection) {
+    let (mut present, mut absent): (Vec<_>, Vec<_>) = std::mem::take(rows)
+        .into_iter()
+        .partition(|row| sort_key_present(row, key));
+    present.sort_by(|a, b| {
         let primary = match key {
-            HoldingsSort::Name => apply(direction, a.name().cmp(b.name())),
-            _ => match (sort_number(a, key), sort_number(b, key)) {
-                (Some(x), Some(y)) => apply(direction, x.cmp(&y)),
-                (None, Some(_)) => Ordering::Greater,
-                (Some(_), None) => Ordering::Less,
-                (None, None) => Ordering::Equal,
-            },
+            HoldingsSort::Name => name_key(a).cmp(&name_key(b)),
+            _ => sort_number(a, key).cmp(&sort_number(b, key)),
         };
-        primary.then_with(|| a.name().cmp(b.name()))
+        apply(direction, primary).then_with(|| tiebreak(a, b))
     });
+    absent.sort_by(tiebreak);
+    present.extend(absent);
+    *rows = present;
+}
+
+fn name_key(row: &HoldingsTableRow) -> String {
+    name_sort_key(Some(row.name()))
+}
+
+fn tiebreak(a: &HoldingsTableRow, b: &HoldingsTableRow) -> Ordering {
+    name_key(a)
+        .cmp(&name_key(b))
+        .then_with(|| a.security.id.to_string().cmp(&b.security.id.to_string()))
 }
 
 fn apply(direction: SortDirection, ordering: Ordering) -> Ordering {
@@ -178,15 +205,23 @@ fn apply(direction: SortDirection, ordering: Ordering) -> Ordering {
     }
 }
 
-/// The figure a numeric sort key orders by. None when the row has no such figure.
+fn sort_key_present(row: &HoldingsTableRow, key: HoldingsSort) -> bool {
+    match key {
+        HoldingsSort::Value => row.amount.is_some(),
+        HoldingsSort::Weight => row.weight.is_some(),
+        HoldingsSort::Return => row.unrealized.is_some(),
+        HoldingsSort::DayChange => row.day_change.is_some(),
+        HoldingsSort::Name => true,
+    }
+}
+
+/// The figure a numeric sort key orders by. Weight is value over one total, rounded for display,
+/// so value orders it without the rounding's ties.
 fn sort_number(row: &HoldingsTableRow, key: HoldingsSort) -> Option<Decimal> {
     match key {
-        HoldingsSort::Weight => Some(row.weight),
-        HoldingsSort::Return => row.unrealized.as_ref().and_then(|trend| {
-            let previous = trend.previous().amount();
-            (!previous.is_zero()).then(|| (trend.current().amount() - previous) / previous)
-        }),
+        HoldingsSort::Weight | HoldingsSort::Value => row.amount.map(|amount| amount.amount()),
+        HoldingsSort::Return => row.unrealized.as_ref().map(|trend| trend.value().amount()),
         HoldingsSort::DayChange => row.day_change.as_ref().map(|trend| trend.value().amount()),
-        HoldingsSort::Value | HoldingsSort::Name => Some(row.amount.amount()),
+        HoldingsSort::Name => None,
     }
 }

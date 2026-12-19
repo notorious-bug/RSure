@@ -169,6 +169,8 @@ struct Ranked {
     price: PriceQuote,
     priority: u8,
     source: &'static str,
+    /// A calculated row priced 1:1 for want of a rate, which its price carries over.
+    at_parity: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -464,6 +466,7 @@ impl PortfolioCache {
                             },
                             priority: 1,
                             source: "db",
+                            at_parity: false,
                         })
                         .collect()
                 })
@@ -505,6 +508,7 @@ impl PortfolioCache {
                     },
                     priority: 2,
                     source: "trade",
+                    at_parity: false,
                 })
                 .collect();
 
@@ -578,6 +582,7 @@ impl PortfolioCache {
                         },
                         priority: 3,
                         source: "holding",
+                        at_parity: h.price_at_parity,
                     })
                     .collect()
             } else {
@@ -708,6 +713,37 @@ impl PortfolioCache {
         }))
     }
 
+    /// True when [`PortfolioCache::get_price`] returns this price unconverted, at 1:1, for want
+    /// of a rate. The price it returns is in the account's currency either way, so this is the
+    /// only place that knows: a calculated row priced at parity carries its mark over, and a
+    /// price that no rate converts is at parity too. False when the day has no price.
+    pub fn price_at_parity(
+        &self,
+        security_id: Uuid,
+        date: NaiveDate,
+        source: Option<&str>,
+    ) -> bool {
+        let Some(cached) = self.securities.get(&security_id) else {
+            return false;
+        };
+        let ranked = match source.filter(|s| !s.is_empty()) {
+            Some(source) => source_key(source)
+                .and_then(|key| cached.prices_by_date_and_source.get(&(date, key))),
+            None => cached.prices_by_date.get(&date),
+        };
+        let Some(ranked) = ranked else {
+            return false;
+        };
+        let money = Money::new(ranked.price.price, &ranked.price.currency);
+        match self
+            .rates
+            .exchange(money, &self.account.currency, date, None)
+        {
+            Ok(_) => ranked.at_parity,
+            Err(_) => true,
+        }
+    }
+
     /// The stored rates the cache converts with, for the trade helpers' conversions.
     pub fn rates(&self) -> &RateBook {
         &self.rates
@@ -814,6 +850,7 @@ fn price_unpriced_trade_days(
             price: earlier.clone(),
             priority: 1,
             source: "db",
+            at_parity: false,
         };
         let replace = match kept.get(&earlier.date) {
             None => true,
@@ -840,6 +877,7 @@ fn price_unpriced_trade_days(
                 },
                 priority: 2,
                 source: "trade",
+                at_parity: false,
             });
             (date, ranked)
         })
@@ -880,6 +918,7 @@ fn nearest_known_price(
             },
             priority: nearest.priority,
             source: nearest.source,
+            at_parity: false,
         });
     }
     let (known_date, nearest) = known.first()?;
@@ -901,6 +940,7 @@ fn nearest_known_price(
         },
         priority: nearest.priority,
         source: nearest.source,
+        at_parity: false,
     })
 }
 
@@ -953,6 +993,7 @@ fn reprice_holding_source(cached: &mut CachedSecurity, security_id: Uuid, splits
                 price,
                 priority: 3,
                 source: "holding",
+                at_parity: false,
             },
         );
     }

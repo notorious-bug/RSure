@@ -146,28 +146,28 @@ async fn user_create_then_reset_password_changes_what_signs_in() {
     kernel::db::prepare(&db).await.unwrap();
 
     let message =
-        app::cli::create_user(&db, "Ada@Example.com", "first-password", Some("Ada"), None)
+        app::cli::create_user(&db, "Ada@Example.com", "First-passw0rd!", Some("Ada"), None)
             .await
             .unwrap();
     assert!(message.contains("ada@example.com"), "{message}");
     assert!(
-        kernel::auth::users::authenticate_by_email(&db, "ada@example.com", "first-password")
+        kernel::auth::users::authenticate_by_email(&db, "ada@example.com", "First-passw0rd!")
             .await
             .unwrap()
             .is_some()
     );
 
-    app::cli::reset_password(&db, "ada@example.com", "second-password")
+    app::cli::reset_password(&db, "ada@example.com", "Second-passw0rd!")
         .await
         .unwrap();
     assert!(
-        kernel::auth::users::authenticate_by_email(&db, "ada@example.com", "first-password")
+        kernel::auth::users::authenticate_by_email(&db, "ada@example.com", "First-passw0rd!")
             .await
             .unwrap()
             .is_none()
     );
     assert!(
-        kernel::auth::users::authenticate_by_email(&db, "ada@example.com", "second-password")
+        kernel::auth::users::authenticate_by_email(&db, "ada@example.com", "Second-passw0rd!")
             .await
             .unwrap()
             .is_some()

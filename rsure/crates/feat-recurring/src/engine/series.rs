@@ -222,12 +222,33 @@ pub fn known_names(row: &RecurringTransaction) -> BTreeSet<String> {
         Some(Value::String(alias)) => vec![alias.as_str()],
         _ => Vec::new(),
     };
+    let mut names = own_names(row);
+    names.extend(aliases.into_iter().map(normalize_name));
+    names
+}
+
+/// `own_names`: the names it was given, as opposed to the bank texts it learned.
+pub fn own_names(row: &RecurringTransaction) -> BTreeSet<String> {
     [row.name.as_deref(), matcher_name(row)]
         .into_iter()
         .flatten()
-        .chain(aliases)
         .map(normalize_name)
         .collect()
+}
+
+/// `named_on?`: an entry's bank text may be any known name. Its merchant's name may only be an own
+/// name, which is what the add-bill dialog gives a bill declared from it: a learned alias is bank
+/// text, and a merchant is shared by charges that text never described.
+pub fn named_on(
+    entry_name: &str,
+    merchant_name: Option<&str>,
+    known: &BTreeSet<String>,
+    own: &BTreeSet<String>,
+) -> bool {
+    known.contains(&normalize_name(entry_name))
+        || merchant_name
+            .filter(|name| !name.trim().is_empty())
+            .is_some_and(|name| own.contains(&normalize_name(name)))
 }
 
 /// `before_save :preserve_detected_name`: a renamed bill with no stored detected name keeps its old

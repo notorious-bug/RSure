@@ -96,6 +96,7 @@ pub fn gapfill(
                     amount: previous.amount,
                     cost_basis: previous.cost_basis,
                     cost_basis_unknown: previous.cost_basis_unknown,
+                    price_at_parity: previous.price_at_parity,
                 });
             }
             match date.succ_opt() {
@@ -122,5 +123,6 @@ fn carry_through_split(holding: &HoldingData, ratio: Ratio) -> HoldingData {
         amount: qty * price,
         cost_basis: holding.cost_basis.map(|cost| unscale(cost, ratio)),
         cost_basis_unknown: holding.cost_basis_unknown,
+        price_at_parity: holding.price_at_parity,
     }
 }

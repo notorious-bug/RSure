@@ -517,6 +517,44 @@ async fn a_foreign_purchase_with_no_rate_for_its_day_leaves_the_basis_unknown() 
     assert_eq!(None, current.cost_basis);
 }
 
+/// Sure: test/models/holding/forward_calculator_test.rb: "an account-currency lock wins over a same-date lock in another currency"
+#[tokio::test]
+async fn an_account_currency_lock_wins_over_a_same_date_lock_in_another_currency() {
+    let db = fixture_db().await;
+    let account = test_account(&db).await;
+    let p = load_prices(&db).await;
+    let lock_date = days_ago(1);
+    create_rate(&db, "EUR", "USD", lock_date, dec!(2.0)).await;
+
+    create_trade(&db, account, p.voo, dec!(10), days_ago(2), dec!(480)).await;
+    for (price, amount, currency, cost_basis) in [
+        (dec!(490), dec!(4900), "USD", dec!(300)),
+        (dec!(245), dec!(2450), "EUR", dec!(100)),
+    ] {
+        sqlx::query(
+            "INSERT INTO holdings (account_id, security_id, date, qty, price, amount, currency, \
+               cost_basis, cost_basis_source, cost_basis_locked, created_at, updated_at) \
+             VALUES ($1, $2, $3, 10, $4, $5, $6, $7, 'manual', true, now(), now())",
+        )
+        .bind(account)
+        .bind(p.voo)
+        .bind(lock_date)
+        .bind(price)
+        .bind(amount)
+        .bind(currency)
+        .bind(cost_basis)
+        .execute(&*db)
+        .await
+        .unwrap();
+    }
+
+    let calculated = calculate(&db, account).await;
+    let current = holding_on(&calculated, p.voo, today());
+
+    // 300 USD as stated, not the EUR lock's 100 at 2.0 = 200
+    assert_eq!(Some(dec!(300)), current.cost_basis);
+}
+
 /// Sure: test/models/holding/forward_calculator_test.rb: "a foreign purchase converts at the rate it carries when the table has none"
 #[tokio::test]
 async fn a_foreign_purchase_converts_at_the_rate_it_carries_when_the_table_has_none() {
@@ -825,5 +863,37 @@ async fn selling_every_representable_share_of_a_split_position_clears_the_unknow
     assert!(
         !today_holding.cost_basis_unknown,
         "the transfer's mark is released once the position is closed"
+    );
+}
+
+/// Sure: test/models/holding/forward_calculator_test.rb: "a price kept at 1:1 stays marked on every day it is carried to"
+/// (Sure stubs `ExchangeRate.find_or_fetch_rate` to nil; no EUR rate is stored here)
+#[tokio::test]
+async fn a_price_kept_at_1_1_stays_marked_on_every_day_it_is_carried_to() {
+    let db = fixture_db().await;
+    let account = test_account(&db).await;
+    destroy_rates(&db).await;
+    let euro = create_ticker(&db, "EURS", "Euro listed").await;
+    let dollar = create_ticker(&db, "USDS", "Dollar listed").await;
+    create_price(&db, euro, days_ago(5), dec!(100), "EUR").await;
+    create_price(&db, dollar, days_ago(5), dec!(100), "USD").await;
+    create_trade(&db, account, euro, dec!(10), days_ago(5), dec!(100)).await;
+    create_trade(&db, account, dollar, dec!(10), days_ago(5), dec!(100)).await;
+    add_split(&db, euro, days_ago(2), 2, 1).await;
+
+    let calculated = calculate(&db, account).await;
+
+    assert!(
+        calculated
+            .iter()
+            .filter(|h| h.security_id == euro)
+            .all(|h| h.price_at_parity),
+        "priced day, carried days and the split day"
+    );
+    assert!(
+        !calculated
+            .iter()
+            .filter(|h| h.security_id == dollar)
+            .any(|h| h.price_at_parity)
     );
 }

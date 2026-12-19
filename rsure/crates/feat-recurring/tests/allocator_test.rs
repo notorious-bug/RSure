@@ -1987,3 +1987,66 @@ async fn a_category_that_cannot_be_written_does_not_stop_the_payment_from_being_
 
     assert!(is_paid(&fx, fx.occurrence).await);
 }
+
+async fn rejections_for(fx: &Fx, entry: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM recurring_match_rejections WHERE entry_id = $1")
+        .bind(entry)
+        .fetch_one(fx.db())
+        .await
+        .expect("rejection count")
+}
+
+#[tokio::test]
+async fn unlinking_with_a_rejection_records_the_pair_and_a_plain_unallocate_does_not() {
+    let fx = setup().await;
+    let entry = fx.entry_for("2000").await;
+    let allocation = fx
+        .main()
+        .allocate(fx.db(), by_entry(&entry))
+        .await
+        .expect("allocated");
+    fx.main()
+        .unallocate(fx.db(), allocation.id)
+        .await
+        .expect("unallocated");
+    assert_eq!(rejections_for(&fx, entry.id).await, 0);
+
+    let allocation = fx
+        .main()
+        .allocate(fx.db(), by_entry(&entry))
+        .await
+        .expect("allocated again");
+    fx.main()
+        .unallocate_and_reject(fx.db(), allocation.id)
+        .await
+        .expect("unlinked");
+    assert_eq!(rejections_for(&fx, entry.id).await, 1);
+}
+
+#[tokio::test]
+async fn the_matcher_cannot_link_an_entry_rejected_after_it_read_its_rejections() {
+    let fx = setup().await;
+    let entry = fx.entry_for("2000").await;
+    let allocation = fx
+        .main()
+        .allocate(fx.db(), by_entry(&entry))
+        .await
+        .expect("allocated");
+    fx.main()
+        .unallocate_and_reject(fx.db(), allocation.id)
+        .await
+        .expect("unlinked");
+
+    let result = fx
+        .main()
+        .allocate_matched(
+            fx.db(),
+            matched(&entry, AllocationState::Confirmed, "0.9", json!({})),
+        )
+        .await;
+
+    assert!(matches!(
+        result,
+        Err(feat_recurring::engine::allocator::AllocatorError::RejectedPair)
+    ));
+}

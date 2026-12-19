@@ -33,11 +33,16 @@ use ui::layouts::{Layout, Page};
 use uuid::Uuid;
 
 use crate::investment::portfolio_sections::{Section, SectionRegistry};
+use crate::portfolio::page::{Kpis, Returns, index_chart_series};
 use crate::web::holdings::family_today;
+use feat_accounts::AccountSummary;
+use feat_accounts::account_order;
+use ui::period_picker::PeriodPicker;
+use views::figures::{self, FilterAccount};
 use views::{AccountCard, HoldingRowView, PositionView, SectionView, SortState};
 
 /// `Portfolio::SectionRegistry::KEYS`: the built-in section keys the preferences endpoint accepts.
-const SECTION_KEYS: [&str; 2] = ["holdings", "accounts"];
+const SECTION_KEYS: [&str; 6] = crate::investment::portfolio_sections::KEYS;
 /// `InvestmentStatement::HOLDINGS_SORT_KEYS` and `HOLDINGS_SORT_DIRECTIONS`.
 const HOLDINGS_SORT_KEYS: [&str; 5] = ["value", "weight", "return", "day_change", "name"];
 const HOLDINGS_SORT_DIRECTIONS: [&str; 2] = ["asc", "desc"];
@@ -124,13 +129,35 @@ async fn show(
     let db = &state.db;
     let family_id = current.family.id;
     let today = family_today(&current.family);
-    // The period is read, and so saved, before any section; no section reads it yet.
-    let _period = resolve_period(db, &current, &params, today).await?;
+    let period = resolve_period(db, &current, &params, today).await?;
 
     let scope = FamilyScope::load(db, family_id, today)
         .await
         .map_err(internal)?;
-    let statement = InvestmentStatement::new(db.clone(), scope);
+    let unfiltered = InvestmentStatement::new(db.clone(), scope.clone());
+
+    // The account filter only picks among the accounts the unfiltered page already shows, so an id
+    // the viewer may not count is ignored.
+    let mut filter_accounts: Vec<FilterAccount> = unfiltered
+        .investment_accounts()
+        .await
+        .map_err(internal)?
+        .iter()
+        .map(|account| FilterAccount {
+            id: account.id,
+            name: account.name.clone().unwrap_or_default(),
+        })
+        .collect();
+    filter_accounts.sort_by(|a, b| a.name.cmp(&b.name));
+    let account = params
+        .get("account_id")
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .and_then(|id| filter_accounts.iter().find(|candidate| candidate.id == id))
+        .map(|account| account.id);
+    let statement = match account {
+        Some(id) => InvestmentStatement::new(db.clone(), scope).with_account_ids([id]),
+        None => unfiltered,
+    };
 
     // The holdings sort state, reduced to the statement's whitelists so nothing else reaches a link.
     let sort = params
@@ -142,61 +169,102 @@ async fn show(
         .map(String::as_str)
         .filter(|dir| HOLDINGS_SORT_DIRECTIONS.contains(dir));
 
-    let cards = account_cards(db, family_id, &statement).await?;
-    if cards.is_empty() {
-        let body = views::page(views::empty_state());
+    let cards = account_cards(db, &current, &statement).await?;
+    if cards.is_empty() && account.is_none() {
+        let body = views::page(Html::default(), views::empty_state(), false);
         return Ok(page_response(&state, &current, jar, body).await);
     }
 
     let sort_state = SortState {
         sort: sort.unwrap_or("value").to_string(),
         dir: dir.unwrap_or("desc").to_string(),
+        account_id: account,
+        range: custom_range(&params),
+        requested: [("sort", sort), ("dir", dir)]
+            .into_iter()
+            .filter_map(|(key, value)| Some((key.to_string(), value?.to_string())))
+            .collect(),
     };
     let rows = holdings_rows(db, &statement, sort.unwrap_or(""), dir.unwrap_or("")).await?;
 
+    // One computation of the returns for the request, so the six figures and the disclosure flags
+    // all come from a single pass over a single period.
+    let kpis = Kpis::read(&statement, &period).await.map_err(AppError)?;
+    let performance = statement
+        .performance(period.clone())
+        .await
+        .map_err(internal)?;
+    let returns = Returns::of(&performance);
+    let date_format = family_date_format(db, family_id).await?;
+    let index_series = index_chart_series(&performance, date_format.as_deref(), period.interval());
+    let value_series = statement
+        .value_series(&period, true)
+        .await
+        .map_err(internal)?;
+
     let user = &current.user;
+    let section = |key: &str, visible: bool| Section {
+        key: key.to_string(),
+        title: format!("portfolios.sections.{key}"),
+        partial: format!("portfolios/{key}"),
+        locals: (),
+        visible,
+        collapsible: true,
+    };
+    // The KPI row, the performance cards and the value chart stay visible for a family with no
+    // data: a period in which no figure could be computed is a fact about the portfolio worth
+    // showing. The index chart hides when the period cannot produce two points to join.
     let built_in = vec![
-        Section {
-            key: "holdings".to_string(),
-            title: "portfolios.sections.holdings".to_string(),
-            partial: "portfolios/holdings".to_string(),
-            locals: (),
-            visible: !rows.is_empty(),
-            collapsible: true,
-        },
-        Section {
-            key: "accounts".to_string(),
-            title: "portfolios.sections.accounts".to_string(),
-            partial: "portfolios/accounts".to_string(),
-            locals: (),
-            visible: !cards.is_empty(),
-            collapsible: true,
-        },
+        section("kpis", true),
+        section("performance", true),
+        section("index_chart", index_series.is_some()),
+        section("value_chart", true),
+        section("holdings", !rows.is_empty()),
+        section("accounts", !cards.is_empty()),
     ];
     let saved = user
         .preferences()
         .section_order(SectionNamespace::Portfolio);
     let registry = SectionRegistry::new(built_in, &saved, vec![]);
 
-    let holdings_body = views::holdings(&rows, &sort_state);
-    let accounts_body = views::accounts(&cards);
     let mut sections: Vec<SectionView> = Vec::new();
     for section in registry.sections() {
         if !section.visible {
             continue;
         }
-        let (key, title, body) = if section.key == "holdings" {
-            (
+        let (key, title, body): (&'static str, &'static str, Html) = match section.key.as_str() {
+            "kpis" => (
+                "kpis",
+                "portfolios.sections.kpis",
+                figures::kpi_row(&kpis, &period, today),
+            ),
+            "performance" => (
+                "performance",
+                "portfolios.sections.performance",
+                figures::performance(&performance, &returns),
+            ),
+            "index_chart" => (
+                "index_chart",
+                "portfolios.sections.index_chart",
+                index_series.as_ref().map_or_else(Html::default, |series| {
+                    figures::index_chart(series, performance.flows_known())
+                }),
+            ),
+            "value_chart" => (
+                "value_chart",
+                "portfolios.sections.value_chart",
+                figures::value_chart(&value_series, &period, today),
+            ),
+            "holdings" => (
                 "holdings",
                 "portfolios.sections.holdings",
-                holdings_body.clone(),
-            )
-        } else {
-            (
+                views::holdings(&rows, &sort_state),
+            ),
+            _ => (
                 "accounts",
                 "portfolios.sections.accounts",
-                accounts_body.clone(),
-            )
+                views::accounts(&cards),
+            ),
         };
         sections.push(SectionView {
             key,
@@ -208,8 +276,58 @@ async fn show(
         });
     }
 
-    let body = views::page(views::reorderable_sections(&sections));
+    // The header shares a row with the filter and the period picker, inside the frame because the
+    // picker's label has to re-render with the sections when a period is picked.
+    let mut extra_params: Vec<(String, String)> = Vec::new();
+    if let Some(sort) = sort {
+        extra_params.push(("sort".into(), sort.to_string()));
+    }
+    if let Some(dir) = dir {
+        extra_params.push(("dir".into(), dir.to_string()));
+    }
+    if let Some(id) = account {
+        extra_params.push(("account_id".into(), id.to_string()));
+    }
+    let picker = PeriodPicker::new(period.clone(), "/portfolio", today)
+        .frame("portfolio_sections")
+        .extra_params_owned(extra_params)
+        .render();
+    let mut controls = String::new();
+    if filter_accounts.len() > 1 || account.is_some() {
+        controls.push_str(
+            &figures::account_filter(&filter_accounts, account, "portfolio_sections", |id| {
+                sort_state.account_filter_href(id)
+            })
+            .0,
+        );
+    }
+    controls.push_str(&picker.0);
+
+    let body = views::page(Html(controls), views::reorderable_sections(&sections), true);
     Ok(page_response(&state, &current, jar, body).await)
+}
+
+/// The family's `date_format`, which the charts format their dates with.
+async fn family_date_format(db: &Db, family_id: Uuid) -> Result<Option<String>, AppError> {
+    sqlx::query_scalar("SELECT date_format FROM families WHERE id = $1")
+        .bind(family_id)
+        .fetch_one(db)
+        .await
+        .map_err(internal)
+}
+
+/// The custom range in the request, which the sort and filter links carry along: a custom range
+/// lives only in the request, while a named period is saved as the user's default.
+fn custom_range(params: &HashMap<String, String>) -> Vec<(String, String)> {
+    ["start_date", "end_date"]
+        .into_iter()
+        .filter_map(|key| {
+            params
+                .get(key)
+                .filter(|value| !value.is_empty())
+                .map(|value| (key.to_string(), value.clone()))
+        })
+        .collect()
 }
 
 /// The application layout around the hub, with the flash the last response left (`layout` default).
@@ -230,23 +348,19 @@ async fn page_response(
     (jar, (StatusCode::OK, HtmlResponse(html.0))).into_response()
 }
 
-/// The investment accounts the cards show, in name order (case-insensitive, id breaking ties).
+/// The investment accounts the cards show, in the viewing user's sidebar order (name, balance or
+/// their own).
 async fn account_cards(
     db: &Db,
-    family_id: Uuid,
+    current: &CurrentUser,
     statement: &InvestmentStatement,
 ) -> Result<Vec<AccountCard>, AppError> {
-    let mut accounts: Vec<InvestmentAccount> = statement
+    let accounts: Vec<InvestmentAccount> = statement
         .investment_accounts()
         .await
         .map_err(internal)?
         .as_ref()
         .clone();
-    accounts.sort_by(|a, b| {
-        let name =
-            |account: &InvestmentAccount| account.name.clone().unwrap_or_default().to_lowercase();
-        name(a).cmp(&name(b)).then_with(|| a.id.cmp(&b.id))
-    });
 
     let kinds: HashMap<Uuid, (String, Option<String>)> =
         sqlx::query_as::<_, (Uuid, String, Option<String>)>(
@@ -254,7 +368,7 @@ async fn account_cards(
              LEFT JOIN investments i ON i.id = a.accountable_id AND a.accountable_type = 'Investment' \
              WHERE a.family_id = $1",
         )
-        .bind(family_id)
+        .bind(current.family.id)
         .fetch_all(db)
         .await
         .map_err(internal)?
@@ -262,21 +376,50 @@ async fn account_cards(
         .map(|(id, kind, subtype)| (id, (kind, subtype)))
         .collect();
 
-    Ok(accounts
+    // Sorted as the sidebar sorts its own: a card with no balance counts as zero.
+    let mut summaries: Vec<AccountSummary> = Vec::with_capacity(accounts.len());
+    for account in &accounts {
+        summaries.push(AccountSummary {
+            id: account.id,
+            name: account.name.clone().unwrap_or_default(),
+            accountable_type: kinds
+                .get(&account.id)
+                .map_or_else(|| "Investment".to_string(), |(kind, _)| kind.clone()),
+            classification: "asset".to_string(),
+            balance: statement
+                .family_balance(account.id)
+                .await
+                .map_err(internal)?,
+            currency: account.currency.clone(),
+            status: "active".to_string(),
+            exclude_from_reports: false,
+        });
+    }
+    let (order, manual) = account_order::load(db, current.user.id)
+        .await
+        .map_err(internal)?;
+    account_order::sort(&mut summaries, order, &manual);
+
+    let by_id: HashMap<Uuid, &InvestmentAccount> = accounts
+        .iter()
+        .map(|account| (account.id, account))
+        .collect();
+    Ok(summaries
         .into_iter()
-        .map(|account| {
+        .filter_map(|summary| {
+            let account = by_id.get(&summary.id)?;
             // Crypto accounts have no accountable type in v1 (see `AccountableType`), so their card
             // reads the investment label of their (absent) subtype.
             let (_kind, subtype) = kinds.get(&account.id).cloned().unwrap_or_default();
-            AccountCard {
+            Some(AccountCard {
                 id: account.id,
-                name: account.name.clone().unwrap_or_default(),
+                name: summary.name,
                 subtype_label: feat_accounts::accountable::short_subtype_label(
                     AccountableType::Investment,
                     subtype.as_deref(),
                 ),
                 balance: Money::new(account.balance, &account.currency),
-            }
+            })
         })
         .collect())
 }

@@ -93,6 +93,15 @@ impl<T: Amount> Series<T> {
         Ok(Series::new(start_date, end_date, interval, points, "up"))
     }
 
+    /// The first point has nothing before it, so `from_raw_values` measures it against zero, which
+    /// a tooltip would show as a gain of the whole value. This reads it as no change.
+    pub fn flatten_first_trend(&mut self) {
+        let direction = self.favorable_direction.clone();
+        if let Some(first) = self.values.first_mut() {
+            first.trend = Trend::new(first.value, Some(first.value), Some(&direction));
+        }
+    }
+
     pub fn start_date(&self) -> NaiveDate {
         self.start_date
     }

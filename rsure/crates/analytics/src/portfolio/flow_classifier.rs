@@ -14,7 +14,7 @@
 //! Neither form filters by family: the caller passes entry ids and scope accounts it has already
 //! scoped.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use chrono::NaiveDate;
 use kernel::db::Db;
@@ -22,7 +22,7 @@ use rust_decimal::Decimal;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::scope::{PENDING_PROVIDERS, pending_sql};
+use crate::scope::{PENDING_PROVIDERS, not_pending_sql, pending_sql};
 use crate::sql::{text_list, uuid_list};
 
 /// The five classes, by their SQL spelling.
@@ -94,14 +94,19 @@ pub(crate) const TRANSFER_LABEL: &str = "Transfer";
 /// `Transaction::PENDING_FLAG_TYPE`'s false values, as ActiveModel reads them (an empty string is nil).
 const PENDING_FALSE_STRINGS: [&str; 8] = ["0", "f", "F", "false", "FALSE", "off", "OFF", ""];
 
+/// A classifier's scope and its three reading options (see the builder methods).
 #[derive(Debug, Clone)]
 pub struct FlowClassifier {
     scope_account_ids: Vec<Uuid>,
+    include_excluded: bool,
+    active_until_dates: BTreeMap<Uuid, NaiveDate>,
+    strict_leg_pairing: bool,
 }
 
 /// The `entries` row and the trade or transaction it points at, as the Ruby classifier reads them.
 #[derive(sqlx::FromRow)]
 struct EntryRow {
+    id: Uuid,
     account_id: Uuid,
     date: NaiveDate,
     amount: Decimal,
@@ -115,10 +120,12 @@ struct EntryRow {
     transaction_transfer_id: Option<Uuid>,
     transaction_label: Option<String>,
     transaction_extra: Option<Value>,
+    parent_label: Option<String>,
 }
 
 /// The parts of an entry the decision reads.
 struct FlowEntry {
+    id: Uuid,
     account_id: Uuid,
     date: NaiveDate,
     amount: Decimal,
@@ -137,6 +144,7 @@ enum Shape {
         kind: String,
         transfer_id: Option<Uuid>,
         label: Option<String>,
+        parent_label: Option<String>,
         pending: bool,
     },
     /// Valuations and any other entryable: never a flow.
@@ -159,11 +167,13 @@ impl FlowEntry {
                 kind: row.transaction_kind.unwrap_or_default(),
                 transfer_id: row.transaction_transfer_id,
                 label: row.transaction_label,
+                parent_label: row.parent_label,
                 pending: pending_extra(row.transaction_extra.as_ref()),
             },
             _ => Shape::Other,
         };
         Self {
+            id: row.id,
             account_id: row.account_id,
             date: row.date,
             amount: row.amount,
@@ -184,7 +194,52 @@ impl FlowClassifier {
         }
         Self {
             scope_account_ids: ids,
+            include_excluded: false,
+            active_until_dates: BTreeMap::new(),
+            strict_leg_pairing: false,
         }
+    }
+
+    /// Classify an excluded entry as if it were not excluded. Excluding hides an entry from budgets
+    /// and reports, but the balance calculators still apply it, so a reader reconciling against
+    /// balances has to see it as the flow it was. Split parents are excluded too and are not
+    /// applied; that reader skips them itself.
+    #[must_use]
+    pub fn include_excluded(mut self, include: bool) -> Self {
+        self.include_excluded = include;
+        self
+    }
+
+    /// `{ account_id => last date in scope }`, for a scope whose membership changes over time. An
+    /// account without an entry is in scope on every date; one outside the scope is ignored.
+    #[must_use]
+    pub fn active_until_dates(
+        mut self,
+        dates: impl IntoIterator<Item = (Uuid, NaiveDate)>,
+    ) -> Self {
+        self.active_until_dates = dates
+            .into_iter()
+            .filter(|(account_id, _)| self.scope_account_ids.contains(account_id))
+            .collect();
+        self
+    }
+
+    /// Pair two legs as one internal move only when they moved the same balances on the same day,
+    /// for a reader that values flows day by day. Off by default: a period total reads a transfer
+    /// as one move whichever days its legs post on.
+    #[must_use]
+    pub fn strict_leg_pairing(mut self, strict: bool) -> Self {
+        self.strict_leg_pairing = strict;
+        self
+    }
+
+    /// Inside the scope on `date`: one of its accounts, and not past its cut-off.
+    fn in_scope_on(&self, account_id: Uuid, date: NaiveDate) -> bool {
+        self.scope_account_ids.contains(&account_id)
+            && self
+                .active_until_dates
+                .get(&account_id)
+                .is_none_or(|until| date <= *until)
     }
 
     pub fn scope_account_ids(&self) -> &[Uuid] {
@@ -205,7 +260,7 @@ impl FlowClassifier {
         let Some(entry) = self.load(db, entry_id).await? else {
             return Ok(None);
         };
-        if entry.excluded {
+        if entry.excluded && !self.include_excluded {
             return Ok(None);
         }
 
@@ -265,17 +320,34 @@ impl FlowClassifier {
                AND flow_sign_transfers.status = 'confirmed' \
                AND (flow_sign_transfers.inflow_transaction_id = transactions.id OR flow_sign_transfers.outflow_transaction_id = transactions.id) \
                AND CASE WHEN entries.amount > 0 THEN flow_sign_transfers.outflow_transaction_id ELSE flow_sign_transfers.inflow_transaction_id END = transactions.id \
+               AND NOT EXISTS ( \
+                 SELECT 1 FROM transfers flow_earlier_sign_transfers \
+                 WHERE flow_earlier_sign_transfers.status = 'confirmed' \
+                   AND ((entries.amount > 0 AND flow_earlier_sign_transfers.outflow_transaction_id = transactions.id) \
+                     OR (NOT (entries.amount > 0) AND flow_earlier_sign_transfers.inflow_transaction_id = transactions.id)) \
+                   AND (flow_earlier_sign_transfers.created_at, flow_earlier_sign_transfers.id) < (flow_sign_transfers.created_at, flow_sign_transfers.id) \
+               ) \
              LEFT JOIN transfers flow_other_transfers \
                ON entries.entryable_type = 'Transaction' \
                AND flow_sign_transfers.id IS NULL \
                AND flow_other_transfers.status = 'confirmed' \
                AND (flow_other_transfers.inflow_transaction_id = transactions.id OR flow_other_transfers.outflow_transaction_id = transactions.id) \
                AND CASE WHEN entries.amount > 0 THEN flow_other_transfers.inflow_transaction_id ELSE flow_other_transfers.outflow_transaction_id END = transactions.id \
+               AND NOT EXISTS ( \
+                 SELECT 1 FROM transfers flow_earlier_other_transfers \
+                 WHERE flow_earlier_other_transfers.status = 'confirmed' \
+                   AND ((entries.amount <= 0 AND flow_earlier_other_transfers.outflow_transaction_id = transactions.id) \
+                     OR (NOT (entries.amount <= 0) AND flow_earlier_other_transfers.inflow_transaction_id = transactions.id)) \
+                   AND (flow_earlier_other_transfers.created_at, flow_earlier_other_transfers.id) < (flow_other_transfers.created_at, flow_other_transfers.id) \
+               ) \
              CROSS JOIN LATERAL ( \
                SELECT \
                  COALESCE(flow_sign_transfers.inflow_transaction_id, flow_other_transfers.inflow_transaction_id) AS inflow_transaction_id, \
                  COALESCE(flow_sign_transfers.outflow_transaction_id, flow_other_transfers.outflow_transaction_id) AS outflow_transaction_id \
              ) flow_transfers \
+             LEFT JOIN entries flow_parent_entries \
+               ON flow_parent_entries.id = entries.parent_entry_id AND flow_parent_entries.entryable_type = 'Transaction' \
+             LEFT JOIN transactions flow_parent_transactions ON flow_parent_transactions.id = flow_parent_entries.entryable_id \
              LEFT JOIN entries flow_counterpart_entries \
                ON flow_counterpart_entries.entryable_type = 'Transaction' \
                AND flow_counterpart_entries.account_id = ANY({scope}) \
@@ -283,13 +355,11 @@ impl FlowClassifier {
                  WHEN flow_transfers.inflow_transaction_id = transactions.id THEN flow_transfers.outflow_transaction_id \
                  ELSE flow_transfers.inflow_transaction_id \
                END \
-             LEFT JOIN ({legs}) flow_security_transfers \
-               ON entries.entryable_type = 'Trade' \
-               AND flow_security_transfers.date = entries.date \
-               AND flow_security_transfers.security_id = trades.security_id \
-               AND flow_security_transfers.qty = -trades.qty",
+             LEFT JOIN transactions flow_counterpart_transactions \
+               ON flow_counterpart_transactions.id = flow_counterpart_entries.entryable_id \
+             {security_join}",
             scope = self.scope_ids_sql(),
-            legs = self.security_transfer_legs_sql(),
+            security_join = self.security_transfers_join_sql(),
         )
     }
 
@@ -297,15 +367,22 @@ impl FlowClassifier {
     /// produce. Every literal in it comes from the constants in this module, and the scope ids are
     /// written as typed literals.
     pub fn sql_case(&self) -> String {
+        let excluded = if self.include_excluded {
+            ""
+        } else {
+            "WHEN entries.excluded THEN NULL "
+        };
         format!(
             "CASE \
-               WHEN entries.excluded THEN NULL \
+               {excluded}\
                WHEN entries.entryable_type NOT IN ('Trade', 'Transaction') THEN NULL \
                WHEN entries.entryable_type = 'Transaction' AND {pending} THEN NULL \
                WHEN transactions.transfer_id IS NOT NULL AND transactions.kind = 'standard' THEN 'fee' \
                WHEN {label} IN ({income}) THEN 'income' \
                WHEN {label} IN ({fee}) THEN 'fee' \
                WHEN {label} IN ({internal}) THEN 'internal' \
+               WHEN entries.entryable_type = 'Trade' AND {label} IN ({cash_settled}) \
+                 AND trades.qty * entries.amount > 0 THEN 'internal' \
                WHEN {label} IN ({external}) THEN {transfer_resolution} \
                WHEN {label} = '{transfer_label}' AND entries.entryable_type = 'Trade' \
                  THEN CASE WHEN {security_counterpart} THEN 'internal' ELSE {direction} END \
@@ -320,10 +397,11 @@ impl FlowClassifier {
             fee = text_list(&labels(LabelRule::Fee)),
             internal = text_list(&labels(LabelRule::Internal)),
             external = text_list(&labels(LabelRule::External)),
+            cash_settled = text_list(&self.cash_settled_labels()),
             transfer_label = TRANSFER_LABEL,
             transfer_kinds = text_list(&TRANSFER_KINDS),
             transfer_resolution = self.transfer_resolution_sql(),
-            security_counterpart = SECURITY_COUNTERPART_SQL,
+            security_counterpart = self.security_transfer_counterpart_in_scope_sql(),
             direction = DIRECTION_SQL,
         )
     }
@@ -332,11 +410,95 @@ impl FlowClassifier {
         format!("ARRAY[{}]::uuid[]", uuid_list(&self.scope_account_ids))
     }
 
-    fn transfer_resolution_sql(&self) -> String {
+    /// `#in_scope_on?` as SQL, on the date of the entry the CASE is classifying unless
+    /// `date_expression` names another. With no cut-offs it is the plain membership test.
+    fn in_scope_sql(&self, account_expression: &str, date_expression: &str) -> String {
+        let membership = format!("{account_expression} = ANY({})", self.scope_ids_sql());
+        if self.active_until_dates.is_empty() {
+            return membership;
+        }
+        let cut_offs = self
+            .active_until_dates
+            .iter()
+            .map(|(account_id, date)| format!("('{account_id}'::uuid, '{date}'::date)"))
+            .collect::<Vec<_>>()
+            .join(", ");
         format!(
-            "CASE WHEN flow_counterpart_entries.account_id = ANY({}) THEN 'internal' ELSE {DIRECTION_SQL} END",
-            self.scope_ids_sql()
+            "({membership} AND NOT EXISTS ( \
+               SELECT 1 FROM (VALUES {cut_offs}) AS flow_cut_offs(account_id, active_until_date) \
+               WHERE flow_cut_offs.account_id = {account_expression} \
+                 AND {date_expression} > flow_cut_offs.active_until_date \
+             ))"
         )
+    }
+
+    fn transfer_resolution_sql(&self) -> String {
+        let same_day = if self.strict_leg_pairing {
+            "flow_counterpart_entries.date = entries.date AND "
+        } else {
+            ""
+        };
+        format!(
+            "CASE WHEN {same_day}{in_scope} AND {not_pending} THEN 'internal' ELSE {DIRECTION_SQL} END",
+            in_scope = self.in_scope_sql("flow_counterpart_entries.account_id", "entries.date"),
+            not_pending = not_pending_sql("flow_counterpart_transactions"),
+        )
+    }
+
+    /// The labels a cash-settled trade (one whose amount is signed like its quantity) is internal
+    /// under: Contribution and Withdrawal, and under strict pairing Transfer too.
+    fn cash_settled_labels(&self) -> Vec<&'static str> {
+        let mut labels = labels(LabelRule::External);
+        if self.strict_leg_pairing {
+            labels.push(TRANSFER_LABEL);
+        }
+        labels
+    }
+
+    /// True when the grouped join found a Transfer trade on the other side of the move. Under strict
+    /// pairing it is the SQL twin of `strictly_paired_security_transfer`: the other side holds
+    /// exactly one journal leg, in another account, and this entry's own side holds none but the
+    /// entry itself (which it does when the entry is in scope on its date).
+    fn security_transfer_counterpart_in_scope_sql(&self) -> String {
+        if self.strict_leg_pairing {
+            format!(
+                "({opposite_legs} = 1 \
+                  AND {opposite_account} <> entries.account_id \
+                  AND COALESCE({own_legs}, 0) <= CASE WHEN {in_scope} THEN 1 ELSE 0 END)",
+                opposite_legs = security_transfer_side_sql("legs", true),
+                opposite_account = security_transfer_side_sql("account_id", true),
+                own_legs = security_transfer_side_sql("legs", false),
+                in_scope = self.in_scope_sql("entries.account_id", "entries.date"),
+            )
+        } else {
+            "(flow_security_transfers.min_account_id <> entries.account_id \
+              OR flow_security_transfers.max_account_id <> entries.account_id)"
+                .to_string()
+        }
+    }
+
+    /// The grouped join of security legs. Strict pairing reads both sides of a security's day, so its
+    /// join is keyed on the quantity's magnitude and carries each side apart.
+    fn security_transfers_join_sql(&self) -> String {
+        if self.strict_leg_pairing {
+            format!(
+                "LEFT JOIN ({legs}) flow_security_transfers \
+                   ON entries.entryable_type = 'Trade' \
+                   AND flow_security_transfers.date = entries.date \
+                   AND flow_security_transfers.security_id = trades.security_id \
+                   AND flow_security_transfers.abs_qty = ABS(trades.qty)",
+                legs = self.strict_security_transfer_legs_sql(),
+            )
+        } else {
+            format!(
+                "LEFT JOIN ({legs}) flow_security_transfers \
+                   ON entries.entryable_type = 'Trade' \
+                   AND flow_security_transfers.date = entries.date \
+                   AND flow_security_transfers.security_id = trades.security_id \
+                   AND flow_security_transfers.qty = -trades.qty",
+                legs = self.security_transfer_legs_sql(),
+            )
+        }
     }
 
     /// Every live Transfer trade in the scope's accounts, grouped by date, security and quantity, with
@@ -350,30 +512,76 @@ impl FlowClassifier {
                counterpart_trades.qty, \
                MIN(counterpart_entries.account_id::text)::uuid AS min_account_id, \
                MAX(counterpart_entries.account_id::text)::uuid AS max_account_id \
-             FROM entries counterpart_entries \
+             {from} \
+             GROUP BY counterpart_entries.date, counterpart_trades.security_id, counterpart_trades.qty",
+            from = self.security_transfer_legs_from_sql(),
+        )
+    }
+
+    /// The strict form of the same groups: journal legs only (a cash-settled one is a purchase or a
+    /// sale), keyed on the quantity's magnitude, with each side's leg count and, for a side of one
+    /// leg, that leg's account.
+    fn strict_security_transfer_legs_sql(&self) -> String {
+        let sides = [("in", "> 0"), ("out", "< 0"), ("zero", "= 0")]
+            .iter()
+            .map(|(side, test)| {
+                format!(
+                    "COUNT(*) FILTER (WHERE counterpart_trades.qty {test}) AS {side}_legs, \
+                     MIN(counterpart_entries.account_id::text) FILTER (WHERE counterpart_trades.qty {test})::uuid AS {side}_account_id"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "SELECT \
+               counterpart_entries.date, \
+               counterpart_trades.security_id, \
+               ABS(counterpart_trades.qty) AS abs_qty, \
+               {sides} \
+             {from} \
+               AND counterpart_trades.qty * counterpart_entries.amount <= 0 \
+             GROUP BY counterpart_entries.date, counterpart_trades.security_id, ABS(counterpart_trades.qty)",
+            from = self.security_transfer_legs_from_sql(),
+        )
+    }
+
+    /// A leg counts only inside the scope on its own date, and an excluded one only under
+    /// `include_excluded`.
+    fn security_transfer_legs_from_sql(&self) -> String {
+        let live = if self.include_excluded {
+            ""
+        } else {
+            "AND counterpart_entries.excluded = false "
+        };
+        format!(
+            "FROM entries counterpart_entries \
              JOIN trades counterpart_trades \
                ON counterpart_trades.id = counterpart_entries.entryable_id \
                AND counterpart_entries.entryable_type = 'Trade' \
-             WHERE counterpart_entries.account_id = ANY({scope}) \
-               AND counterpart_entries.excluded = false \
-               AND counterpart_trades.investment_activity_label = '{TRANSFER_LABEL}' \
-             GROUP BY counterpart_entries.date, counterpart_trades.security_id, counterpart_trades.qty",
-            scope = self.scope_ids_sql(),
+             WHERE {in_scope} \
+               {live}\
+               AND counterpart_trades.investment_activity_label = '{TRANSFER_LABEL}'",
+            in_scope =
+                self.in_scope_sql("counterpart_entries.account_id", "counterpart_entries.date"),
         )
     }
 
     async fn load(&self, db: &Db, entry_id: Uuid) -> sqlx::Result<Option<FlowEntry>> {
         let row: Option<EntryRow> = sqlx::query_as(
-            "SELECT entries.account_id, entries.date, entries.amount, entries.excluded, \
+            "SELECT entries.id, entries.account_id, entries.date, entries.amount, entries.excluded, \
                entries.entryable_type, entries.entryable_id, \
                trades.qty AS trade_qty, trades.security_id AS trade_security_id, \
                trades.investment_activity_label AS trade_label, \
                transactions.kind AS transaction_kind, transactions.transfer_id AS transaction_transfer_id, \
                transactions.investment_activity_label AS transaction_label, \
-               transactions.extra AS transaction_extra \
+               transactions.extra AS transaction_extra, \
+               parent_transactions.investment_activity_label AS parent_label \
              FROM entries \
              LEFT JOIN trades ON entries.entryable_type = 'Trade' AND trades.id = entries.entryable_id \
              LEFT JOIN transactions ON entries.entryable_type = 'Transaction' AND transactions.id = entries.entryable_id \
+             LEFT JOIN entries parent_entries \
+               ON parent_entries.id = entries.parent_entry_id AND parent_entries.entryable_type = 'Transaction' \
+             LEFT JOIN transactions parent_transactions ON parent_transactions.id = parent_entries.entryable_id \
              WHERE entries.id = $1",
         )
         .bind(entry_id)
@@ -391,20 +599,24 @@ impl FlowClassifier {
         security_id: Uuid,
         label: Option<&str>,
     ) -> sqlx::Result<Option<FlowClass>> {
+        let cash_settled =
+            (qty * entry.amount).is_sign_positive() && !(qty * entry.amount).is_zero();
         let class = match rule_for(label) {
             None => FlowClass::Internal,
             Some(LabelRule::Income) => FlowClass::Income,
             Some(LabelRule::Fee) => FlowClass::Fee,
             Some(LabelRule::Internal) => FlowClass::Internal,
-            Some(LabelRule::External) => trade_direction(qty),
+            Some(LabelRule::External) if cash_settled => FlowClass::Internal,
+            Some(LabelRule::External) => trade_direction(entry.amount, qty),
             Some(LabelRule::Transfer) => {
-                if self
-                    .security_transfer_counterpart_in_scope(db, entry, security_id, qty)
-                    .await?
+                if (self.strict_leg_pairing && cash_settled)
+                    || self
+                        .security_transfer_counterpart_in_scope(db, entry, security_id, qty)
+                        .await?
                 {
                     FlowClass::Internal
                 } else {
-                    trade_direction(qty)
+                    trade_direction(entry.amount, qty)
                 }
             }
         };
@@ -421,6 +633,7 @@ impl FlowClassifier {
             kind,
             transfer_id,
             label,
+            parent_label,
             pending,
         } = &entry.shape
         else {
@@ -434,7 +647,9 @@ impl FlowClassifier {
             return Ok(Some(FlowClass::Fee));
         }
 
-        let class = match rule_for(label.as_deref()) {
+        // A split child without a label of its own reads its parent's.
+        let label = label.as_deref().or(parent_label.as_deref());
+        let class = match rule_for(label) {
             None if TRANSFER_KINDS.contains(&kind.as_str()) => {
                 self.transfer_resolution(db, entry, *transaction_id).await?
             }
@@ -451,29 +666,35 @@ impl FlowClassifier {
         Ok(Some(class))
     }
 
-    /// Internal when the counterpart leg of a confirmed transfer is in scope, else the direction.
+    /// Internal only when the other leg's account is in scope on this entry's date, the leg has
+    /// posted (a pending leg has not moved its balance), and under strict pairing it posted the
+    /// same day. Otherwise the direction.
     async fn transfer_resolution(
         &self,
         db: &Db,
         entry: &FlowEntry,
         transaction_id: Uuid,
     ) -> sqlx::Result<FlowClass> {
-        let counterpart = self
-            .transfer_counterpart_account(db, entry, transaction_id)
-            .await?;
+        let counterpart = self.transfer_counterpart(db, entry, transaction_id).await?;
         match counterpart {
-            Some(account) if self.scope_account_ids.contains(&account) => Ok(FlowClass::Internal),
+            Some((account, date))
+                if self.in_scope_on(account, entry.date)
+                    && (!self.strict_leg_pairing || date == entry.date) =>
+            {
+                Ok(FlowClass::Internal)
+            }
             _ => Ok(transaction_direction(entry.amount)),
         }
     }
 
-    /// The account of the other leg of the confirmed transfer for this transaction.
-    async fn transfer_counterpart_account(
+    /// The account and date of the other leg of the confirmed transfer for this transaction, or
+    /// `None` without a link or while that leg is pending.
+    async fn transfer_counterpart(
         &self,
         db: &Db,
         entry: &FlowEntry,
         transaction_id: Uuid,
-    ) -> sqlx::Result<Option<Uuid>> {
+    ) -> sqlx::Result<Option<(Uuid, NaiveDate)>> {
         let Some((inflow, outflow)) = self
             .confirmed_transfer_for(db, entry.amount, transaction_id)
             .await?
@@ -486,17 +707,22 @@ impl FlowClassifier {
             inflow
         };
 
-        sqlx::query_scalar(
-            "SELECT account_id FROM entries \
-             WHERE entryable_type = 'Transaction' AND entryable_id = $1 LIMIT 1",
+        let leg: Option<(Uuid, NaiveDate, Option<Value>)> = sqlx::query_as(
+            "SELECT entries.account_id, entries.date, transactions.extra FROM entries \
+             JOIN transactions ON transactions.id = entries.entryable_id \
+             WHERE entries.entryable_type = 'Transaction' AND entries.entryable_id = $1 LIMIT 1",
         )
         .bind(counterpart)
         .fetch_optional(db)
-        .await
+        .await?;
+        Ok(leg.and_then(|(account, date, extra)| {
+            (!pending_extra(extra.as_ref())).then_some((account, date))
+        }))
     }
 
     /// The confirmed transfer on the side the amount's sign allows (the outflow while the amount is
-    /// positive, else the inflow), else the confirmed one on the other side.
+    /// positive, else the inflow), else the confirmed one on the other side; of two on one side, the
+    /// earliest by `created_at` and id.
     async fn confirmed_transfer_for(
         &self,
         db: &Db,
@@ -512,7 +738,7 @@ impl FlowClassifier {
         for side in sides {
             let sql = format!(
                 "SELECT inflow_transaction_id, outflow_transaction_id FROM transfers \
-                 WHERE status = 'confirmed' AND {side} = $1 LIMIT 1"
+                 WHERE status = 'confirmed' AND {side} = $1 ORDER BY created_at, id LIMIT 1"
             );
             let transfer: Option<(Uuid, Uuid)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
                 .bind(transaction_id)
@@ -526,7 +752,8 @@ impl FlowClassifier {
     }
 
     /// A security moved between accounts has no Transfer row. Its other leg is the opposite-quantity
-    /// Transfer trade on the same security and date, in another scope account.
+    /// Transfer trade on the same security and date, in another account inside the scope on that
+    /// date. Under strict pairing only journal legs count and the pairing has to be one to one.
     async fn security_transfer_counterpart_in_scope(
         &self,
         db: &Db,
@@ -534,28 +761,72 @@ impl FlowClassifier {
         security_id: Uuid,
         qty: Decimal,
     ) -> sqlx::Result<bool> {
-        sqlx::query_scalar(
-            "SELECT EXISTS ( \
-               SELECT 1 FROM entries counterpart_entries \
-               JOIN trades counterpart_trades \
-                 ON counterpart_trades.id = counterpart_entries.entryable_id \
-                 AND counterpart_entries.entryable_type = 'Trade' \
-               WHERE counterpart_entries.account_id = ANY($1) \
-                 AND counterpart_entries.account_id <> $2 \
-                 AND counterpart_entries.date = $3 \
-                 AND counterpart_entries.excluded = false \
-                 AND counterpart_trades.security_id = $4 \
-                 AND counterpart_trades.qty = $5 \
-                 AND counterpart_trades.investment_activity_label = 'Transfer' \
-             )",
-        )
-        .bind(self.scope_account_ids.clone())
-        .bind(entry.account_id)
-        .bind(entry.date)
-        .bind(security_id)
-        .bind(-qty)
-        .fetch_one(db)
-        .await
+        if self.strict_leg_pairing {
+            let opposite: Vec<Uuid> = self
+                .security_transfer_leg_accounts(db, entry, security_id, -qty, 2)
+                .await?;
+            let same_side = self
+                .security_transfer_leg_accounts(db, entry, security_id, qty, 1)
+                .await?;
+            return Ok(opposite.len() == 1
+                && opposite[0] != entry.account_id
+                && same_side.is_empty());
+        }
+        let legs = self
+            .security_transfer_leg_accounts(db, entry, security_id, -qty, i64::MAX)
+            .await?;
+        Ok(legs.iter().any(|account| *account != entry.account_id))
+    }
+
+    /// The accounts of the Transfer-labelled legs of `qty` on the entry's date and security, other
+    /// than the entry itself, in accounts inside the scope that day.
+    async fn security_transfer_leg_accounts(
+        &self,
+        db: &Db,
+        entry: &FlowEntry,
+        security_id: Uuid,
+        qty: Decimal,
+        limit: i64,
+    ) -> sqlx::Result<Vec<Uuid>> {
+        let accounts: Vec<Uuid> = self
+            .scope_account_ids
+            .iter()
+            .copied()
+            .filter(|account| self.in_scope_on(*account, entry.date))
+            .collect();
+        let strict = if self.strict_leg_pairing {
+            "AND counterpart_trades.qty * counterpart_entries.amount <= 0 "
+        } else {
+            ""
+        };
+        let live = if self.include_excluded {
+            ""
+        } else {
+            "AND counterpart_entries.excluded = false "
+        };
+        let sql = format!(
+            "SELECT counterpart_entries.account_id FROM entries counterpart_entries \
+             JOIN trades counterpart_trades \
+               ON counterpart_trades.id = counterpart_entries.entryable_id \
+               AND counterpart_entries.entryable_type = 'Trade' \
+             WHERE counterpart_entries.account_id = ANY($1) \
+               AND counterpart_entries.id <> $2 \
+               AND counterpart_entries.date = $3 \
+               {live}{strict}\
+               AND counterpart_trades.security_id = $4 \
+               AND counterpart_trades.qty = $5 \
+               AND counterpart_trades.investment_activity_label = '{TRANSFER_LABEL}' \
+             LIMIT $6"
+        );
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(accounts)
+            .bind(entry.id)
+            .bind(entry.date)
+            .bind(security_id)
+            .bind(qty)
+            .bind(limit)
+            .fetch_all(db)
+            .await
     }
 }
 
@@ -572,8 +843,11 @@ fn labels(rule: LabelRule) -> Vec<&'static str> {
     FlowClassifier::labels_for(rule)
 }
 
-fn trade_direction(qty: Decimal) -> FlowClass {
-    if qty < Decimal::ZERO {
+/// A cash-only trade (quantity 0) has no quantity sign, so its direction comes from the amount.
+fn trade_direction(amount: Decimal, qty: Decimal) -> FlowClass {
+    if qty.is_zero() {
+        transaction_direction(amount)
+    } else if qty < Decimal::ZERO {
         FlowClass::ExternalOutflow
     } else {
         FlowClass::ExternalInflow
@@ -613,16 +887,24 @@ fn pending_flag(value: &Value) -> bool {
     }
 }
 
-const LABEL_SQL: &str =
-    "COALESCE(trades.investment_activity_label, transactions.investment_activity_label)";
+const LABEL_SQL: &str = "COALESCE(trades.investment_activity_label, transactions.investment_activity_label, flow_parent_transactions.investment_activity_label)";
 
 const DIRECTION_SQL: &str = "CASE \
-  WHEN entries.entryable_type = 'Trade' THEN CASE WHEN trades.qty < 0 THEN 'external_outflow' ELSE 'external_inflow' END \
+  WHEN entries.entryable_type = 'Trade' AND trades.qty <> 0 THEN CASE WHEN trades.qty < 0 THEN 'external_outflow' ELSE 'external_inflow' END \
   WHEN entries.amount < 0 THEN 'external_inflow' \
   ELSE 'external_outflow' \
 END";
 
-/// True when the scope holds a Transfer leg of the opposite quantity on the same date and security
-/// in another account. The grouped join in `security_transfer_legs_sql` answers the same question.
-const SECURITY_COUNTERPART_SQL: &str = "(flow_security_transfers.min_account_id <> entries.account_id \
-  OR flow_security_transfers.max_account_id <> entries.account_id)";
+/// One column of the strict group, from the entry's own side or the other.
+fn security_transfer_side_sql(column: &str, opposite: bool) -> String {
+    let (positive, negative) = if opposite {
+        ("out", "in")
+    } else {
+        ("in", "out")
+    };
+    format!(
+        "CASE WHEN trades.qty > 0 THEN flow_security_transfers.{positive}_{column} \
+         WHEN trades.qty < 0 THEN flow_security_transfers.{negative}_{column} \
+         ELSE flow_security_transfers.zero_{column} END"
+    )
+}

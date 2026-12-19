@@ -64,6 +64,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "chrono",
+ "engine-balances",
  "kernel",
  "rust_decimal",
  "rust_decimal_macros",
@@ -1065,6 +1066,7 @@ dependencies = [
  "axum",
  "axum-extra",
  "chrono",
+ "engine-balances",
  "feat-accounts",
  "feat-entries",
  "feat-transfers",
@@ -1842,6 +1844,7 @@ dependencies = [
  "toml",
  "tower",
  "tracing",
+ "unicode-normalization",
  "url",
  "uuid",
 ]

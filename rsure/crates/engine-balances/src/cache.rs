@@ -1,7 +1,7 @@
 //! `Balance::SyncCache`: the account's entries and holdings values, loaded once per calculation
 //! and converted into the account currency, so the calculators never query per day.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use chrono::NaiveDate;
 use kernel::db::Db;
@@ -79,10 +79,14 @@ pub struct SyncCache {
     entries: Vec<CachedEntry>,
     by_date: HashMap<NaiveDate, Vec<usize>>,
     holdings_by_date: HashMap<NaiveDate, Decimal>,
+    /// The dates whose holdings value counted a holding at 1:1.
+    parity_dates: HashSet<NaiveDate>,
     /// Entries left out because no exchange rate converts them into the account currency.
     pub unconvertible_entry_count: usize,
     /// Holdings counted at 1:1 for the same reason.
     pub unconvertible_holding_count: usize,
+    /// Holdings the holdings calculator priced at 1:1, stored in the account's currency and marked.
+    pub priced_at_parity_holding_count: usize,
     pub newest_holding_date: Option<NaiveDate>,
     /// Warnings the load found, not yet written: [`SyncCache::load`] writes them at once, and
     /// [`SyncCache::load_deferred`] leaves them for a caller that holds an account lock.
@@ -239,17 +243,18 @@ impl SyncCache {
 
         match options.holdings {
             HoldingsSource::Provided(values) => {
-                cache.newest_holding_date = values.keys().next_back().copied();
-                cache.holdings_by_date = values.into_iter().collect();
+                cache.newest_holding_date = values.totals.keys().next_back().copied();
+                cache.holdings_by_date = values.totals.into_iter().collect();
+                cache.parity_dates = values.parity_dates.into_iter().collect();
             }
             HoldingsSource::Table => {
-                let holdings: Vec<(NaiveDate, Decimal, String)> = sqlx::query_as(
-                    "SELECT date, amount, currency FROM holdings WHERE account_id = $1",
+                let holdings: Vec<(NaiveDate, Decimal, String, bool)> = sqlx::query_as(
+                    "SELECT date, amount, currency, price_at_parity FROM holdings WHERE account_id = $1",
                 )
                 .bind(account.id)
                 .fetch_all(db)
                 .await?;
-                for (date, amount, currency) in holdings {
+                for (date, amount, currency, price_at_parity) in holdings {
                     cache.newest_holding_date = cache.newest_holding_date.max(Some(date));
                     let converted = if currency == account.currency {
                         amount
@@ -261,12 +266,21 @@ impl SyncCache {
                                 // worse: cash is derived as total minus holdings, so a dropped
                                 // holding would reappear as phantom cash.
                                 cache.unconvertible_holding_count += 1;
+                                if !amount.is_zero() {
+                                    cache.parity_dates.insert(date);
+                                }
                                 missing_holding_pairs
                                     .insert(format!("{currency}->{}", account.currency));
                                 amount
                             }
                         }
                     };
+                    if price_at_parity {
+                        cache.priced_at_parity_holding_count += 1;
+                        if !amount.is_zero() {
+                            cache.parity_dates.insert(date);
+                        }
+                    }
                     *cache.holdings_by_date.entry(date).or_default() += converted;
                 }
             }
@@ -285,15 +299,21 @@ impl SyncCache {
                     &missing_entry_pairs,
                 ));
             }
-            if cache.unconvertible_holding_count > 0 {
-                let count = cache.unconvertible_holding_count;
+            // A row the holdings calculator priced at 1:1 is already in the account's currency,
+            // so its pair is not known here; it is counted beside the rest.
+            let at_parity =
+                cache.unconvertible_holding_count + cache.priced_at_parity_holding_count;
+            if at_parity > 0 {
                 cache.diagnostics.push(report(
                     account,
                     format!(
-                        "Valued {count} {} at a 1:1 rate: no exchange rate available",
-                        pluralize("holding", "holdings", count)
+                        "Valued {at_parity} {} at a 1:1 rate: no exchange rate available",
+                        pluralize("holding", "holdings", at_parity)
                     ),
-                    json!({ "unconvertible_holding_count": count }),
+                    json!({
+                        "unconvertible_holding_count": cache.unconvertible_holding_count,
+                        "priced_at_parity_holding_count": cache.priced_at_parity_holding_count,
+                    }),
                     &missing_holding_pairs,
                 ));
             }
@@ -318,6 +338,12 @@ impl SyncCache {
         self.on(date)
             .filter(|entry| entry.is_transaction() || entry.is_trade())
             .collect()
+    }
+
+    /// True when `date`'s holdings value counted a holding at 1:1, so the balance built from it is
+    /// wrong by the FX gap.
+    pub fn holdings_valued_at_parity(&self, date: NaiveDate) -> bool {
+        self.parity_dates.contains(&date)
     }
 
     /// The holdings' value on `date`, 0 when there are none.

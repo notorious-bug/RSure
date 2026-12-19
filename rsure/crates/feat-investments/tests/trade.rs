@@ -1693,3 +1693,114 @@ fn label_for_side_follows_the_side_for_buy_sell_and_a_missing_label_and_keeps_an
     assert_eq!(label_for_side(None, true), "Sell");
     assert_eq!(label_for_side(Some("Sweep In"), true), "Sweep In");
 }
+
+/// Sure: test/models/trade_test.rb: "preloading answers a disposal whose date has no rate without a lookup of its own"
+#[tokio::test]
+async fn preloading_answers_a_disposal_whose_date_has_no_rate_without_a_lookup_of_its_own() {
+    let db = fixture_db().await;
+    let (account, security) = cross_currency_account(&db).await;
+
+    let mut entries = Vec::new();
+    for offset in 0..4 {
+        let date = d(10 + offset);
+        holding_with_basis(
+            &db,
+            account,
+            security,
+            date,
+            dec!(5),
+            dec!(150),
+            dec!(750),
+            "USD",
+            Some(dec!(100)),
+        )
+        .await;
+        entries.push(
+            book(
+                &db,
+                account,
+                security,
+                dec!(-2),
+                10 + offset,
+                dec!(150),
+                "EUR",
+                dec!(0),
+            )
+            .await,
+        );
+    }
+    let holdings = account_holdings(&db, account).await;
+    let mut trades = Vec::new();
+    for entry in &entries {
+        let mut trade = record(&db, *entry).await;
+        trade.set_preloaded_holdings(holdings.clone());
+        trades.push(trade);
+    }
+
+    let (gains, queries) = kernel::test_support::capture_sql(async {
+        feat_investments::trade::preload_exchange_rates(&db, &mut trades)
+            .await
+            .unwrap();
+        let mut gains = Vec::new();
+        for trade in &trades {
+            gains.push(trade.realized_gain_loss(&db).await.unwrap().is_none());
+        }
+        gains
+    })
+    .await;
+    let rate_queries = queries
+        .iter()
+        .filter(|sql| sql.contains("exchange_rates"))
+        .count();
+
+    assert_eq!(
+        1, rate_queries,
+        "four disposals with no rate cost one query, not five"
+    );
+    assert_eq!(vec![true; 4], gains);
+}
+
+/// Sure: test/models/trade_test.rb: "a disposal whose pair the preload did not ask about still takes its lookup"
+#[tokio::test]
+async fn a_disposal_whose_pair_the_preload_did_not_ask_about_still_takes_its_lookup() {
+    let db = fixture_db().await;
+    let (account, security) = cross_currency_account(&db).await;
+    rate(&db, "EUR", "GBP", d(10), dec!(0.8)).await;
+    holding_with_basis(
+        &db,
+        account,
+        security,
+        d(10),
+        dec!(5),
+        dec!(150),
+        dec!(750),
+        "GBP",
+        Some(dec!(100)),
+    )
+    .await;
+    let entry = book(
+        &db,
+        account,
+        security,
+        dec!(-2),
+        10,
+        dec!(150),
+        "EUR",
+        dec!(0),
+    )
+    .await;
+    let mut trades = vec![record(&db, entry).await];
+
+    feat_investments::trade::preload_exchange_rates(&db, &mut trades)
+        .await
+        .unwrap();
+
+    let gain = trades[0]
+        .realized_gain_loss(&db)
+        .await
+        .unwrap()
+        .unwrap()
+        .value()
+        .amount();
+    assert_eq!(dec!(40), gain);
+}

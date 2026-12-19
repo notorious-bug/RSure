@@ -56,6 +56,7 @@ fn water_bill() -> RecurringTransaction {
         category_id: None,
         created_at: stamp(),
         currency: "USD".to_owned(),
+        declared_on: None,
         dedup_scope: "5".to_owned(),
         destination_account_id: None,
         end_after_count: None,

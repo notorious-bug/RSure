@@ -23,4 +23,6 @@ pub struct HoldingData {
     pub amount: Decimal,
     pub cost_basis: Option<Decimal>,
     pub cost_basis_unknown: bool,
+    /// True when the calculator priced the holding at 1:1 for want of an exchange rate.
+    pub price_at_parity: bool,
 }

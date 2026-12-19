@@ -51,6 +51,15 @@ impl Change {
     }
 }
 
+/// Sure's `EarlyInterest`: the part of the open period's charge one payment paid before its due
+/// date.
+#[derive(Debug, Clone, Copy)]
+struct EarlyInterest {
+    date: NaiveDate,
+    amount: Decimal,
+    principal_only: bool,
+}
+
 /// The per-date changes of a replayed loan, keyed by ledger date.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PrincipalPayments {
@@ -122,6 +131,8 @@ struct State {
     period_start: NaiveDate,
     period_principal: Decimal,
     payment_index: usize,
+    /// What payments before the due date paid of the open period's charge.
+    early_interest: Vec<EarlyInterest>,
 }
 
 /// The entries that a linked transfer touches: `Transfer` rows whose inflow or outflow is the
@@ -201,6 +212,7 @@ fn build_changes(
         period_start: anchor.date,
         period_principal: opening_balance,
         payment_index: 0,
+        early_interest: Vec::new(),
     };
 
     let mut changes = BTreeMap::new();
@@ -215,20 +227,17 @@ fn build_changes(
         }
 
         let transactions = replay.transactions_on(date);
-        let change = if transactions.is_empty() {
-            None
-        } else {
-            Some(replay.process_transactions(&mut state, date, &transactions))
-        };
+        if !transactions.is_empty() {
+            let change = replay.process_transactions(&mut state, date, &transactions);
+            changes.insert(date, change);
+        }
 
         if let Some(valuation) = replay.valuation_on(date) {
-            replay.apply_valuation(&mut state, date, valuation.amount);
+            replay.apply_valuation(&mut state, date, valuation.amount, &mut changes);
             // A valuation-only day still needs an entry so callers can see the reset. A payment on
             // the same day keeps its own change: the valuation resets the balance, but the payment
             // still happened.
-            changes.insert(date, change.unwrap_or_else(Change::zero));
-        } else if let Some(change) = change {
-            changes.insert(date, change);
+            changes.entry(date).or_insert_with(Change::zero);
         }
 
         if replay.due_date(&state, date) {
@@ -338,6 +347,7 @@ impl<'a> Replay<'a> {
         }
         state.carried_interest += state.period_interest.unwrap_or(Decimal::ZERO);
         state.period_interest = None;
+        state.early_interest.clear();
         state.period_start = date;
         state.period_principal = state.principal;
         state.payment_index += 1;
@@ -393,7 +403,7 @@ impl<'a> Replay<'a> {
 
             // The borrower records the instalment's interest separately. Count it once; it never
             // reduces principal again.
-            interest_paid += principal_only_interest(state);
+            interest_paid += self.track_early_interest(state, date, true, principal_only_interest);
         }
 
         let full_amount = round(
@@ -406,7 +416,9 @@ impl<'a> Replay<'a> {
         );
 
         if full_amount > Decimal::ZERO {
-            let paid_interest = self.apply_interest(state, full_amount);
+            let paid_interest = self.track_early_interest(state, date, false, |state| {
+                self.apply_interest(state, full_amount)
+            });
 
             let remaining = full_amount - paid_interest;
             let remaining = self.apply_premium(remaining, payment.as_ref());
@@ -505,10 +517,47 @@ impl<'a> Replay<'a> {
             .or_else(|| self.payments.last().cloned())
     }
 
-    fn apply_valuation(&self, state: &mut State, date: NaiveDate, amount: Decimal) {
+    /// Notes how much of the open period's charge a payment between due dates paid, so a valuation
+    /// later in that period can give back the days after it.
+    fn track_early_interest(
+        &self,
+        state: &mut State,
+        date: NaiveDate,
+        principal_only: bool,
+        pay: impl FnOnce(&mut State) -> Decimal,
+    ) -> Decimal {
+        let before = state.period_interest;
+        let paid = pay(state);
+        let Some(before) = before else {
+            return paid;
+        };
+        if self.due_date(state, date) {
+            return paid;
+        }
+        let amount = before - state.period_interest.unwrap_or(Decimal::ZERO);
+        if amount > Decimal::ZERO {
+            state.early_interest.push(EarlyInterest {
+                date,
+                amount,
+                principal_only,
+            });
+        }
+        paid
+    }
+
+    fn apply_valuation(
+        &self,
+        state: &mut State,
+        date: NaiveDate,
+        amount: Decimal,
+        changes: &mut BTreeMap<NaiveDate, Change>,
+    ) {
+        self.release_early_interest(state, date, changes);
+
         state.principal = round(amount, self.precision);
         state.carried_interest = Decimal::ZERO;
         state.period_interest = None;
+        state.early_interest.clear();
         state.period_start = date;
         state.period_principal = state.principal;
 
@@ -520,6 +569,61 @@ impl<'a> Replay<'a> {
             .is_some_and(|payment| payment.date <= date)
         {
             state.payment_index += 1;
+        }
+    }
+
+    /// A payment between due dates paid the open period's charge up to its due date. A valuation
+    /// inside that period opens a new charge from its own date, so those payments keep only the
+    /// interest for the days before it. What they paid beyond that comes off their interest, latest
+    /// first, and becomes principal unless the payment was a principal-only transfer. The valuation
+    /// resets the balance, so balances from its date on do not change.
+    fn release_early_interest(
+        &self,
+        state: &State,
+        date: NaiveDate,
+        changes: &mut BTreeMap<NaiveDate, Change>,
+    ) {
+        let Some(payment) = self.payment(state.payment_index) else {
+            return;
+        };
+        if state.early_interest.is_empty() || payment.date <= date {
+            return;
+        }
+        let annual_percentage = self
+            .rate_resolver
+            .accrual_rate_for(state.period_start)
+            .expect("an amortizable loan has a rate");
+        let factor = accrual_factor(AccrualFactorArgs {
+            annual_percentage,
+            period_start: state.period_start,
+            period_end: date,
+            day_count_convention: self.day_count,
+            full_period: false,
+        })
+        .expect("a valuation falls after its period starts");
+        let charged = round(state.period_principal * factor, self.precision);
+        let mut excess = state
+            .early_interest
+            .iter()
+            .map(|early| early.amount)
+            .sum::<Decimal>()
+            - charged;
+
+        for early in state.early_interest.iter().rev() {
+            if excess <= Decimal::ZERO {
+                break;
+            }
+            let amount = excess.min(early.amount);
+            excess -= amount;
+            let Some(change) = changes.get_mut(&early.date) else {
+                continue;
+            };
+            // A principal-only transfer paid its interest separately; only the interest it counted
+            // changes.
+            if !early.principal_only {
+                change.principal_paid += amount;
+            }
+            change.interest_paid -= amount;
         }
     }
 

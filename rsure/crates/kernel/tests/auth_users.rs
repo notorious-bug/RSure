@@ -32,7 +32,7 @@ async fn fixture_db() -> TestDb {
 fn new_user<'a>(email: &'a str) -> NewUser<'a> {
     NewUser {
         cost: 4,
-        ..NewUser::new(email, "a good password")
+        ..NewUser::new(email, "A good passw0rd!")
     }
 }
 
@@ -49,7 +49,7 @@ async fn the_first_user_of_an_installation_is_a_super_admin_in_a_new_family() {
     assert_eq!(user.email.as_deref(), Some("first@example.com"));
     assert!(Family::find(&db, user.family_id).await.unwrap().is_some());
     assert!(password::verify(
-        "a good password",
+        "A good passw0rd!",
         user.password_digest.as_deref().unwrap()
     ));
 }
@@ -149,7 +149,7 @@ async fn authenticate_by_email_finds_users_whether_the_email_is_encrypted_or_sti
 
     let legacy = users::authenticate_by_email(&db, "Bob@bobdylan.com", USER_PASSWORD).await;
     let encrypted =
-        users::authenticate_by_email(&db, "encrypted@example.com", "a good password").await;
+        users::authenticate_by_email(&db, "encrypted@example.com", "A good passw0rd!").await;
 
     assert_eq!(legacy.unwrap().unwrap().id, identify("family_admin"));
     assert!(encrypted.unwrap().is_some());
@@ -196,7 +196,7 @@ async fn sign_in_refuses_a_deactivated_user() {
 async fn reset_password_replaces_the_digest() {
     let db = fixture_db().await;
 
-    users::reset_password(&db, "bob@bobdylan.com", "a brand new password", 4)
+    users::reset_password(&db, "bob@bobdylan.com", "A brand new passw0rd!", 4)
         .await
         .unwrap();
 
@@ -207,7 +207,7 @@ async fn reset_password_replaces_the_digest() {
             .is_none()
     );
     assert!(
-        users::authenticate_by_email(&db, "bob@bobdylan.com", "a brand new password")
+        users::authenticate_by_email(&db, "bob@bobdylan.com", "A brand new passw0rd!")
             .await
             .unwrap()
             .is_some()
@@ -218,7 +218,7 @@ async fn reset_password_replaces_the_digest() {
 async fn reset_password_for_an_unknown_email_says_so() {
     let db = fixture_db().await;
 
-    let error = users::reset_password(&db, "nobody@example.com", "a brand new password", 4)
+    let error = users::reset_password(&db, "nobody@example.com", "A brand new passw0rd!", 4)
         .await
         .unwrap_err();
 

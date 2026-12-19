@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::matcher::Matcher;
 use super::occurrence_generator::{Clock, OccurrenceGenerator};
-use super::pipeline::{Pipeline, reconstruct_history};
+use super::pipeline::Pipeline;
 
 pub use super::pipeline::family_pipeline_lock_key;
 
@@ -282,7 +282,15 @@ pub async fn backfill_perform(db: &Db, args: &Value) -> anyhow::Result<()> {
         return Ok(());
     }
     let clock = clock_for(&family);
-    if !reconstruct_history(db, series.family_id, series_id, clock).await? {
+    // The day the bill was activated or declared; jobs queued without one run for today.
+    let as_of = args
+        .get("as_of")
+        .and_then(Value::as_str)
+        .and_then(|text| text.parse::<chrono::NaiveDate>().ok())
+        .unwrap_or(clock.today);
+    if !super::pipeline::reconstruct_history_as_of(db, series.family_id, series_id, clock, as_of)
+        .await?
+    {
         anyhow::bail!("family pipeline lock is held; retry");
     }
     Ok(())

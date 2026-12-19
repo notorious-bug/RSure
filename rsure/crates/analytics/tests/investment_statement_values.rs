@@ -135,10 +135,10 @@ async fn top_holdings_rolls_up_the_same_security_across_accounts() {
     let tickers: Vec<&str> = top.iter().map(|row| row.ticker()).collect();
     assert_eq!(tickers, ["AAPL", "MSFT"]);
     assert_eq!(top.iter().filter(|row| row.ticker() == "AAPL").count(), 1);
-    assert_eq!(top[0].amount_money(), Money::new(dec("5000"), "USD"));
+    assert_eq!(top[0].amount_money(), Some(Money::new(dec("5000"), "USD")));
     // Portfolio total = 5000 + 3000 + 2000 = 10000; AAPL = 50%, MSFT = 20%.
-    assert_eq!(top[0].weight, dec("50"));
-    assert_eq!(top[1].weight, dec("20"));
+    assert_eq!(top[0].weight, Some(dec("50")));
+    assert_eq!(top[1].weight, Some(dec("20")));
 }
 
 #[tokio::test]
@@ -157,7 +157,7 @@ async fn top_holdings_weight_is_percent_of_total_portfolio_including_cash() {
 
     assert_eq!(top.len(), 1);
     // 6000 / 10000 portfolio = 60% (not 100% of holdings).
-    assert_eq!(top[0].weight, dec("60"));
+    assert_eq!(top[0].weight, Some(dec("60")));
 }
 
 #[tokio::test]
@@ -180,9 +180,9 @@ async fn top_holdings_still_lists_positions_when_portfolio_value_is_stale_zero()
 
     assert_eq!(top.len(), 1);
     assert_eq!(top[0].ticker(), "AAPL");
-    assert_eq!(top[0].amount_money(), Money::new(dec("2000"), "USD"));
+    assert_eq!(top[0].amount_money(), Some(Money::new(dec("2000"), "USD")));
     // Falls back to the holdings total as the weight denominator when the portfolio is 0.
-    assert_eq!(top[0].weight, dec("100"));
+    assert_eq!(top[0].weight, Some(dec("100")));
 }
 
 #[tokio::test]
@@ -201,7 +201,7 @@ async fn top_holdings_weight_stays_within_100_when_cash_is_negative() {
     let top = s.top_holdings(1).await.unwrap();
 
     assert_eq!(top.len(), 1);
-    assert_eq!(top[0].weight, dec("100"));
+    assert_eq!(top[0].weight, Some(dec("100")));
 }
 
 #[tokio::test]
@@ -224,7 +224,7 @@ async fn top_holdings_ignores_a_negative_holding_row_when_weighting() {
 
     let tickers: Vec<&str> = top.iter().map(|row| row.ticker()).collect();
     assert_eq!(tickers, ["AAPL"]);
-    assert_eq!(top[0].weight, dec("100"));
+    assert_eq!(top[0].weight, Some(dec("100")));
 }
 
 #[tokio::test]
@@ -255,8 +255,8 @@ async fn top_holdings_ignores_a_negative_row_sharing_a_security_with_a_good_one(
 
     let tickers: Vec<&str> = top.iter().map(|row| row.ticker()).collect();
     assert_eq!(tickers, ["AAPL"]);
-    assert_eq!(top[0].amount_money(), Money::new(dec("1000"), "USD"));
-    assert_eq!(top[0].weight, dec("100"));
+    assert_eq!(top[0].amount_money(), Some(Money::new(dec("1000"), "USD")));
+    assert_eq!(top[0].weight, Some(dec("100")));
 
     // The bad row must not reach the trend either: netting it in would give current 500
     // (1000 + -500) against previous 1500.

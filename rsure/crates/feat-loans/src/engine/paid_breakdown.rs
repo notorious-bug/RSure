@@ -70,17 +70,23 @@ impl PaidBreakdown {
             },
         )
         .await?;
-        let payments = PrincipalPayments::for_loan(db, loan, cache.entries()).await?;
+        // A valuation can change the split of a payment before it, so the replay gets no entries
+        // after `as_of`.
+        let entries: Vec<_> = cache
+            .entries()
+            .iter()
+            .filter(|entry| entry.date <= as_of)
+            .cloned()
+            .collect();
+        let payments = PrincipalPayments::for_loan(db, loan, &entries).await?;
 
         let (principal, interest, estimated_interest, incomplete) = match &payments {
             Some(payments) => {
                 let mut principal = Decimal::ZERO;
                 let mut interest = Decimal::ZERO;
-                for (date, change) in payments.changes() {
-                    if *date <= as_of {
-                        principal += change.principal_paid;
-                        interest += change.interest_paid;
-                    }
+                for change in payments.changes().values() {
+                    principal += change.principal_paid;
+                    interest += change.interest_paid;
                 }
                 // Entries dropped for want of a rate understate what was paid; the balance drops the
                 // same entries, so the two figures stay consistent.

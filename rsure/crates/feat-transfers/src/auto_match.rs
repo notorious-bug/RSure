@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::{Duration, Utc};
+use chrono::{Duration, NaiveDate, Utc};
 use kernel::db::{Db, digest_lock_key, try_advisory_xact_lock_bigint};
 use kernel::jobs::{self, JobOptions};
 use rust_decimal::Decimal;
@@ -21,6 +21,10 @@ pub const AUTO_MATCH_TRANSFERS_JOB: &str = "AutoMatchTransfersJob";
 
 /// A run skipped because the family's lock is held queues one family-wide retry this long after.
 pub const AUTO_MATCH_RETRY_WAIT: Duration = Duration::seconds(60);
+
+/// A match from a date follows chains of shared legs this many steps out (two queries each) before
+/// it matches the whole history instead.
+pub const AUTO_MATCH_WINDOW_MAX_STEPS: usize = 5;
 
 /// PostgreSQL's `lock_not_available`, raised by `FOR UPDATE NOWAIT` (Sure's `LockWaitTimeout`).
 const LOCK_NOT_AVAILABLE: &str = "55P03";
@@ -49,6 +53,19 @@ pub async fn auto_match_transfers(
     db: &Db,
     family_id: Uuid,
     account_id: Option<Uuid>,
+    exchange_rate_tolerance: f64,
+) -> Result<Vec<Uuid>, AutoMatchError> {
+    auto_match_transfers_from(db, family_id, account_id, None, exchange_rate_tolerance).await
+}
+
+/// `auto_match_transfers!(on_or_after:)`: with a date, only pairs with a leg on or after it are
+/// matched (both legs then lie within the date window before it), for a sync that changed nothing
+/// earlier. Without one, the whole history is matched.
+pub async fn auto_match_transfers_from(
+    db: &Db,
+    family_id: Uuid,
+    account_id: Option<Uuid>,
+    on_or_after: Option<NaiveDate>,
     exchange_rate_tolerance: f64,
 ) -> Result<Vec<Uuid>, AutoMatchError> {
     let disabled: Option<bool> =
@@ -80,7 +97,28 @@ pub async fn auto_match_transfers(
         displace_pending_cross_currency: true,
         ..Default::default()
     };
-    let matches = candidates::transfer_match_candidates(&mut tx, family_id, &options).await?;
+    let mut matches = candidates::transfer_match_candidates(
+        &mut tx,
+        family_id,
+        &CandidateOptions {
+            on_or_after,
+            ..options.clone()
+        },
+    )
+    .await?;
+    let mut window_pairs: Option<HashSet<(Uuid, Uuid)>> = None;
+    if on_or_after.is_some() {
+        window_pairs = Some(matches.iter().map(legs_of).collect());
+        match candidates_around(&mut tx, family_id, &options, matches).await? {
+            Some(around) => matches = around,
+            None => {
+                // A chain too long to follow is matched in full instead.
+                window_pairs = None;
+                matches =
+                    candidates::transfer_match_candidates(&mut tx, family_id, &options).await?;
+            }
+        }
+    }
 
     let mut used: HashSet<Uuid> = HashSet::new();
     let mut created = Vec::new();
@@ -88,6 +126,16 @@ pub async fn auto_match_transfers(
         if used.contains(&candidate.inflow_transaction_id)
             || used.contains(&candidate.outflow_transaction_id)
         {
+            continue;
+        }
+        // A pair outside the window is not matched here, but a full match would take it ahead of
+        // the window's lower-ranked pairs, so it holds its legs.
+        if window_pairs
+            .as_ref()
+            .is_some_and(|pairs| !pairs.contains(&legs_of(&candidate)))
+        {
+            used.insert(candidate.inflow_transaction_id);
+            used.insert(candidate.outflow_transaction_id);
             continue;
         }
         let Some((transfer_id, is_new)) = find_or_create_transfer(&mut tx, &candidate).await?
@@ -101,8 +149,73 @@ pub async fn auto_match_transfers(
         used.insert(candidate.outflow_transaction_id);
     }
 
+    for transfer_id in &created {
+        if model::principal_only_loan_transfer(&mut tx, *transfer_id).await? {
+            // The balance was materialized before this match existed, and a principal-only loan
+            // replays a linked transfer as principal.
+            model::sync_accounts_later(&mut tx, *transfer_id).await?;
+        }
+    }
+
     tx.commit().await?;
     Ok(created)
+}
+
+fn legs_of(candidate: &Candidate) -> (Uuid, Uuid) {
+    (
+        candidate.inflow_transaction_id,
+        candidate.outflow_transaction_id,
+    )
+}
+
+/// `transfer_match_candidates_around`: a match from a date leaves out pairs with both legs before
+/// it. One of them can rank ahead of a pair in the window that shares a leg with it (an exact pair
+/// ahead of a cross-currency one, or a closer exact pair), and a full match would take it first.
+/// Whether it does depends in turn on the pairs sharing its other leg, so this follows shared legs
+/// until no new leg turns up and returns every pair reached, the window's own included, in the order
+/// a full match takes them. Each step costs two queries, so after [`AUTO_MATCH_WINDOW_MAX_STEPS`]
+/// it gives up and returns `None`.
+async fn candidates_around(
+    conn: &mut PgConnection,
+    family_id: Uuid,
+    options: &CandidateOptions,
+    candidates: Vec<Candidate>,
+) -> Result<Option<Vec<Candidate>>, AutoMatchError> {
+    let mut leg_ids: HashSet<Uuid> = candidates
+        .iter()
+        .flat_map(|candidate| {
+            [
+                candidate.inflow_transaction_id,
+                candidate.outflow_transaction_id,
+            ]
+        })
+        .collect();
+    if leg_ids.is_empty() {
+        return Ok(Some(candidates));
+    }
+    for _ in 0..AUTO_MATCH_WINDOW_MAX_STEPS {
+        let candidates = candidates::transfer_match_candidates(
+            conn,
+            family_id,
+            &CandidateOptions {
+                transaction_ids: Some(leg_ids.iter().copied().collect()),
+                ..options.clone()
+            },
+        )
+        .await?;
+        let mut reached = leg_ids.clone();
+        reached.extend(candidates.iter().flat_map(|candidate| {
+            [
+                candidate.inflow_transaction_id,
+                candidate.outflow_transaction_id,
+            ]
+        }));
+        if reached.len() == leg_ids.len() {
+            return Ok(Some(candidates));
+        }
+        leg_ids = reached;
+    }
+    Ok(None)
 }
 
 /// Queues one family-wide run after the skipped one. The pending job's unique key stands in for

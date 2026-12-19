@@ -401,6 +401,7 @@ fn blank_series(family_id: Uuid, today: NaiveDate, now: NaiveDateTime) -> Recurr
         category_id: None,
         created_at: now,
         currency: "USD".to_owned(),
+        declared_on: None,
         dedup_scope: String::new(),
         destination_account_id: None,
         end_after_count: None,
@@ -539,7 +540,8 @@ async fn update_row(conn: &mut PgConnection, row: &RecurringTransaction) -> sqlx
             next_expected_date = $29, notes = $30, notify_days_before = $31, \
             occurrence_count = $32, overdue_grace_days = $33, payment_url = $34, \
             renews_on = $35, replaced_by_id = $36, status = $37, trial_ends_on = $38, \
-            upcoming_window_days = $39, updated_at = $40, weekend_adjust = $41 \
+            upcoming_window_days = $39, updated_at = $40, weekend_adjust = $41, \
+            declared_on = $42 \
          WHERE id = $1",
     )
     .bind(row.id)
@@ -583,6 +585,7 @@ async fn update_row(conn: &mut PgConnection, row: &RecurringTransaction) -> sqlx
     .bind(row.upcoming_window_days)
     .bind(row.updated_at)
     .bind(row.weekend_adjust)
+    .bind(row.declared_on)
     .execute(conn)
     .await?;
     Ok(())
@@ -607,11 +610,14 @@ pub async fn create(
         return Err(SeriesError::Invalid(errors));
     }
 
+    record_declaration_day(row, clock);
     let mut tx = db.begin().await?;
     insert_series(&mut tx, row).await?;
     insert_rules(&mut tx, rules).await?;
     tx.commit().await?;
 
+    // Queued ahead of generation, so a generation failure still leaves the history to come.
+    reconstruct_history_on_declaration(db, row, clock).await;
     let mut conn = db.acquire().await?;
     after_create(&mut conn, row, rules, clock).await?;
     Ok(())
@@ -733,6 +739,10 @@ pub async fn activate(
     let row = update(db, clock, id, |row| row.status = RecurringStatus::Active).await?;
     if previous.status == RecurringStatus::Suggested {
         reconstruct_history_on_activation(db, row.family_id, id, clock).await;
+    } else if previous.status == RecurringStatus::Inactive && row.declared_on.is_some() {
+        // A declared bill paused before its history job ran was skipped by the job; resuming
+        // queues it again. The backfill is re-runnable.
+        reconstruct_history_on_declaration(db, &row, clock).await;
     }
     Ok(row)
 }
@@ -769,11 +779,42 @@ pub async fn reconstruct_history_on_activation(
     let queued = kernel::jobs::enqueue(
         db,
         super::jobs::BACKFILL_RECURRING_HISTORY_JOB,
-        &serde_json::json!({ "series_id": series_id }),
+        &serde_json::json!({ "series_id": series_id, "as_of": clock.today.to_string() }),
     )
     .await;
     if let Err(error) = queued {
         tracing::error!(%error, %series_id, "queueing the recurring history backfill failed");
+    }
+}
+
+/// `before_create :record_declaration_day`: a bill created already active is a declaration, and
+/// `declared_on` lets every backfill prune what the schedule placed before the bill existed. A
+/// confirmed detection is not a declaration: its past was observed.
+pub fn record_declaration_day(row: &mut RecurringTransaction, clock: Clock) {
+    if row.status == RecurringStatus::Active && row.declared_on.is_none() {
+        row.declared_on = Some(clock.today);
+    }
+}
+
+/// `reconstruct_history_on_declaration`: always through the job, as of the declaration day. If the
+/// queue fails the history is rebuilt in the request instead.
+pub async fn reconstruct_history_on_declaration(db: &Db, row: &RecurringTransaction, clock: Clock) {
+    if row.status != RecurringStatus::Active {
+        return;
+    }
+    let queued = kernel::jobs::enqueue(
+        db,
+        super::jobs::BACKFILL_RECURRING_HISTORY_JOB,
+        &serde_json::json!({ "series_id": row.id, "as_of": clock.today.to_string() }),
+    )
+    .await;
+    if let Err(error) = queued {
+        tracing::error!(%error, series_id = %row.id, "queueing the recurring history backfill failed");
+        if let Err(error) =
+            super::pipeline::reconstruct_history(db, row.family_id, row.id, clock).await
+        {
+            tracing::error!(%error, series_id = %row.id, "reconstructing a declared history failed");
+        }
     }
 }
 

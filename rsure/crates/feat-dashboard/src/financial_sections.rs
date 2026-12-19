@@ -156,8 +156,8 @@ async fn investments_payload(
             "ticker": ticker,
             "name": name,
             "initials": if ticker.is_empty() { "—".to_owned() } else { ticker.chars().take(2).collect::<String>() },
-            "value": holding.amount_money().format(),
-            "weight": percentage(holding.weight, 1),
+            "value": ui::holding_value::render(holding.amount.as_ref(), holding.unvalued_positions, ui::holding_value::NOTE_CLASS).0,
+            "weight": ui::holding_value::weight_text(holding.weight, |weight| percentage(weight, 1)),
             "return_percent": holding.trend.map(|trend| trend.percent_formatted()),
             "return_color": holding.trend.map(|trend| trend.color()),
         })

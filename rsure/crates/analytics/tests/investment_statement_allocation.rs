@@ -127,14 +127,14 @@ async fn allocation_rolls_up_duplicate_securities_and_weights_sum_to_100() {
     assert_eq!(allocation.len(), 3);
     assert_eq!(tickers(&allocation), ["MSFT", "AAPL", "CASH"]);
     let aapl_row = allocation.iter().find(|a| a.ticker() == "AAPL").unwrap();
-    assert_eq!(aapl_row.amount_money().amount(), dec("1500"));
-    assert_near(allocation[0].weight, "40", "0.01", "MSFT weight");
+    assert_eq!(aapl_row.amount_money().unwrap().amount(), dec("1500"));
+    assert_near(allocation[0].weight.unwrap(), "40", "0.01", "MSFT weight");
     assert!(allocation.last().unwrap().is_cash());
     assert_eq!(
-        allocation.last().unwrap().amount_money().amount(),
+        allocation.last().unwrap().amount_money().unwrap().amount(),
         dec("1500")
     );
-    let total: Decimal = allocation.iter().map(|a| a.weight).sum();
+    let total: Decimal = allocation.iter().map(|a| a.weight.unwrap()).sum();
     assert_near(total, "100", "0.01", "weights");
 }
 
@@ -154,11 +154,11 @@ async fn top_holdings_and_allocation_report_the_same_weight_for_a_security() {
         .unwrap()
         .weight;
 
-    assert_near(top_weight, "60", "0.01", "top weight");
+    assert_near(top_weight.unwrap(), "60", "0.01", "top weight");
     assert_eq!(top_weight, allocation_weight);
     assert_eq!(tickers(&allocation), ["VOO", "CASH"]);
     let cash = allocation.last().unwrap();
-    assert_near(cash.weight, "40", "0.01", "cash weight");
+    assert_near(cash.weight.unwrap(), "40", "0.01", "cash weight");
     assert_eq!(cash.name(), cash_label());
     assert!(cash.security.is_none());
     assert!(cash.trend.is_none());
@@ -175,7 +175,7 @@ async fn allocation_omits_the_cash_row_when_account_balances_are_a_stale_zero() 
     let allocation = s.allocation().await.unwrap();
 
     assert_eq!(tickers(&allocation), ["AAPL"]);
-    assert_near(allocation[0].weight, "100", "0.01", "weight");
+    assert_near(allocation[0].weight.unwrap(), "100", "0.01", "weight");
 }
 
 // A margin balance or an unsettled buy puts portfolio value (960) below the holdings (1000): the
@@ -196,7 +196,7 @@ async fn allocation_shows_no_cash_row_when_cash_is_negative() {
         ["VOO"],
         "negative cash must not produce a cash row"
     );
-    assert_near(allocation[0].weight, "100", "0.01", "weight");
+    assert_near(allocation[0].weight.unwrap(), "100", "0.01", "weight");
 }
 
 // A portfolio of cash alone is all cash, as every other grouping reports it, rather than an empty
@@ -211,7 +211,13 @@ async fn allocation_of_a_portfolio_holding_only_cash_is_one_cash_row() {
 
     let rows: Vec<(&str, Decimal, Decimal)> = allocation
         .iter()
-        .map(|row| (row.ticker(), row.amount_money().amount(), row.weight))
+        .map(|row| {
+            (
+                row.ticker(),
+                row.amount_money().unwrap().amount(),
+                row.weight.unwrap(),
+            )
+        })
         .collect();
     assert_eq!(rows, [("CASH", dec("2000"), dec("100"))]);
     let by_class: Vec<Decimal> = by(&s, "asset_class")
@@ -221,7 +227,7 @@ async fn allocation_of_a_portfolio_holding_only_cash_is_one_cash_row() {
         .collect();
     let allocated: Vec<Decimal> = allocation
         .iter()
-        .map(|x| x.amount_money().amount())
+        .map(|x| x.amount_money().unwrap().amount())
         .collect();
     assert_eq!(by_class, allocated);
 }
@@ -252,8 +258,8 @@ async fn top_holdings_reports_the_same_rows_to_its_callers_whatever_allocation_a
                 row.security.as_ref().map(|s| s.id),
                 row.ticker(),
                 row.security.as_ref().unwrap().display_name(),
-                row.amount_money().amount(),
-                row.weight,
+                row.amount_money().unwrap().amount(),
+                row.weight.unwrap(),
             )
         })
         .collect();
@@ -276,14 +282,14 @@ async fn top_holdings_reports_the_same_rows_to_its_callers_whatever_allocation_a
             ),
         ]
     );
-    let top_weights: Vec<Decimal> = top.iter().map(|row| row.weight).collect();
+    let top_weights: Vec<Decimal> = top.iter().map(|row| row.weight.unwrap()).collect();
     let allocation_weights: Vec<Decimal> = s
         .allocation()
         .await
         .unwrap()
         .iter()
         .take(2)
-        .map(|row| row.weight)
+        .map(|row| row.weight.unwrap())
         .collect();
     assert_eq!(
         top_weights, allocation_weights,
@@ -314,12 +320,12 @@ async fn allocation_weights_sum_to_100_with_mixed_currencies() {
     let allocation = s.allocation().await.unwrap();
 
     assert_eq!(allocation.len(), 2);
-    let total: Decimal = allocation.iter().map(|a| a.weight).sum();
+    let total: Decimal = allocation.iter().map(|a| a.weight.unwrap()).sum();
     assert_near(total, "100", "0.01", "weights");
     assert!(
         allocation
             .iter()
-            .all(|a| a.amount_money().currency().iso_code == "USD"),
+            .all(|a| a.amount_money().unwrap().currency().iso_code == "USD"),
         "every row is labeled in family currency"
     );
 }
@@ -1072,7 +1078,10 @@ async fn a_coherent_portfolio_is_unchanged() {
         [("USD".to_string(), dec("3500"), dec("100"))]
     );
     let top_rows = s.top_holdings(5).await.unwrap();
-    let top: Vec<(&str, Decimal)> = top_rows.iter().map(|h| (h.ticker(), h.weight)).collect();
+    let top: Vec<(&str, Decimal)> = top_rows
+        .iter()
+        .map(|h| (h.ticker(), h.weight.unwrap()))
+        .collect();
     assert_eq!(top, [("STK646", dec("34.29")), ("BND646", dec("22.86"))]);
     assert_every_grouping_and_level_sums_to(&s, "3500").await;
 }
@@ -1117,8 +1126,8 @@ async fn top_holdings_and_allocation_share_the_denominator_in_the_mixed_case() {
         .cloned()
         .unwrap();
 
-    assert_near(top.weight, "40", "0.001", "top weight");
-    assert_eq!(top.weight, allocated.weight);
+    assert_near(top.weight.unwrap(), "40", "0.001", "top weight");
+    assert_eq!(top.weight, Some(allocated.weight));
 }
 
 // Each grouping must answer from its own column: one security with all four columns set.
