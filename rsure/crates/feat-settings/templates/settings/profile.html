@@ -5,6 +5,8 @@
   </div>
   <form action="/users/{{ user_id }}" method="post" class="space-y-4">
     <input type="hidden" name="_method" value="patch"><input type="hidden" name="authenticity_token" value="{{ csrf_token }}">
+    <label class="block text-sm">{{ email_field_label }}<input class="mt-1 block w-full rounded-lg border border-primary bg-container px-3 py-2" name="user[email]" type="email" value="{{ email }}" autocomplete="email"></label>
+    {% if let Some(notice) = pending_email_notice %}<p class="text-sm text-secondary">{{ notice|safe }}</p>{% endif %}
     <label class="block text-sm">{{ first_name_label }}<input class="mt-1 block w-full rounded-lg border border-primary bg-container px-3 py-2" name="user[first_name]" value="{{ first_name }}"></label>
     <label class="block text-sm">{{ last_name_label }}<input class="mt-1 block w-full rounded-lg border border-primary bg-container px-3 py-2" name="user[last_name]" value="{{ last_name }}"></label>
     <button class="rounded-lg bg-primary px-4 py-2 text-on-primary">{{ save }}</button>

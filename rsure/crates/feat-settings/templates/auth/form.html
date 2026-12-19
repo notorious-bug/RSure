@@ -17,6 +17,7 @@
     <label class="block text-sm text-primary">{{ email_label }}<input class="mt-1 block w-full rounded-lg border border-primary bg-container px-3 py-2 text-primary" name="email" type="email" autocomplete="email" placeholder="{{ email_placeholder }}" value="{{ email_value }}" required></label>
     <label class="block text-sm text-primary">{{ password_label }}<input class="mt-1 block w-full rounded-lg border border-primary bg-container px-3 py-2 text-primary" name="password" type="password" autocomplete="current-password" placeholder="{{ password_placeholder }}" required></label>
     {{ button_html|safe }}
+    {% if let Some(label) = forgot_password %}<a class="block text-center text-sm font-medium text-primary hover:underline transition" href="/password_reset/new">{{ label }}</a>{% endif %}
   </form>
   {% endif %}
 </main>
