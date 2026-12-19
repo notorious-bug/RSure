@@ -16,6 +16,7 @@ pub mod hooks;
 pub mod i18n;
 pub mod jobs;
 pub mod localize;
+pub mod mail;
 pub mod models;
 pub mod money;
 pub mod name_sort_key;

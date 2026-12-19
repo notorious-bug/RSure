@@ -5,6 +5,7 @@ mod current_user;
 pub mod flash;
 pub mod password;
 pub mod throttle;
+pub mod tokens;
 pub mod users;
 
 pub use current_user::{

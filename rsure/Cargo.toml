@@ -46,6 +46,7 @@ flate2 = "1"
 futures = "0.3"
 hmac = "0.13"
 http-body-util = "0.1"
+lettre = { version = "0.11", default-features = false, features = ["builder", "hostname", "smtp-transport", "tokio1", "tokio1-rustls", "ring", "webpki-roots"] }
 insta = "1"
 pbkdf2 = "0.13"
 quick-xml = "0.42"
