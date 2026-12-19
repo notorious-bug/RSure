@@ -60,6 +60,7 @@ mod tests {
                 family_currency: true,
                 kind: "standard".into(),
                 trade: false,
+                pending: false,
             })
             .collect();
         let period = Period::custom(start, end).unwrap();

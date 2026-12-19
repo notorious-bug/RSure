@@ -534,3 +534,45 @@ async fn tag_filter_leaves_trades_out_of_the_breakdown() {
     assert!(group.category.is_uncategorized());
     assert_eq!(group.total, Decimal::from(42));
 }
+
+#[tokio::test]
+async fn biggest_expenses_leave_out_pending_and_future_dated_transactions() {
+    let world = world().await;
+    let account = world.account("Checking", "Depository", "USD", 5000).await;
+    world.transaction(txn(account, 10).date(date(3, 5))).await;
+    world
+        .transaction(
+            txn(account, 20)
+                .date(date(3, 5))
+                .extra(serde_json::json!({ "simplefin": { "pending": true } })),
+        )
+        .await;
+    world
+        .transaction(
+            txn(account, 30)
+                .date(date(3, 5))
+                .extra(serde_json::json!({ "simplefin": { "pending": false } })),
+        )
+        .await;
+    world.transaction(txn(account, 40).date(date(3, 20))).await;
+    world.transaction(txn(account, 50).date(date(3, 10))).await;
+
+    let report = ReportTransactions::load(
+        &statement(&world).await,
+        &period(),
+        &TransactionFilters::default(),
+        BreakdownSort::Amount,
+        SortDirection::Desc,
+        10,
+    )
+    .await
+    .unwrap();
+
+    let mut amounts: Vec<Decimal> = report.biggest_expenses.iter().map(|r| r.amount).collect();
+    amounts.sort();
+    assert_eq!(
+        amounts,
+        vec![Decimal::from(10), Decimal::from(30), Decimal::from(50)],
+        "a pending row and a future-dated one are left out; one dated today stays"
+    );
+}

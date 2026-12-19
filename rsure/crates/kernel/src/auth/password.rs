@@ -13,8 +13,49 @@ pub enum PasswordError {
     TooShort,
     #[error("is too long (maximum is {MAX_BYTES} bytes)")]
     TooLong,
+    #[error("must include both uppercase and lowercase letters")]
+    MissingCase,
+    #[error("must include at least one number")]
+    MissingNumber,
+    #[error("must include at least one special character")]
+    MissingSpecial,
     #[error("could not be hashed")]
     Hash,
+}
+
+/// `PasswordPolicy::SPECIAL_CHARACTERS`.
+const SPECIAL_CHARACTERS: &str = "!@#$%^&*(),.?\":{}|<>";
+
+/// `PasswordPolicy.unmet_requirements`, less the length rules `digest_with_cost` already applies:
+/// the complexity rules Sure's `User` checks whenever a new password is assigned, in display order.
+pub fn unmet_complexity(password: &str) -> Vec<PasswordError> {
+    let mut unmet = Vec::new();
+    if !(password.chars().any(|c| c.is_ascii_uppercase())
+        && password.chars().any(|c| c.is_ascii_lowercase()))
+    {
+        unmet.push(PasswordError::MissingCase);
+    }
+    if !password.chars().any(|c| c.is_ascii_digit()) {
+        unmet.push(PasswordError::MissingNumber);
+    }
+    if !password.chars().any(|c| SPECIAL_CHARACTERS.contains(c)) {
+        unmet.push(PasswordError::MissingSpecial);
+    }
+    unmet
+}
+
+/// Refuses a new password the policy rejects, with the first unmet rule.
+pub fn check_policy(password: &str) -> Result<(), PasswordError> {
+    if password.chars().count() < MIN_LENGTH {
+        return Err(PasswordError::TooShort);
+    }
+    if password.len() > MAX_BYTES {
+        return Err(PasswordError::TooLong);
+    }
+    match unmet_complexity(password).into_iter().next() {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }
 
 pub fn digest(password: &str) -> Result<String, PasswordError> {

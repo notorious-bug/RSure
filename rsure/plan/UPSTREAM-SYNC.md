@@ -147,3 +147,19 @@ None blocking. Still to confirm when Step D starts: whether password rules (4.10
 ## 10. Where the rule should live
 
 The standing rule is written in section 0 only. Putting it where every future agent reads it (`rsure/plan/README.md` or `AGENTS.md`) is a repo change, so it waits for your go-ahead.
+
+## 10. Execution log: Rust ports done and deliberately skipped (PR "Port upstream holdings changes to Rust")
+
+Ported with tests: holdings lot book, cost-basis lock columns, price parity carry, remap merge rules, FIFO lot rates; balances (1:1 parity flag, trade-built holdings fallback, chart carried-forward starts, missing currencies, linked-investment history trimming); loans (early-interest release on a mid-period valuation, as-of replay in the paid breakdown, loan-to-value on the leverage card, container-query layout); transfers (auto-match from a sync's window start, chain following, tie-break order, category check on confirmed routes, principal-only loan re-sync on match and unlink); recurring bills (merchant-named matching, rejection on unlink, `declared_on`, as-of backfill and prune, job `as_of`); reports (biggest expenses leave out pending and future-dated rows); password complexity on create and reset.
+
+Deliberately skipped, because the Rust side has no counterpart or the consumer is still in the backlog:
+
+- `Trade::CreateForm` transactional security resolution and the `security_required` error (Rust creates securities outside the entry transaction).
+- `Holding.preload_avg_costs(open_lots:)`, `Trade.preload_realized_gains` and the lot-disposal batch preload (performance-only).
+- The balance loan-principal replay fallback and scoped (`security_ids`) fallback runs (the Rust balance calculator and holdings hook have no counterpart).
+- `parity.rs` comparison of `holdings_valued_at_parity`.
+- `IncomeStatement` `account_ids`, `excluding_kinds`, `period` and `reportable_currencies` options: their consumers are the retirement plan and the dashboard money-flow bars, neither ported yet.
+- Dashboard net cash line and its account picker, and the "unavailable" weight and value display for unvalued holdings: need a `DS` popover and `unvalued_positions` on the holdings summary; pick up with the portfolio work.
+- `AUTO_MATCH_WINDOW_MAX_STEPS` override test (Ruby redefines a constant), and the importer's `restoring_from_export` flag (no data importer in Rust).
+- `Account::Syncer#apply_provider_balance_overrides` visibility (IBKR only).
+- Tag write race retry (Rails association specific); the Rust inserts now use `ON CONFLICT DO NOTHING`.

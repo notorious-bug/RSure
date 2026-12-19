@@ -416,7 +416,8 @@ impl Creator {
             for tag in &resolved {
                 sqlx::query(
                     "INSERT INTO taggings (tag_id, taggable_type, taggable_id, created_at, updated_at) \
-                     VALUES ($1, 'Transaction', $2, $3, $3)",
+                     VALUES ($1, 'Transaction', $2, $3, $3) \
+                     ON CONFLICT DO NOTHING",
                 )
                 .bind(tag)
                 .bind(transaction)

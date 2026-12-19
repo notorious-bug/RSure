@@ -59,3 +59,24 @@ const RSURE_DIGEST: &str = "$2a$04$q6SaAiDki7I5jmfRYNyiWeaTz.pYr/VP0/sVg0svBPjKz
 fn verifies_a_digest_that_rails_accepted() {
     assert!(password::verify(USER_PASSWORD, RSURE_DIGEST));
 }
+
+#[test]
+fn a_new_password_needs_both_cases_a_number_and_a_special_character() {
+    assert_eq!(
+        password::unmet_complexity("alllowercase"),
+        vec![
+            PasswordError::MissingCase,
+            PasswordError::MissingNumber,
+            PasswordError::MissingSpecial
+        ]
+    );
+    assert_eq!(
+        password::unmet_complexity("Mixed1Case"),
+        vec![PasswordError::MissingSpecial]
+    );
+    assert!(password::check_policy("Str0ng-passw0rd!").is_ok());
+    assert_eq!(
+        password::check_policy("Sh0rt!"),
+        Err(PasswordError::TooShort)
+    );
+}
