@@ -601,3 +601,69 @@ async fn materializes_reconciliation_waypoints_dated_before_the_opening_anchor()
         &w.classification(id).await,
     );
 }
+
+// holdings valued at 1:1
+
+async fn parity_of_reverse(
+    w: &World,
+    account: Uuid,
+) -> std::collections::BTreeMap<NaiveDate, bool> {
+    reverse(w, account)
+        .await
+        .balances
+        .iter()
+        .map(|b| (b.date, b.holdings_valued_at_parity))
+        .collect()
+}
+
+fn eur_today() -> HoldingSpec {
+    HoldingSpec {
+        currency: Some("EUR"),
+        ..holding(today(), "EURC", 1, 100, 100)
+    }
+}
+
+#[tokio::test]
+async fn cash_derived_from_a_1_1_current_anchor_stays_marked_until_a_reconciliation_resets_it() {
+    let w = world().await;
+    let id = account(
+        &w,
+        "Investment",
+        1000,
+        900,
+        vec![
+            current_anchor(today(), 1000),
+            reconciliation(days_ago(2), 1000),
+        ],
+        vec![eur_today()],
+    )
+    .await;
+
+    let parity = parity_of_reverse(&w, id).await;
+
+    assert_eq!(Some(&true), parity.get(&today()));
+    assert_eq!(Some(&true), parity.get(&days_ago(1)));
+    assert_eq!(Some(&false), parity.get(&days_ago(2)));
+}
+
+#[tokio::test]
+async fn the_opening_boundary_day_keeps_the_mark_of_the_cash_carried_back_to_it() {
+    let w = world().await;
+    let id = account(
+        &w,
+        "Investment",
+        1000,
+        900,
+        vec![
+            current_anchor(today(), 1000),
+            opening_anchor(days_ago(2), 1000),
+        ],
+        vec![eur_today()],
+    )
+    .await;
+
+    let parity = parity_of_reverse(&w, id).await;
+
+    assert_eq!(Some(&true), parity.get(&days_ago(1)));
+    assert_eq!(Some(&false), parity.get(&days_ago(2)));
+}

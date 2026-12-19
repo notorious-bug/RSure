@@ -59,6 +59,7 @@ pub async fn create_user(
     if email.is_empty() {
         return Err(CreateUserError::BlankEmail);
     }
+    password::check_policy(new.password)?;
     let digest = password::digest_with_cost(new.password, new.cost)?;
 
     let mut tx = db.begin().await?;
@@ -103,6 +104,7 @@ pub async fn reset_password(
     new_password: &str,
     cost: u32,
 ) -> Result<(), CreateUserError> {
+    password::check_policy(new_password)?;
     let digest = password::digest_with_cost(new_password, cost)?;
     let user = User::find_by_email(db, email)
         .await?

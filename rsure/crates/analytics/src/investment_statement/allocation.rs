@@ -144,7 +144,7 @@ fn by_security(ctx: &Ctx) -> Vec<AllocationSegment> {
             (
                 group.security.id.to_string(),
                 group.security.display_name().to_string(),
-                group.value,
+                group.value.unwrap_or_default(),
             )
         })
         .collect();
@@ -342,23 +342,22 @@ fn holdings_within(
 
 impl InvestmentStatement {
     /// `allocation`: each security rolled up across accounts, weighted on the denominator every grouping
-    /// shares, then the account cash row when it is positive. Empty when the denominator is zero.
+    /// shares, then the account cash row when it is positive.
     pub async fn allocation(&self) -> sqlx::Result<Vec<HoldingAllocation>> {
         let ctx = self.ctx().await?;
         let rolled = ctx.holdings_rolled_up_by_security();
-        let holdings_total: Decimal = rolled.iter().map(|group| group.value).sum();
-        let total = ctx.weight_denominator(holdings_total);
-        if total.is_zero() {
-            return Ok(Vec::new());
-        }
+        let total = ctx.weight_denominator(Ctx::rolled_total(&rolled));
 
         let mut rows: Vec<HoldingAllocation> = rolled
             .iter()
             .map(|group| HoldingAllocation {
                 security: Some(group.security.clone()),
-                amount: Money::new(group.value, ctx.family_currency()),
-                weight: round(group.value / total * Decimal::from(100), 2),
-                trend: ctx.combined_holding_trend(&group.positions),
+                amount: group
+                    .value
+                    .map(|value| Money::new(value, ctx.family_currency())),
+                weight: ctx.weight_of(group.value, total),
+                trend: ctx.combined_holding_trend(&ctx.priced(&group.positions)),
+                unvalued_positions: group.positions.len() - ctx.valued(&group.positions).len(),
             })
             .collect();
 
@@ -366,9 +365,10 @@ impl InvestmentStatement {
         if cash > Decimal::ZERO {
             rows.push(HoldingAllocation {
                 security: None,
-                amount: Money::new(cash, ctx.family_currency()),
-                weight: round(cash / total * Decimal::from(100), 2),
+                amount: Some(Money::new(cash, ctx.family_currency())),
+                weight: ctx.weight_of(Some(cash), total),
                 trend: None,
+                unvalued_positions: 0,
             });
         }
         Ok(rows)

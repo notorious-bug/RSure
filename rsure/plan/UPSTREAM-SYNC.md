@@ -147,3 +147,44 @@ None blocking. Still to confirm when Step D starts: whether password rules (4.10
 ## 10. Where the rule should live
 
 The standing rule is written in section 0 only. Putting it where every future agent reads it (`rsure/plan/README.md` or `AGENTS.md`) is a repo change, so it waits for your go-ahead.
+
+## 10. Execution log: Rust ports done and deliberately skipped (PR "Port upstream holdings changes to Rust")
+
+Ported with tests: holdings lot book, cost-basis lock columns, price parity carry, remap merge rules, FIFO lot rates; balances (1:1 parity flag, trade-built holdings fallback, chart carried-forward starts, missing currencies, linked-investment history trimming); loans (early-interest release on a mid-period valuation, as-of replay in the paid breakdown, loan-to-value on the leverage card, container-query layout); transfers (auto-match from a sync's window start, chain following, tie-break order, category check on confirmed routes, principal-only loan re-sync on match and unlink); recurring bills (merchant-named matching, rejection on unlink, `declared_on`, as-of backfill and prune, job `as_of`); reports (biggest expenses leave out pending and future-dated rows); password complexity on create and reset.
+
+Deliberately skipped, because the Rust side has no counterpart or the consumer is still in the backlog:
+
+- `Trade::CreateForm` transactional security resolution and the `security_required` error (Rust creates securities outside the entry transaction).
+- `Holding.preload_avg_costs(open_lots:)`, `Trade.preload_realized_gains` and the lot-disposal batch preload (performance-only).
+- The balance loan-principal replay fallback and scoped (`security_ids`) fallback runs (the Rust balance calculator and holdings hook have no counterpart).
+- `parity.rs` comparison of `holdings_valued_at_parity`.
+- `IncomeStatement` `account_ids`, `excluding_kinds`, `period` and `reportable_currencies` options: their consumers are the retirement plan and the dashboard money-flow bars, neither ported yet.
+- Dashboard net cash line and its account picker, and the "unavailable" weight and value display for unvalued holdings: need a `DS` popover and `unvalued_positions` on the holdings summary; pick up with the portfolio work.
+- `AUTO_MATCH_WINDOW_MAX_STEPS` override test (Ruby redefines a constant), and the importer's `restoring_from_export` flag (no data importer in Rust).
+- `Account::Syncer#apply_provider_balance_overrides` visibility (IBKR only).
+- Tag write race retry (Rails association specific); the Rust inserts now use `ON CONFLICT DO NOTHING`.
+
+### 10.1 Credit cards
+
+Ported with tests: statement cycle with uploaded statements (close-date tolerance, printed closing balances, due offset after close), daily-rate interest on a configurable day-count basis (actual/365 or actual/360), residual interest, grace period and statement gap, intro APR and its expiry, credit limit and utilisation, minimum payment (bank-reported, percentage with floor, shortfall warning), next-statement forecast, interest awaiting sync for linked cards, and the account form fields with Sure's validation messages and intro-rate normalisation. The overview tab shows the new cards and lines.
+
+Deliberately skipped:
+
+- Per-request memoisation of statement lookups (performance-only, and its Ruby count tests).
+- Upstream's Plaid processor changes: Plaid sync is not ported. The Rust code reads the `data_enrichments` minimum-payment rows and Plaid links when they exist.
+- A few Ruby test variants (cancelled or long-running syncs, some forecast and 60-day-offset paid variants); the covered behaviour has Rust equivalents.
+- The linked-card fallback date for the current anchor uses the `as_of` date instead of the real today.
+
+### 10.2 Portfolio, investment statement and performance
+
+Ported with tests: the flow classifier options (excluded rows, per-account cut-off dates, strict leg pairing, cash-settled trades, split children, earliest-transfer selection), `Portfolio::ReturnScope`, `Portfolio::RealizedGains` (in `feat-investments`, because it reads trades), the `DailyReturns` series (the upstream SQL is carried over verbatim as templates), `Drivers`, `Income`, `Performance` (time-weighted, money-weighted, annualised, volatility, drawdown, index series), and the investment statement rework: positions with no exchange rate are listed without a family value or weight and stay out of the denominator, the returns and the account's cash row; the account filter (`with_account_ids`) including the Trade Republic settlement account rule; the historical scope with disabled-account cut-offs; the value, holdings-value and gains series; `performance` and `return_scopes`; the period return with first-row opening positions, the unconvertible and unpriced account counts; net contributions including security journals; `NameSortKey` in `kernel` and its use by the holdings table, the sidebar account order and the portfolio cards.
+
+The portfolio page has the six sections (KPI row, performance, return index chart, value chart, holdings, accounts), the account filter, the period picker inside the sections frame, sort links that keep the custom range and the account, the `shared/holding_value` partial (also used by the dashboard and report top holdings), and saved section orders for the new keys.
+
+Deliberately skipped:
+
+- Every `Rails.cache` layer (the series cache keys, the performance and daily-returns caches) and the tests that pin cache keys or query counts. Each call reads the database.
+- About 165 of the Ruby `daily_returns_test.rb` cases (arrivals, departures, journal carries, parity). The engine is the same SQL; the flow convention, FX, suppression, rate-missing, split and journal basics are covered.
+- The `section_registry_test.rb` cases about query sharing and `Series` object identity.
+- The dashboard's "net cash" line and its account picker (needs a popover primitive).
+- Upstream's JavaScript chart changes: the Rust pages serve the same assets, so they arrive with the front-end step.

@@ -1,0 +1,52 @@
+<div class="flex items-center justify-between">
+  <div class="space-y-1">
+    <p class="text-sm">{{ sync.auto_sync_label }}</p>
+    <p class="text-secondary text-sm">{{ sync.auto_sync_description }}</p>
+  </div>
+
+  <form action="/settings/hosting" method="post" data-controller="auto-submit-form" data-auto-submit-form-trigger-event-value="change">
+    <input type="hidden" name="_method" value="patch">
+    <input type="hidden" name="authenticity_token" value="{{ csrf_token }}">
+    {{ sync.auto_sync_toggle|safe }}
+  </form>
+</div>
+
+<div class="flex items-center justify-between">
+  <div class="space-y-1">
+    <p class="text-sm">{{ sync.auto_sync_time_label }}</p>
+    <p class="text-secondary text-sm">{{ sync.auto_sync_time_description }}</p>
+  </div>
+
+  <form action="/settings/hosting" method="post" data-controller="auto-submit-form" data-auto-submit-form-trigger-event-value="change">
+    <input type="hidden" name="_method" value="patch">
+    <input type="hidden" name="authenticity_token" value="{{ csrf_token }}">
+    <input type="time" name="setting[auto_sync_time]" id="setting_auto_sync_time" value="{{ sync.auto_sync_time }}"{% if !sync.auto_sync_enabled %} disabled{% endif %} class="rounded-lg border border-primary px-3 py-2 text-sm bg-container text-primary w-full" data-auto-submit-form-target="auto">
+  </form>
+</div>
+
+<div class="flex items-center justify-between">
+  <div class="space-y-1">
+    <p class="text-sm">{{ sync.market_data_sync_label }}</p>
+    <p class="text-secondary text-sm">{{ sync.market_data_sync_description }}</p>
+  </div>
+
+  <form action="/settings/hosting" method="post" data-controller="auto-submit-form" data-auto-submit-form-trigger-event-value="change">
+    <input type="hidden" name="_method" value="patch">
+    <input type="hidden" name="authenticity_token" value="{{ csrf_token }}">
+    {{ sync.market_data_sync_toggle|safe }}
+  </form>
+</div>
+
+<div class="flex items-center justify-between">
+  <div class="space-y-1">
+    <p class="text-sm">{{ sync.market_data_sync_time_label }}</p>
+    <p class="text-secondary text-sm">{{ sync.market_data_sync_time_description }}</p>
+  </div>
+
+  <form action="/settings/hosting" method="post" data-controller="auto-submit-form" data-auto-submit-form-trigger-event-value="change">
+    <input type="hidden" name="_method" value="patch">
+    <input type="hidden" name="authenticity_token" value="{{ csrf_token }}">
+    <label for="setting_market_data_sync_time" class="sr-only">{{ sync.market_data_sync_time_label }}</label>
+    <input type="time" name="setting[market_data_sync_time]" id="setting_market_data_sync_time" value="{{ sync.market_data_sync_time }}"{% if !sync.market_data_sync_enabled %} disabled{% endif %} class="rounded-lg border border-primary px-3 py-2 text-sm bg-container text-primary w-full" data-auto-submit-form-target="auto">
+  </form>
+</div>

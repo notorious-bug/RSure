@@ -6,7 +6,9 @@ use std::path::PathBuf;
 use crate::encryption::Encryption;
 
 mod load;
-pub use load::{ConfigError, DEFAULT_BACKUP_KEEP_DAYS, DEFAULT_BIND, DEFAULT_DATA_DIR};
+pub use load::{
+    ConfigError, DEFAULT_BACKUP_KEEP_DAYS, DEFAULT_BIND, DEFAULT_DATA_DIR, bind_address,
+};
 
 #[derive(Debug, Clone)]
 pub struct Config {

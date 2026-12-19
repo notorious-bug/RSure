@@ -10,6 +10,7 @@
 
 mod pages;
 pub mod parts;
+pub mod settings_nav;
 
 use chrono::Datelike;
 use kernel::{
@@ -421,6 +422,3 @@ impl Layout {
         crate::helpers::page_active(&self.current_path, path)
     }
 }
-
-mod settings_nav;
-pub use settings_nav::settings_nav;

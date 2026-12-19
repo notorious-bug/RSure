@@ -86,6 +86,7 @@ pub fn series(tweak: impl FnOnce(&mut RecurringTransaction)) -> RecurringTransac
         category_id: None,
         created_at: fixed_stamp(),
         currency: "USD".to_owned(),
+        declared_on: None,
         dedup_scope: String::new(),
         destination_account_id: None,
         end_after_count: None,

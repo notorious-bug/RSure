@@ -139,6 +139,18 @@ pub async fn reconstruct_history(
     series_id: Uuid,
     clock: Clock,
 ) -> Result<bool, PipelineError> {
+    reconstruct_history_as_of(db, family_id, series_id, clock, clock.today).await
+}
+
+/// `reconstruct_history!(as_of:)`: as above, with the prune and the backfill window bounded by the day
+/// the caller wanted.
+pub async fn reconstruct_history_as_of(
+    db: &Db,
+    family_id: Uuid,
+    series_id: Uuid,
+    clock: Clock,
+    as_of: chrono::NaiveDate,
+) -> Result<bool, PipelineError> {
     let Some(lock) = lock_family(db, family_id).await? else {
         return Ok(false);
     };
@@ -158,6 +170,7 @@ pub async fn reconstruct_history(
     drop(conn);
     HistoryBackfiller::new(db, family_id, clock, FIRST_RUN_BACKFILL_MONTHS)
         .with_series_scope(vec![series_id])
+        .with_as_of(as_of)
         .run()
         .await?;
     lock.commit().await?;

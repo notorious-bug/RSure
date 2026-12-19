@@ -459,8 +459,11 @@ async fn does_not_auto_match_a_cross_currency_pair_whose_legs_have_different_cat
     assert!(auto_match(&db, None).await.is_empty());
 }
 
+/// A confirmed route opens as soon as any transfer on it is confirmed, a wrong one included, so it
+/// is no evidence that a later pair with clashing categories is real.
 #[tokio::test]
-async fn auto_matches_a_cross_currency_pair_with_different_categories_on_a_confirmed_route() {
+async fn does_not_auto_match_a_cross_currency_pair_with_different_categories_on_a_confirmed_route()
+{
     let db = fixture_db().await;
     let a = accounts();
     load_family_currency_rates(&db).await;
@@ -485,8 +488,393 @@ async fn auto_matches_a_cross_currency_pair_with_different_categories_on_a_confi
     )
     .await;
 
+    // The route admits the manual-account pair; only the category filter drops it.
+    let mut conn = conn(&db).await;
+    let eligible: Vec<(Uuid, Uuid)> = candidates::transfer_match_candidates(
+        &mut conn,
+        dylan_family(),
+        &CandidateOptions {
+            include_rejected: false,
+            restrict_cross_currency_to_linked_accounts: true,
+            require_common_writer: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("candidates")
+    .into_iter()
+    .map(|row| (row.inflow_transaction_id, row.outflow_transaction_id))
+    .collect();
+    assert_pair(&eligible, inflow.transaction, outflow.transaction);
+    drop(conn);
+
+    assert!(auto_match(&db, None).await.is_empty());
+}
+
+#[tokio::test]
+async fn auto_matches_a_cross_currency_pair_in_the_same_category_on_a_confirmed_route() {
+    let db = fixture_db().await;
+    let a = accounts();
+    load_family_currency_rates(&db).await;
+    confirm_transfer(&db, a.depository, a.other_asset).await;
+
+    let outflow = tx_full(
+        &db,
+        a.depository,
+        days_ago(1),
+        "400",
+        "GBP",
+        Some(label("food_and_drink")),
+    )
+    .await;
+    let inflow = tx_full(
+        &db,
+        a.other_asset,
+        today(),
+        "-680",
+        "CAD",
+        Some(label("food_and_drink")),
+    )
+    .await;
+
     assert_eq!(auto_match(&db, None).await.len(), 1);
     assert!(transfer_exists(&db, inflow.transaction, outflow.transaction).await);
+}
+
+#[tokio::test]
+async fn auto_matches_a_cross_currency_pair_with_an_uncategorized_leg_on_a_confirmed_route() {
+    let db = fixture_db().await;
+    let a = accounts();
+    load_family_currency_rates(&db).await;
+    confirm_transfer(&db, a.depository, a.other_asset).await;
+
+    let outflow = tx_full(
+        &db,
+        a.depository,
+        days_ago(1),
+        "400",
+        "GBP",
+        Some(label("food_and_drink")),
+    )
+    .await;
+    let inflow = tx_cur(&db, a.other_asset, today(), "-680", "CAD").await;
+
+    assert_eq!(auto_match(&db, None).await.len(), 1);
+    assert!(transfer_exists(&db, inflow.transaction, outflow.transaction).await);
+}
+
+#[tokio::test]
+async fn auto_matches_a_same_currency_exact_pair_with_different_categories_on_a_confirmed_route() {
+    let db = fixture_db().await;
+    let a = accounts();
+    confirm_transfer(&db, a.depository, a.other_asset).await;
+
+    let outflow = tx_full(
+        &db,
+        a.depository,
+        days_ago(1),
+        "400",
+        "USD",
+        Some(label("food_and_drink")),
+    )
+    .await;
+    let inflow = tx_full(
+        &db,
+        a.other_asset,
+        today(),
+        "-400",
+        "USD",
+        Some(label("income")),
+    )
+    .await;
+
+    assert_eq!(auto_match(&db, None).await.len(), 1);
+    assert!(transfer_exists(&db, inflow.transaction, outflow.transaction).await);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Matching from a date (`on_or_after:`).
+
+async fn auto_match_from(db: &kernel::db::Db, account: Uuid, on_or_after: chrono::NaiveDate) {
+    feat_transfers::auto_match::auto_match_transfers_from(
+        db,
+        dylan_family(),
+        Some(account),
+        Some(on_or_after),
+        candidates::exchange_rate_tolerance(),
+    )
+    .await
+    .expect("auto match from a date");
+}
+
+/// A sync from a date on changed nothing earlier, so only pairs with a leg on or after that date
+/// are matched; the other leg may lie up to the date window before it.
+#[tokio::test]
+async fn matching_from_a_date_skips_older_pairs_and_reaches_back_by_the_date_window() {
+    let db = fixture_db().await;
+    let a = accounts();
+    let on_or_after = date(2026, 3, 10);
+    let old_outflow = tx(&db, a.depository, date(2026, 2, 1), "210").await;
+    let old_inflow = tx(&db, a.credit_card, date(2026, 2, 2), "-210").await;
+    let new_outflow = tx(&db, a.depository, date(2026, 3, 11), "320").await;
+    let early_inflow = tx(&db, a.credit_card, date(2026, 3, 7), "-320").await;
+    // Both legs inside the reach-back days, neither on or after the date.
+    let band_inflow = tx(&db, a.depository, date(2026, 3, 8), "-150").await;
+    let band_outflow = tx(&db, a.other_asset, date(2026, 3, 7), "150").await;
+
+    auto_match_from(&db, a.depository, on_or_after).await;
+
+    assert!(transfer_exists(&db, early_inflow.transaction, new_outflow.transaction).await);
+    assert!(
+        !transfer_exists(&db, band_inflow.transaction, band_outflow.transaction).await,
+        "a pair with no leg on or after the date is left alone"
+    );
+    assert!(
+        !transfer_exists(&db, old_inflow.transaction, old_outflow.transaction).await,
+        "a pair before the window is left to a full match"
+    );
+
+    auto_match(&db, Some(a.depository)).await;
+
+    assert!(transfer_exists(&db, old_inflow.transaction, old_outflow.transaction).await);
+    assert!(transfer_exists(&db, band_inflow.transaction, band_outflow.transaction).await);
+}
+
+/// A full match pairs the outflow with the exact inflow before the date; a match from the date
+/// leaves that pair out, but must not hand the outflow to a cross-currency inflow on the date.
+#[tokio::test]
+async fn matching_from_a_date_does_not_take_a_leg_an_older_exact_pair_would_get() {
+    let db = fixture_db().await;
+    let a = accounts();
+    load_exchange_prices(&db).await;
+    link_account(&db, a.depository).await;
+    link_account(&db, a.credit_card).await;
+    let outflow = tx(&db, a.depository, days_ago(3), "500").await;
+    let exact_inflow = tx(&db, a.credit_card, days_ago(2), "-500").await;
+    let fx_inflow = tx_cur(&db, a.credit_card, today(), "-695", "CAD").await;
+
+    let before = transfer_count(&db).await;
+    auto_match_from(&db, a.depository, today()).await;
+    assert_eq!(transfer_count(&db).await, before);
+
+    auto_match(&db, Some(a.depository)).await;
+
+    assert!(transfer_exists(&db, exact_inflow.transaction, outflow.transaction).await);
+    assert!(!transfer_with_inflow_exists(&db, fx_inflow.transaction).await);
+}
+
+/// The newer outflow takes the exact inflow first, so a full match could not pair that inflow with
+/// the older outflow either; the older outflow is free for the cross-currency inflow.
+#[tokio::test]
+async fn matching_from_a_date_takes_a_cross_currency_pair_once_the_older_exact_pair_lost_its_other_leg()
+ {
+    let db = fixture_db().await;
+    let a = accounts();
+    load_exchange_prices(&db).await;
+    link_account(&db, a.depository).await;
+    link_account(&db, a.credit_card).await;
+    let old_outflow = tx(&db, a.depository, days_ago(3), "500").await;
+    let exact_inflow = tx(&db, a.credit_card, days_ago(1), "-500").await;
+    let new_outflow = tx(&db, a.depository, today(), "500").await;
+    let fx_inflow = tx_cur(&db, a.credit_card, today(), "-695", "CAD").await;
+
+    auto_match_from(&db, a.depository, today()).await;
+
+    assert!(transfer_exists(&db, exact_inflow.transaction, new_outflow.transaction).await);
+    assert!(transfer_exists(&db, fx_inflow.transaction, old_outflow.transaction).await);
+}
+
+/// A chain of equal amounts: the older outflow's closest inflow sits two steps from the window. A
+/// full match pairs the older outflow with it, so the closer inflow is left to the new outflow; a
+/// match from the date must follow the chain that far to do the same.
+#[tokio::test]
+async fn matching_from_a_date_follows_a_chain_of_shared_legs_like_a_full_match() {
+    let db = fixture_db().await;
+    let a = accounts();
+    let on_or_after = days_ago(6);
+    let new_outflow = tx(&db, a.depository, on_or_after, "500").await;
+    let close_inflow = tx(
+        &db,
+        a.credit_card,
+        on_or_after - chrono::Duration::days(3),
+        "-500",
+    )
+    .await;
+    let far_inflow = tx(
+        &db,
+        a.credit_card,
+        on_or_after + chrono::Duration::days(4),
+        "-500",
+    )
+    .await;
+    let old_outflow = tx(
+        &db,
+        a.depository,
+        on_or_after - chrono::Duration::days(5),
+        "500",
+    )
+    .await;
+    let old_inflow = tx(
+        &db,
+        a.credit_card,
+        on_or_after - chrono::Duration::days(5),
+        "-500",
+    )
+    .await;
+
+    auto_match_from(&db, a.depository, on_or_after).await;
+
+    assert!(transfer_exists(&db, close_inflow.transaction, new_outflow.transaction).await);
+    assert!(!transfer_with_inflow_exists(&db, far_inflow.transaction).await);
+    assert!(
+        !transfer_with_outflow_exists(&db, old_outflow.transaction).await,
+        "the older pair is left to a full match"
+    );
+
+    auto_match(&db, Some(a.depository)).await;
+
+    assert!(transfer_exists(&db, old_inflow.transaction, old_outflow.transaction).await);
+    assert!(!transfer_with_inflow_exists(&db, far_inflow.transaction).await);
+}
+
+#[tokio::test]
+#[ignore = "Ruby redefines AUTO_MATCH_WINDOW_MAX_STEPS for the block; the Rust constant is fixed"]
+async fn matching_from_a_date_matches_in_full_when_a_chain_is_too_long_to_follow() {}
+
+/// Two inflows tie on rank and distance; both runs pick the same one, so a match from a date agrees
+/// with a full match.
+#[tokio::test]
+async fn a_windowed_and_a_full_match_break_a_tie_the_same_way() {
+    let db = fixture_db().await;
+    let a = accounts();
+    let outflow = tx(&db, a.depository, today(), "500").await;
+    let first = tx(&db, a.credit_card, days_ago(1), "-500").await;
+    let second = tx(&db, a.credit_card, days_ago(1), "-500").await;
+    let first_inflow_id = first.transaction.min(second.transaction);
+
+    auto_match_from(&db, a.depository, today()).await;
+    let windowed = inflow_of_outflow(&db, outflow.transaction).await;
+    sqlx::query("DELETE FROM transfers WHERE outflow_transaction_id = $1")
+        .bind(outflow.transaction)
+        .execute(&*db)
+        .await
+        .expect("transfer deleted");
+    auto_match(&db, Some(a.depository)).await;
+    let full = inflow_of_outflow(&db, outflow.transaction).await;
+
+    assert_eq!(first_inflow_id, windowed);
+    assert_eq!(first_inflow_id, full);
+}
+
+/// A full match pairs the inflow with the closer older outflow first, so a match from a date must
+/// not pair it with the newer outflow instead.
+#[tokio::test]
+async fn matching_from_a_date_leaves_a_leg_to_a_closer_exact_pair_before_the_date() {
+    let db = fixture_db().await;
+    let a = accounts();
+    let old_outflow = tx(&db, a.depository, days_ago(3), "500").await;
+    let inflow = tx(&db, a.credit_card, days_ago(2), "-500").await;
+    let new_outflow = tx(&db, a.depository, today(), "500").await;
+
+    let before = transfer_count(&db).await;
+    auto_match_from(&db, a.depository, today()).await;
+    assert_eq!(transfer_count(&db).await, before);
+
+    auto_match(&db, Some(a.depository)).await;
+
+    assert!(transfer_exists(&db, inflow.transaction, old_outflow.transaction).await);
+    assert!(!transfer_with_outflow_exists(&db, new_outflow.transaction).await);
+}
+
+#[tokio::test]
+async fn matching_from_a_date_still_takes_a_cross_currency_pair_no_older_exact_pair_competes_for() {
+    let db = fixture_db().await;
+    let a = accounts();
+    load_exchange_prices(&db).await;
+    link_account(&db, a.depository).await;
+    link_account(&db, a.credit_card).await;
+    let outflow = tx(&db, a.depository, days_ago(1), "500").await;
+    let fx_inflow = tx_cur(&db, a.credit_card, today(), "-695", "CAD").await;
+
+    auto_match_from(&db, a.depository, today()).await;
+
+    assert!(transfer_exists(&db, fx_inflow.transaction, outflow.transaction).await);
+}
+
+#[tokio::test]
+async fn matching_from_a_date_narrows_the_candidates_for_given_transactions_too() {
+    let db = fixture_db().await;
+    let a = accounts();
+    let outflow = tx(&db, a.depository, date(2026, 3, 10), "432.10").await;
+    let early_inflow = tx(&db, a.credit_card, date(2026, 3, 6), "-432.10").await;
+    let late_inflow = tx(&db, a.other_asset, date(2026, 3, 14), "-432.10").await;
+
+    let mut conn = conn(&db).await;
+    let pairs: Vec<(Uuid, Uuid)> = candidates::transfer_match_candidates(
+        &mut conn,
+        dylan_family(),
+        &CandidateOptions {
+            date_window: 4,
+            transaction_ids: Some(vec![outflow.transaction]),
+            on_or_after: Some(date(2026, 3, 12)),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("candidates")
+    .into_iter()
+    .map(|row| (row.inflow_transaction_id, row.outflow_transaction_id))
+    .collect();
+
+    assert_pair(&pairs, late_inflow.transaction, outflow.transaction);
+    assert_no_pair(&pairs, early_inflow.transaction, outflow.transaction);
+}
+
+#[tokio::test]
+async fn matching_from_a_date_displaces_a_pending_guess_on_the_windows_legs() {
+    let db = fixture_db().await;
+    let a = accounts();
+    let (outflow, guess) = pending_cross_currency_guess(&db, &a).await;
+    let real_inflow = tx_cur(&db, a.credit_card, today(), "-400", "GBP").await;
+
+    auto_match_from(&db, a.credit_card, today()).await;
+
+    assert!(!transfer_row_exists(&db, guess).await);
+    assert!(transfer_exists(&db, real_inflow.transaction, outflow.transaction).await);
+}
+
+async fn transfer_row_exists(db: &kernel::db::Db, id: Uuid) -> bool {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM transfers WHERE id = $1)")
+        .bind(id)
+        .fetch_one(db)
+        .await
+        .expect("transfer lookup")
+}
+
+async fn transfer_with_inflow_exists(db: &kernel::db::Db, inflow: Uuid) -> bool {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM transfers WHERE inflow_transaction_id = $1)")
+        .bind(inflow)
+        .fetch_one(db)
+        .await
+        .expect("transfer lookup")
+}
+
+async fn transfer_with_outflow_exists(db: &kernel::db::Db, outflow: Uuid) -> bool {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM transfers WHERE outflow_transaction_id = $1)")
+        .bind(outflow)
+        .fetch_one(db)
+        .await
+        .expect("transfer lookup")
+}
+
+async fn inflow_of_outflow(db: &kernel::db::Db, outflow: Uuid) -> Uuid {
+    sqlx::query_scalar(
+        "SELECT inflow_transaction_id FROM transfers WHERE outflow_transaction_id = $1",
+    )
+    .bind(outflow)
+    .fetch_one(db)
+    .await
+    .expect("the outflow is matched")
 }
 
 #[tokio::test]
@@ -1954,51 +2342,8 @@ async fn loan_payment_cash_to_loan_assigns_loan_payment_kind_to_outflow() {
 }
 
 #[tokio::test]
-async fn auto_matching_a_principal_only_loan_payment_re_syncs_the_loan() {
-    let db = fixture_db().await;
-    let a = accounts();
-    sqlx::query(
-        "UPDATE loans SET principal_only_transfers = TRUE, initial_balance = 5000,
-                 term_months = 12, rate_type = 'fixed', interest_rate = 5
-                 WHERE id = (SELECT accountable_id FROM accounts WHERE id = $1)",
-    )
-    .bind(a.loan)
-    .execute(&*db)
-    .await
-    .unwrap();
-    tx(&db, a.depository, today(), "500").await;
-    tx(&db, a.loan, today(), "-500").await;
-    assert_eq!(auto_match(&db, None).await.len(), 1);
-    let start: Option<chrono::NaiveDate> = sqlx::query_scalar(
-        "SELECT window_start_date FROM syncs WHERE syncable_type = 'Account' AND syncable_id = $1",
-    )
-    .bind(a.loan)
-    .fetch_one(&*db)
-    .await
-    .unwrap();
-    assert_eq!(start, Some(today()));
-}
-
-#[tokio::test]
 #[ignore = "skipped: needs the loan balance materializer (WS-12, WS-25)"]
 async fn auto_matching_a_principal_only_loan_payment_corrects_the_stored_balance() {}
-
-#[tokio::test]
-async fn auto_matching_a_loan_payment_without_the_opt_in_does_not_re_sync_the_loan() {
-    let db = fixture_db().await;
-    let a = accounts();
-    tx(&db, a.depository, today(), "500").await;
-    tx(&db, a.loan, today(), "-500").await;
-    assert_eq!(auto_match(&db, None).await.len(), 1);
-    let synced: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM syncs WHERE syncable_type = 'Account' AND syncable_id = $1)",
-    )
-    .bind(a.loan)
-    .fetch_one(&*db)
-    .await
-    .unwrap();
-    assert!(!synced);
-}
 
 #[tokio::test]
 async fn loan_disbursement_loan_to_cash_assigns_funds_movement_kind_to_outflow() {
@@ -2045,4 +2390,58 @@ async fn confirm_pending(db: &kernel::db::Db) {
             .await
             .expect("confirm");
     }
+}
+
+async fn syncs_of(db: &kernel::db::Db, account: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM syncs WHERE syncable_id = $1")
+        .bind(account)
+        .fetch_one(db)
+        .await
+        .expect("sync count")
+}
+
+async fn opt_in_to_principal_only(db: &kernel::db::Db, loan: Uuid) {
+    sqlx::query(
+        "UPDATE loans SET principal_only_transfers = TRUE \
+          WHERE id = (SELECT accountable_id FROM accounts WHERE id = $1)",
+    )
+    .bind(loan)
+    .execute(db)
+    .await
+    .expect("the loan opts in");
+}
+
+#[tokio::test]
+async fn auto_matching_a_principal_only_loan_payment_re_syncs_the_loan_from_the_payment_date() {
+    let db = fixture_db().await;
+    let a = accounts();
+    opt_in_to_principal_only(&db, a.loan).await;
+    tx(&db, a.depository, today(), "500").await;
+    tx(&db, a.loan, today(), "-500").await;
+    let before = syncs_of(&db, a.loan).await;
+
+    auto_match(&db, None).await;
+
+    assert_eq!(syncs_of(&db, a.loan).await, before + 1);
+    let window_start: Option<chrono::NaiveDate> = sqlx::query_scalar(
+        "SELECT window_start_date FROM syncs WHERE syncable_id = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(a.loan)
+    .fetch_one(&*db)
+    .await
+    .expect("a sync");
+    assert_eq!(window_start, Some(today()));
+}
+
+#[tokio::test]
+async fn auto_matching_a_loan_payment_without_the_opt_in_does_not_re_sync_the_loan() {
+    let db = fixture_db().await;
+    let a = accounts();
+    tx(&db, a.depository, today(), "500").await;
+    tx(&db, a.loan, today(), "-500").await;
+    let before = syncs_of(&db, a.loan).await;
+
+    auto_match(&db, None).await;
+
+    assert_eq!(syncs_of(&db, a.loan).await, before);
 }

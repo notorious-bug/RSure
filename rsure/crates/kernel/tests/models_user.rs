@@ -647,7 +647,14 @@ async fn the_portfolio_order_defaults_to_the_registrys_keys_and_collapsing_write
     assert_eq!(
         user.preferences()
             .section_order(SectionNamespace::Portfolio),
-        ["holdings", "accounts"]
+        [
+            "kpis",
+            "performance",
+            "index_chart",
+            "value_chart",
+            "holdings",
+            "accounts"
+        ]
     );
     assert!(
         !user
@@ -677,7 +684,14 @@ async fn the_portfolio_order_defaults_to_the_registrys_keys_and_collapsing_write
     assert_eq!(
         user.preferences()
             .section_order(SectionNamespace::Portfolio),
-        ["holdings", "accounts"]
+        [
+            "kpis",
+            "performance",
+            "index_chart",
+            "value_chart",
+            "holdings",
+            "accounts"
+        ]
     );
 }
 
@@ -772,7 +786,14 @@ async fn a_stored_section_order_that_is_not_an_array_reads_as_the_default() {
     assert_eq!(
         user.preferences()
             .section_order(SectionNamespace::Portfolio),
-        ["holdings", "accounts"]
+        [
+            "kpis",
+            "performance",
+            "index_chart",
+            "value_chart",
+            "holdings",
+            "accounts"
+        ]
     );
 }
 

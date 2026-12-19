@@ -57,10 +57,19 @@ pub fn register_jobs(registry: &mut kernel::jobs::Registry) {
 /// account syncer matches only that account's pairs.
 pub fn register_hooks(hooks: &mut kernel::hooks::Hooks) {
     hooks.on_account_synced(|state, event| async move {
-        auto_match::auto_match_transfers(
+        // A sync from a date on only changed entries from that date on, so matching only looks at
+        // pairs from then; a full sync matches across the account's whole history.
+        let window_start: Option<chrono::NaiveDate> =
+            sqlx::query_scalar("SELECT window_start_date FROM syncs WHERE id = $1")
+                .bind(event.sync_id)
+                .fetch_optional(&state.db)
+                .await?
+                .flatten();
+        auto_match::auto_match_transfers_from(
             &state.db,
             event.family_id,
             Some(event.account_id),
+            window_start,
             candidates::exchange_rate_tolerance(),
         )
         .await?;

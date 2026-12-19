@@ -1,6 +1,8 @@
 //! The accounts a family sees in the sidebar and on the index page. Only `draft` and `active`
 //! accounts are listed, as Sure's `Account.visible` does.
 
+use crate::credit_card_form::CardFormValues;
+use crate::credit_card_input::StoredCard;
 use kernel::db::Db;
 use kernel::models::AccountableType;
 use rust_decimal::Decimal;
@@ -122,6 +124,8 @@ pub struct EditFields {
     pub mileage_unit: Option<String>,
     pub purchase_price: Option<Decimal>,
     pub purchase_date: Option<chrono::NaiveDate>,
+    /// A credit card's own columns; `None` for the other types.
+    pub card: Option<CardFormValues>,
 }
 
 /// A vehicle's own columns as the edit loader reads them: make, model, year, mileage and unit.
@@ -208,6 +212,11 @@ pub async fn find_edit_fields(
     } else {
         None
     };
+    let card = if table == "credit_cards" {
+        card_form_values(db, id).await?
+    } else {
+        None
+    };
     Ok(Some(EditFields {
         id,
         name,
@@ -228,6 +237,58 @@ pub async fn find_edit_fields(
         mileage_unit,
         purchase_price: purchase.map(|p| p.0),
         purchase_date: purchase.map(|p| p.1),
+        card,
+    }))
+}
+
+/// A credit card's own columns as its edit form shows them.
+async fn card_form_values(db: &Db, account_id: Uuid) -> sqlx::Result<Option<CardFormValues>> {
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        available_credit: Option<Decimal>,
+        credit_limit: Option<Decimal>,
+        minimum_payment: Option<Decimal>,
+        minimum_payment_percent: Option<Decimal>,
+        minimum_payment_floor: Option<Decimal>,
+        apr: Option<Decimal>,
+        intro_apr_expires_on: Option<chrono::NaiveDate>,
+        after_intro_apr: Option<Decimal>,
+        annual_fee: Option<Decimal>,
+        expiration_date: Option<chrono::NaiveDate>,
+        statement_close_day: Option<i32>,
+        due_day: Option<i32>,
+        due_days_after_close: Option<i32>,
+        day_count_convention: String,
+    }
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT c.available_credit, c.credit_limit, c.minimum_payment, c.minimum_payment_percent, \
+                c.minimum_payment_floor, c.apr, c.intro_apr_expires_on, c.after_intro_apr, \
+                c.annual_fee, c.expiration_date, c.statement_close_day, c.due_day, \
+                c.due_days_after_close, c.day_count_convention \
+           FROM credit_cards c JOIN accounts a ON a.accountable_id = c.id WHERE a.id = $1",
+    )
+    .bind(account_id)
+    .fetch_optional(db)
+    .await?;
+    let amount = CardFormValues::amount;
+    let whole = |value: Option<i32>| value.map(|v| v.to_string()).unwrap_or_default();
+    let date = |value: Option<chrono::NaiveDate>| value.map(|d| d.to_string()).unwrap_or_default();
+    Ok(row.map(|row| CardFormValues {
+        available_credit: amount(row.available_credit),
+        credit_limit: amount(row.credit_limit),
+        minimum_payment: amount(row.minimum_payment),
+        minimum_payment_percent: amount(row.minimum_payment_percent),
+        minimum_payment_floor: amount(row.minimum_payment_floor),
+        apr: amount(row.apr),
+        intro_apr_saved: row.intro_apr_expires_on.is_some(),
+        intro_apr_expires_on: date(row.intro_apr_expires_on),
+        after_intro_apr: amount(row.after_intro_apr),
+        annual_fee: amount(row.annual_fee),
+        expiration_date: date(row.expiration_date),
+        statement_close_day: whole(row.statement_close_day),
+        due_day: whole(row.due_day),
+        due_days_after_close: whole(row.due_days_after_close),
+        day_count_convention: row.day_count_convention,
     }))
 }
 
@@ -271,4 +332,30 @@ pub async fn find_for_family(
         exclude_from_reports,
         subtype,
     }))
+}
+
+/// What the credit card of account `account_id` holds that its validations compare with, or `None`
+/// when the account is not one of the family's cards.
+pub async fn stored_card(
+    db: &Db,
+    family_id: Uuid,
+    account_id: Uuid,
+) -> sqlx::Result<Option<StoredCard>> {
+    let row: Option<(Option<chrono::NaiveDate>, Option<Decimal>, Option<Decimal>)> =
+        sqlx::query_as(
+            "SELECT c.intro_apr_expires_on, c.minimum_payment, c.minimum_payment_floor \
+               FROM accounts a JOIN credit_cards c ON c.id = a.accountable_id \
+              WHERE a.id = $1 AND a.family_id = $2 AND a.accountable_type = 'CreditCard'",
+        )
+        .bind(account_id)
+        .bind(family_id)
+        .fetch_optional(db)
+        .await?;
+    Ok(row.map(
+        |(intro_apr_expires_on, minimum_payment, minimum_payment_floor)| StoredCard {
+            intro_apr_expires_on,
+            minimum_payment,
+            minimum_payment_floor,
+        },
+    ))
 }

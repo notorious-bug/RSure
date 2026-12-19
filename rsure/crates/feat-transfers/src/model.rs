@@ -674,11 +674,78 @@ async fn destroy_inner(
         }
     }
 
+    // A principal-only loan replays a linked payment as principal and an unlinked one as a full
+    // instalment, so its balance changes when the link goes. A leg whose entry went with this
+    // transfer has nothing to sync.
+    let mut principal_only_legs: Vec<(Uuid, NaiveDate)> = Vec::new();
+    for leg in [view.inflow.as_ref(), view.outflow.as_ref()]
+        .into_iter()
+        .flatten()
+    {
+        if Some(leg.transaction.id) == deleted_leg {
+            continue;
+        }
+        if let Some(date) = leg.entry.date
+            && is_principal_only_loan(conn, leg.account.id).await?
+        {
+            principal_only_legs.push((leg.account.id, date));
+        }
+    }
+
     sqlx::query("DELETE FROM transfers WHERE id = $1")
         .bind(transfer_id)
         .execute(&mut *conn)
         .await?;
+    let now = Utc::now().naive_utc();
+    for (account_id, date) in principal_only_legs {
+        sync::request_in(conn, account_id, Some(date), now).await?;
+    }
     Ok(())
+}
+
+/// Sure's `Transfer#principal_only_loan?(account)`: the account is an amortizable loan that
+/// replays linked transfers as principal only. `amortizable?` is Sure's: a rate type, a rate, a
+/// term the simulator takes and a positive original balance (the recorded principal, else the
+/// first valuation, else the account's balance).
+async fn is_principal_only_loan(conn: &mut PgConnection, account_id: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS ( \
+           SELECT 1 FROM accounts a \
+             JOIN loans l ON a.accountable_type = 'Loan' AND a.accountable_id = l.id \
+            WHERE a.id = $1 \
+              AND l.principal_only_transfers \
+              AND COALESCE(l.rate_type, '') <> '' \
+              AND l.interest_rate IS NOT NULL \
+              AND l.term_months BETWEEN 1 AND 1200 \
+              AND COALESCE( \
+                    CASE WHEN l.initial_balance > 0 THEN l.initial_balance END, \
+                    (SELECT e.amount FROM entries e \
+                      WHERE e.account_id = a.id AND e.entryable_type = 'Valuation' \
+                      ORDER BY e.date, e.created_at LIMIT 1), \
+                    a.balance, 0) > 0)",
+    )
+    .bind(account_id)
+    .fetch_one(conn)
+    .await
+}
+
+/// Sure's `Transfer#principal_only_loan_transfer?`: either account is a principal-only loan.
+pub async fn principal_only_loan_transfer(
+    conn: &mut PgConnection,
+    transfer_id: Uuid,
+) -> sqlx::Result<bool> {
+    let Some(view) = load_view(conn, transfer_id).await? else {
+        return Ok(false);
+    };
+    for leg in [view.inflow.as_ref(), view.outflow.as_ref()]
+        .into_iter()
+        .flatten()
+    {
+        if is_principal_only_loan(conn, leg.account.id).await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Sure's `Transfer#sync_account_later`: requests an account sync for both legs and the fee

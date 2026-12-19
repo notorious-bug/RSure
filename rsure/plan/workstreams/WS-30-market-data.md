@@ -5,6 +5,7 @@
 | Wave | 3: the first integration |
 | Hard deps | WS-12 (re-sync on new rates), WS-24 (securities, prices, holdings) |
 | Owns | `crates/market-data/`, `locales/settings/hostings/` (market data parts), a Hosting settings page section |
+| Status | Built on upstream `fcdf6bb` and in review. Still to do: the parity check `ws30.rs`, and the WS-15 investment statement tests that waited for prices |
 
 ## Goal
 

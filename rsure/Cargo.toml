@@ -9,6 +9,7 @@ license = "AGPL-3.0-only"
 publish = false
 
 [workspace.dependencies]
+unicode-normalization = "0.1"
 # Workspace crates
 kernel = { path = "crates/kernel" }
 ui = { path = "crates/ui" }
@@ -26,9 +27,12 @@ feat-recurring = { path = "crates/feat-recurring" }
 feat-investments = { path = "crates/feat-investments" }
 feat-loans = { path = "crates/feat-loans" }
 market-data = { path = "crates/market-data" }
+provider-core = { path = "crates/provider-core" }
+feat-ibkr = { path = "crates/feat-ibkr" }
 
 # Third-party
 anyhow = "1"
+async-trait = "0.1"
 aes-gcm = "0.11"
 askama = "0.16"
 axum = { version = "0.8", features = ["macros"] }
@@ -44,7 +48,9 @@ hmac = "0.13"
 http-body-util = "0.1"
 insta = "1"
 pbkdf2 = "0.13"
+quick-xml = "0.42"
 rand = "0.10"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "query", "cookies", "system-proxy"] }
 rust_decimal = { version = "1", features = ["serde-with-str"] }
 rust_decimal_macros = "1"
 scraper = "0.29"

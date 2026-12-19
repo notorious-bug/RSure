@@ -569,10 +569,15 @@ pub async fn preload_exchange_rates(db: &Db, trades: &mut [TradeRecord]) -> sqlx
     .bind(&dates)
     .fetch_all(db)
     .await?;
-    let rates: HashMap<(String, String, NaiveDate), Decimal> = rows
+    let mut rates: HashMap<(String, String, NaiveDate), Decimal> = rows
         .into_iter()
         .map(|(from, to, date, rate)| ((from, to, date), rate))
         .collect();
+    // A key looked for and not found is an answer too: a zero rate reads as absent, so the sale
+    // costs no lookup of its own. A key the preload never asked about still takes its lookup.
+    for key in keys {
+        rates.entry(key).or_insert(Decimal::ZERO);
+    }
     for trade in trades.iter_mut() {
         trade.preloaded_exchange_rates = Some(rates.clone());
     }

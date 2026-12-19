@@ -4,6 +4,8 @@
 
 #![allow(dead_code)]
 
+pub mod card_book;
+
 use std::sync::{Arc, Mutex};
 
 use axum::Router;

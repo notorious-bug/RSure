@@ -3,9 +3,12 @@
 mod support;
 
 use chrono::NaiveDate;
-use engine_balances::normalizer::{View, common_supported_history_start_date, normalize};
+use engine_balances::normalizer::{
+    HistoryStart, View, aggregate_account_ids, common_supported_history_start_date, normalize,
+    resets_point_on, trim_to_supported_history,
+};
 use kernel::money::Money;
-use kernel::period::{Series, SeriesValue, Trend};
+use kernel::period::{Period, Series, SeriesValue, Trend};
 use support::*;
 use uuid::Uuid;
 
@@ -383,4 +386,139 @@ async fn keeps_the_first_point_when_the_inception_comes_from_holdings_not_activi
     assert_eq!(normalized.start_date(), start);
     assert_eq!(dates(&normalized), [start, today()]);
     assert_eq!(first_amount(&normalized), usd(5000));
+}
+
+#[tokio::test]
+async fn trimming_to_the_common_start_drops_points_before_every_account_has_history() {
+    let w = world().await;
+    let early = investment(&w).await;
+    let late = investment(&w).await;
+    provider_txn(&w, early, days_ago(20), "snaptrade").await;
+    provider_txn(&w, late, days_ago(10), "snaptrade").await;
+    let raw = series(
+        days_ago(30),
+        "1 day",
+        &[
+            (days_ago(30), 5),
+            (days_ago(20), 6),
+            (days_ago(10), 7),
+            (days_ago(5), 8),
+        ],
+    );
+
+    let trimmed = trim_to_supported_history(&w.db, raw, &[early, late], HistoryStart::Common)
+        .await
+        .unwrap();
+
+    assert_eq!(dates(&trimmed), [days_ago(10), days_ago(5)]);
+}
+
+#[tokio::test]
+async fn trimming_to_the_earliest_start_keeps_history_from_the_first_account() {
+    let w = world().await;
+    let early = investment(&w).await;
+    let late = investment(&w).await;
+    provider_txn(&w, early, days_ago(20), "snaptrade").await;
+    provider_txn(&w, late, days_ago(10), "snaptrade").await;
+    let raw = series(
+        days_ago(30),
+        "1 day",
+        &[(days_ago(30), 5), (days_ago(20), 6), (days_ago(10), 7)],
+    );
+
+    let trimmed = trim_to_supported_history(&w.db, raw, &[early, late], HistoryStart::Earliest)
+        .await
+        .unwrap();
+
+    assert_eq!(dates(&trimmed), [days_ago(20), days_ago(10)]);
+}
+
+#[tokio::test]
+async fn the_earliest_start_counts_a_manual_accounts_first_balance() {
+    let w = world().await;
+    let linked = investment(&w).await;
+    let manual = investment(&w).await;
+    provider_txn(&w, linked, days_ago(10), "snaptrade").await;
+    balance_row(&w, manual, days_ago(20), 50).await;
+    let raw = series(
+        days_ago(30),
+        "1 day",
+        &[(days_ago(30), 0), (days_ago(20), 50), (days_ago(10), 60)],
+    );
+
+    let trimmed = trim_to_supported_history(&w.db, raw, &[linked, manual], HistoryStart::Earliest)
+        .await
+        .unwrap();
+
+    assert_eq!(dates(&trimmed), [days_ago(20), days_ago(10)]);
+}
+
+#[tokio::test]
+async fn a_trimmed_series_starts_with_a_flat_first_trend() {
+    let w = world().await;
+    let account = investment(&w).await;
+    provider_txn(&w, account, days_ago(10), "snaptrade").await;
+    let raw = series(
+        days_ago(30),
+        "1 day",
+        &[(days_ago(30), 5), (days_ago(10), 7), (days_ago(5), 9)],
+    );
+
+    let trimmed = trim_to_supported_history(&w.db, raw, &[account], HistoryStart::Common)
+        .await
+        .unwrap();
+
+    let first = &trimmed.values()[0];
+    assert_eq!(first.trend.previous(), first.value);
+}
+
+#[tokio::test]
+async fn trimming_leaves_a_series_alone_when_no_account_has_history() {
+    let w = world().await;
+    let manual = investment(&w).await;
+    let raw = series(
+        days_ago(30),
+        "1 day",
+        &[(days_ago(30), 5), (days_ago(5), 8)],
+    );
+
+    let trimmed = trim_to_supported_history(&w.db, raw, &[manual], HistoryStart::Common)
+        .await
+        .unwrap();
+
+    assert_eq!(dates(&trimmed), [days_ago(30), days_ago(5)]);
+}
+
+#[tokio::test]
+async fn aggregating_account_ids_trims_to_the_common_start() {
+    let w = world().await;
+    let early = investment(&w).await;
+    let late = investment(&w).await;
+    provider_txn(&w, early, days_ago(5), "snaptrade").await;
+    provider_txn(&w, late, days_ago(2), "snaptrade").await;
+    let period = Period::custom(days_ago(5), today()).unwrap();
+
+    let aggregate = aggregate_account_ids(&w.db, &[early, late], "USD", &period, "up", "1 day")
+        .await
+        .unwrap();
+
+    assert_eq!(dates(&aggregate)[0], days_ago(2));
+}
+
+#[tokio::test]
+async fn a_point_resets_only_where_support_and_first_activity_start() {
+    let w = world().await;
+    let account = investment(&w).await;
+    provider_txn(&w, account, days_ago(5), "snaptrade").await;
+
+    assert!(resets_point_on(&w.db, account, days_ago(5)).await.unwrap());
+    assert!(!resets_point_on(&w.db, account, days_ago(4)).await.unwrap());
+}
+
+#[tokio::test]
+async fn no_point_resets_for_an_account_without_provider_history() {
+    let w = world().await;
+    let account = investment(&w).await;
+
+    assert!(!resets_point_on(&w.db, account, days_ago(5)).await.unwrap());
 }

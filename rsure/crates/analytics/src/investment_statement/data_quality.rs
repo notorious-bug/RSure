@@ -81,7 +81,7 @@ impl InvestmentStatement {
         let mut issues = Vec::new();
 
         for position in ctx.positions.iter() {
-            if position.avg_cost().is_none() {
+            if !position.security.is_cash() && position.avg_cost().is_none() {
                 issues.push(DataQualityIssue {
                     kind: DataQualityKind::MissingCostBasis,
                     security: position.security.clone(),
@@ -96,7 +96,7 @@ impl InvestmentStatement {
         let mut seen = HashSet::new();
         for position in ctx.positions.iter() {
             let security = &position.security;
-            if !seen.insert(security.id) {
+            if security.is_cash() || !seen.insert(security.id) {
                 continue;
             }
             match self.provider_status(security) {

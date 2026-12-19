@@ -129,6 +129,15 @@ async fn run(args: Args) -> Result<u8> {
     } else {
         None
     };
+    let loan_export = if selected(Selection::Ws25) {
+        Some(
+            args.ws25_export
+                .as_deref()
+                .context("provide --ws25-export for WS-25")?,
+        )
+    } else {
+        None
+    };
     let recompute_target = if selected(Selection::Recompute) {
         Some(
             args.recompute_target
@@ -181,14 +190,8 @@ async fn run(args: Args) -> Result<u8> {
             let check = feature::Recurring(today);
             total += report(check.name(), check.run(&sure, &rs).await?);
         }
-        if selected(Selection::Ws25) {
-            let check = checks::ws25::LoanSchedules {
-                today,
-                export: args
-                    .ws25_export
-                    .as_deref()
-                    .context("provide --ws25-export for WS-25")?,
-            };
+        if let Some(export) = loan_export {
+            let check = feature::LoanSchedule { today, export };
             total += report(check.name(), check.run(&sure, &rs).await?);
         }
         if let Some(target) = recompute_target {
@@ -197,6 +200,8 @@ async fn run(args: Args) -> Result<u8> {
             let write_pool = connect("RSURE_DATABASE_URL", false).await?;
             let check = recompute::Recompute { target, today };
             total += report(check.name(), check.run(&sure, &write_pool).await?);
+            println!("PENDING [WS-24] holdings were retained as input to the balance sync");
+            return Ok(if total > 0 { 1 } else { 3 });
         }
     }
     Ok(u8::from(total > 0))

@@ -551,3 +551,21 @@ pub async fn set_holding_updated_at(
     .await
     .unwrap();
 }
+
+/// `ExchangeRate.stubs(:find_or_fetch_rate).returns(nil)`: no stored rate converts anything.
+pub async fn destroy_rates(db: &Db) {
+    sqlx::query("DELETE FROM exchange_rates")
+        .execute(db)
+        .await
+        .unwrap();
+}
+
+/// `holding.update!(price_at_parity: true)` for every holding of the account on `date`.
+pub async fn mark_holdings_at_parity(db: &Db, account_id: Uuid, date: NaiveDate) {
+    sqlx::query("UPDATE holdings SET price_at_parity = true WHERE account_id = $1 AND date = $2")
+        .bind(account_id)
+        .bind(date)
+        .execute(db)
+        .await
+        .unwrap();
+}

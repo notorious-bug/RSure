@@ -38,10 +38,11 @@ use super::series;
 macro_rules! candidate_entry_sql {
     ($tail:literal) => {
         concat!(
-            "SELECT e.*, t.kind::text AS tx_kind, t.merchant_id AS tx_merchant_id, t.extra AS tx_extra \
+            "SELECT e.*, t.kind::text AS tx_kind, t.merchant_id AS tx_merchant_id, t.extra AS tx_extra, m.name AS tx_merchant_name \
              FROM entries e \
              JOIN accounts a ON a.id = e.account_id \
-             JOIN transactions t ON t.id = e.entryable_id",
+             JOIN transactions t ON t.id = e.entryable_id \
+             LEFT JOIN merchants m ON m.id = t.merchant_id",
             " ",
             $tail
         )
@@ -268,6 +269,8 @@ struct EntryView {
     transfer: bool,
     /// `entry.entryable.merchant_id`.
     merchant_id: Option<Uuid>,
+    /// `entry.entryable.merchant&.name`.
+    merchant_name: Option<String>,
     /// `entry.entryable.pending?`.
     pending: bool,
 }
@@ -278,6 +281,7 @@ impl EntryView {
         Some(Self {
             transfer: TRANSFER_KINDS.contains(&row.tx_kind.as_str()),
             merchant_id: row.tx_merchant_id,
+            merchant_name: row.tx_merchant_name,
             pending: pending_extra(&row.tx_extra),
             date,
             row: row.entry,
@@ -297,6 +301,18 @@ struct EntryRow {
     tx_kind: String,
     tx_merchant_id: Option<Uuid>,
     tx_extra: Value,
+    tx_merchant_name: Option<String>,
+}
+
+/// `named_on?`: the entry's bank text is a name the series knows, or its merchant carries one of
+/// the series' own names.
+fn named_on(row: &RecurringTransaction, entry: &EntryView) -> bool {
+    series::named_on(
+        &entry.row.name,
+        entry.merchant_name.as_deref(),
+        &series::known_names(row),
+        &series::own_names(row),
+    )
 }
 
 /// `Transaction.pending_extra?`: a provider's pending flag, read as ActiveModel reads booleans.
@@ -469,6 +485,8 @@ impl<'a> Matcher<'a> {
                    AND e.amount = ANY($4) \
                    AND e.id NOT IN (SELECT entry_id FROM recurring_allocations WHERE entry_id IS NOT NULL) \
                    AND ($5::uuid IS NULL OR e.account_id = $5) \
+                   AND e.id NOT IN (SELECT entry_id FROM recurring_match_rejections \
+                                     WHERE recurring_transaction_id = $6) \
                  ORDER BY e.id"
             ))
             .bind(self.family_id)
@@ -476,6 +494,7 @@ impl<'a> Matcher<'a> {
             .bind(allocation.paid_on)
             .bind(&amounts)
             .bind(series.account_id)
+            .bind(series.id)
             .fetch_all(self.db)
             .await?;
 
@@ -1101,6 +1120,8 @@ impl<'a> Matcher<'a> {
             // The other side of a split already pays a bill: this entry is not money the occurrence
             // can have, but another charge still can.
             Err(AllocatorError::SplitCounterpartAllocated(_)) => Ok(false),
+            // Rejected (Unlink or "Not this one") while this run was underway.
+            Err(AllocatorError::RejectedPair) => Ok(false),
             // Already allocated by an earlier run, or another occurrence took the entry's capacity.
             Err(AllocatorError::Db(sqlx::Error::Database(error)))
                 if error.code().as_deref() == Some("23505") =>
@@ -1469,7 +1490,7 @@ impl<'a> Matcher<'a> {
         }
         match row.merchant_id {
             Some(merchant) => Ok(entry.merchant_id == Some(merchant)),
-            None => Ok(series::known_names(row).contains(&normalize_name(&entry.row.name))),
+            None => Ok(named_on(row, entry)),
         }
     }
 
@@ -1533,6 +1554,11 @@ impl<'a> Matcher<'a> {
         {
             return Ok(entry_merchant == series_merchant);
         }
+        // As in score: a payment naming another bill's reference is that bill's.
+        if named_on(row, entry) && !self.conflicting_reference(row, entry).await? {
+            return Ok(true);
+        }
+
         let candidate = normalize_name(&entry.row.name);
         Ok(series::known_names(row).iter().any(|known| {
             candidate == *known

@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::NaiveDate;
+use chrono::{NaiveDate, NaiveDateTime};
 use kernel::db::Db;
 use rust_decimal::Decimal;
 use sqlx::PgConnection;
@@ -15,9 +15,12 @@ use kernel::models::{SecuritySplit, Trade};
 
 use super::gapfill::SplitRatios;
 use super::holding_data::{HoldingData, Ratio};
-use super::lot_book::{Disposal, Lot, LotBook};
+use super::lot_book::{Disposal, Lot, LotBook, LotRank};
 use super::portfolio_cache::{AccountCtx, EntryTrade, PortfolioCache};
-use super::trade_helpers::{self, ManualLotCosts, load_manual_lot_costs_in};
+use super::trade_helpers::{
+    self, ManualCostBases, ManualCostBasis, ManualLotCosts, load_manual_cost_bases_in,
+    load_manual_lot_costs_in,
+};
 
 /// The lot-book operations the calculators use. Arguments and results mirror [`LotBook`].
 pub trait CostBook {
@@ -40,6 +43,16 @@ pub trait CostBook {
     fn unpriced(&self) -> bool;
     fn unknown_cost(&self) -> bool;
     fn settle_opening(&mut self, target: Decimal, bound: Decimal);
+    /// Sets the cost of the units a user's per-unit figure covers (see [`LotBook::restate`]).
+    fn restate(
+        &mut self,
+        unit_cost: Decimal,
+        held_qty: Decimal,
+        covered_qty: Option<Decimal>,
+        entered: Option<&LotRank<'_>>,
+    );
+    /// The open lots, for a book that keeps them.
+    fn open_lots(&self) -> Vec<Lot>;
     fn open_qty(&self) -> Decimal;
     fn shortfall(&self) -> Decimal;
     /// Every lot booked, open or closed.
@@ -89,6 +102,20 @@ impl CostBook for LotBook {
         LotBook::settle_opening(self, target, bound)
     }
 
+    fn restate(
+        &mut self,
+        unit_cost: Decimal,
+        held_qty: Decimal,
+        covered_qty: Option<Decimal>,
+        entered: Option<&LotRank<'_>>,
+    ) {
+        LotBook::restate(self, unit_cost, held_qty, covered_qty, entered)
+    }
+
+    fn open_lots(&self) -> Vec<Lot> {
+        LotBook::lots(self).to_vec()
+    }
+
     fn open_qty(&self) -> Decimal {
         LotBook::open_qty(self)
     }
@@ -122,6 +149,51 @@ pub struct CalcInputs {
     pub account: AccountCtx,
     pub cache: PortfolioCache,
     pub manual_lot_costs: ManualLotCosts,
+    /// The per-share figures the user locked, by security and date.
+    pub manual_cost_bases: ManualCostBases,
+    /// When each trade entry was created, by entry id.
+    pub trade_entry_created_at: HashMap<Uuid, NaiveDateTime>,
+    /// Each trade entry's place in the order it was entered.
+    pub trade_entry_order: HashMap<Uuid, i64>,
+}
+
+impl CalcInputs {
+    /// Whether the trade entry `source_id` was created after `time`.
+    pub fn entered_after(&self, source_id: Option<Uuid>, time: NaiveDateTime) -> bool {
+        source_id
+            .and_then(|id| self.trade_entry_created_at.get(&id))
+            .is_some_and(|created_at| *created_at > time)
+    }
+
+    /// `restate_at_manual_cost_basis`: restates a security's lot book at the user's figure for the
+    /// `held` units at the end of its date. Units in lots from trades entered after the figure
+    /// keep their own cost, whatever the trades' dates: a sale entered later relieves every lot,
+    /// so the units the figure still covers are what is held less what those later lots still
+    /// hold, never more than the quantity it was set for. A lock from before the time was
+    /// recorded covers the quantity it was set for.
+    pub fn restate_at_manual_cost_basis<B: CostBook>(
+        &self,
+        book: &mut B,
+        lock: &ManualCostBasis,
+        held: Decimal,
+    ) {
+        let mut covered = lock.qty.map_or(held, |qty| qty.min(held));
+        if let Some(locked_at) = lock.locked_at {
+            let entered_later: Decimal = book
+                .open_lots()
+                .iter()
+                .filter(|lot| self.entered_after(lot.source_id, locked_at))
+                .map(|lot| lot.qty)
+                .sum();
+            covered = covered.min(held - entered_later);
+            covered = covered.max(Decimal::ZERO).min(held);
+        }
+        let rank = |lot: &Lot| {
+            lot.source_id
+                .and_then(|id| self.trade_entry_order.get(&id).copied())
+        };
+        book.restate(lock.cost, held, Some(covered), Some(&rank));
+    }
 }
 
 /// The split ratios of the cache's history, by security and ex-date, as gapfill reads them.
@@ -219,9 +291,25 @@ pub async fn load_inputs_in(
     let account = AccountCtx::load_in(conn, account_id, today).await?;
     let cache = PortfolioCache::load_in(conn, &account, use_holdings, security_ids, today).await?;
     let manual_lot_costs = load_manual_lot_costs_in(conn, account_id).await?;
+    let manual_cost_bases =
+        load_manual_cost_bases_in(conn, &account, cache.rates(), security_ids).await?;
+    let mut entries: Vec<&EntryTrade> = cache.get_trades(None);
+    let trade_entry_created_at = entries
+        .iter()
+        .map(|entry| (entry.entry.id, entry.entry.created_at))
+        .collect();
+    entries.sort_by_key(|entry| (entry.entry.created_at, entry.entry.id));
+    let trade_entry_order = entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| (entry.entry.id, index as i64))
+        .collect();
     Ok(CalcInputs {
         account,
         cache,
         manual_lot_costs,
+        manual_cost_bases,
+        trade_entry_created_at,
+        trade_entry_order,
     })
 }

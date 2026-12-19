@@ -6,7 +6,6 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-feat-investments.workspace = true
 anyhow.workspace = true
 kernel.workspace = true
 axum.workspace = true

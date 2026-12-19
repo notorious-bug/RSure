@@ -172,7 +172,7 @@ data or reference export.
 | `rows` | Row count in each in-scope table in the two databases. |
 | `ws12` | The balance calculator against Sure's persisted balances in a fresh copy. This check uses the WS-12 exact comparison. |
 | `ws15` | The RSure income statement against a Sure Rails export. |
-| `ws25` | Loan payment dates, amounts and remaining balances against a Sure Rails export. |
+| `ws25` | Every loan's amortisation schedule and payoff date against a Sure Rails export. |
 | `ws23` | Recurring occurrences, allocations and suggested patterns against Sure's persisted rows in a fresh copy. |
 | `recompute` | Daily balances rebuilt with the balance sync materializer, compared to Sure's original database. |
 
@@ -195,11 +195,18 @@ RAILS_ENV=production DATABASE_URL="$SURE_DATABASE_URL" bin/rails runner '
 parity --check ws15 --today "$PARITY_DATE" --ws15-export rsure/data/sure_ws15.json
 ```
 
-For loan schedules, export from the Sure reference app against the source
-copy and use the same family-local date for the parity command.
+WS-25 works the same way with `tools/parity/ruby/ws25_export.rb`:
 
 ```sh
-bin/rails runner rsure/tools/parity/ruby/ws25_export.rb "$FAMILY_ID" "$PARITY_DATE" > rsure/data/sure_ws25.json
+RAILS_ENV=production DATABASE_URL="$SURE_DATABASE_URL" bin/rails runner '
+  original = $stdout
+  File.open("rsure/data/sure_ws25.json", "w", 0600) do |out|
+    $stdout = out
+    load "rsure/tools/parity/ruby/ws25_export.rb"
+  ensure
+    $stdout = original
+  end
+' "$FAMILY_ID" "$PARITY_DATE"
 parity --check ws25 --today "$PARITY_DATE" --ws25-export rsure/data/sure_ws25.json
 ```
 
@@ -213,12 +220,14 @@ If the run fails partway, restore the disposable copy before rerunning.
 parity --check recompute --today "$PARITY_DATE" --recompute-target rsure_recompute
 ```
 
-The recompute check rebuilds investment holdings before calculating balances.
-It preserves provider snapshots and manual cost bases, and compares monetary
-fields within 0.01 in their own currency.
+The recompute check compares monetary fields within 0.01 in their own currency
+and reports the first differing date for each field or missing row per
+account/currency. Until WS-24 provides the holdings materializer, the harness
+uses Sure's stored holdings as input to balance sync and reports holdings
+recompute as pending.
 
-Exit codes are `0` for selected checks passing, `1` for differences, and `2` for a
-check or usage error.
+Exit codes are `0` for selected checks passing, `1` for differences, `2` for a
+check or usage error and `3` when balances pass and holdings are pending.
 
 ## Restore safety regression check
 

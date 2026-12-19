@@ -82,6 +82,8 @@ _Generated from Sure `main` on 2026-12-07. Sizes are estimates (bytes ÷ 42)._
 
 ## Port status (WS-15 delivered on branch ws15-analytics)
 
+Ported since, in `crates/feat-investments/tests/investment_statement_cost_fallback.rs` (the statement uses WS-24's trade-history cost fallback): "data_quality_issues flags missing cost basis, stale prices and unhealthy providers", and the three negative-position tests that build holdings with the materializer.
+
 Deliberately skipped Sure tests, with the reason.
 
 **Waiting for WS-24 (trade-history cost replay, Holding materializer) or WS-30 (price importer):** all in `test/models/investment_statement_test.rb`.
@@ -90,10 +92,6 @@ Deliberately skipped Sure tests, with the reason.
 - "unrealized gains read the trade-history cost of every holding in one query"
 - "holdings_table_rows reads the trade-history cost of every holding in one query"
 - "top_holdings and allocation keep their figures on a mixed portfolio"
-- "data_quality_issues flags missing cost basis, stale prices and unhealthy providers"
-- "data_quality_issues flags a position that went below zero, with its account"
-- "data_quality_issues still flags a negative position that later recovered"
-- "data_quality_issues flags a negative position with no holding left today"
 - "data_quality_issues does not count old carried-forward prices as quotes" (needs the price importer and a provider mock, WS-30)
 - "the totals query is planned below jit_above_cost" (needs a 4,500-row bulk insert plus EXPLAIN; can be ported later)
 - Four Trade Republic settlement tests: "Trade Republic buys and sales settled on its Cash account are neither contributions nor withdrawals", "a bank deposit into Trade Republic Cash counts once, not again when it buys shares", "a Trade Republic settlement whose amounts were negated together is still internal", "credit card and loan payments from Trade Republic Cash are not withdrawals" (need the Trade Republic sync; the settlement SQL is ported).

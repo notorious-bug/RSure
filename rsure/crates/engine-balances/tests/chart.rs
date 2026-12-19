@@ -222,3 +222,90 @@ async fn balances_in_another_currency_than_the_account_are_ignored() {
 
     assert_eq!(amounts(&series), [d(100)]);
 }
+
+#[tokio::test]
+async fn a_balance_carried_forward_from_an_earlier_day_shows_no_change_on_later_points() {
+    let w = world().await;
+    let account = w.bare_account("Depository", "USD").await;
+    balance_row(&w, account, days_ago(2), 1000).await;
+    let period = custom(days_ago(2), today());
+
+    let series = builder(&[account], "USD", &period)
+        .balance_series(&w.db)
+        .await
+        .unwrap();
+
+    assert_eq!(amounts(&series), [d(1000), d(1000), d(1000)]);
+    let values = series.values();
+    for value in &values[1..] {
+        assert_eq!(value.trend.previous().amount(), d(1000));
+    }
+}
+
+#[tokio::test]
+async fn missing_currencies_lists_each_currency_the_series_leaves_out_once() {
+    let w = world().await;
+    let usd = w.bare_account("Depository", "USD").await;
+    let gbp = w.bare_account("Depository", "GBP").await;
+    balance_row(&w, usd, days_ago(1), 100).await;
+    balance_row(&w, usd, today(), 100).await;
+    balance_row(&w, gbp, days_ago(1), 50).await;
+    balance_row(&w, gbp, today(), 50).await;
+
+    let missing = builder(&[usd, gbp], "EUR", &custom(days_ago(1), today()))
+        .missing_currencies(&w.db)
+        .await
+        .unwrap();
+
+    assert_eq!(missing, ["GBP", "USD"]);
+}
+
+#[tokio::test]
+async fn missing_currencies_is_empty_when_every_rate_is_known() {
+    let w = world().await;
+    let usd = w.bare_account("Depository", "USD").await;
+    balance_row(&w, usd, today(), 100).await;
+    w.exchange_rate(&rate(today(), "USD", "EUR", "2")).await;
+
+    let missing = builder(&[usd], "EUR", &custom(today(), today()))
+        .missing_currencies(&w.db)
+        .await
+        .unwrap();
+
+    assert!(missing.is_empty());
+}
+
+#[tokio::test]
+async fn the_valued_balance_series_is_empty_when_no_account_could_be_converted() {
+    let w = world().await;
+    let usd = w.bare_account("Depository", "USD").await;
+    balance_row(&w, usd, today(), 100).await;
+    let period = custom(today(), today());
+
+    let strict = builder(&[usd], "EUR", &period)
+        .balance_series_requiring_valued_balance(&w.db)
+        .await
+        .unwrap();
+    let lenient = builder(&[usd], "EUR", &period)
+        .balance_series(&w.db)
+        .await
+        .unwrap();
+
+    assert!(strict.values().is_empty());
+    assert_eq!(amounts(&lenient), [d(0)]);
+}
+
+#[tokio::test]
+async fn the_valued_balance_series_keeps_converted_days() {
+    let w = world().await;
+    let usd = w.bare_account("Depository", "USD").await;
+    balance_row(&w, usd, today(), 100).await;
+    w.exchange_rate(&rate(today(), "USD", "EUR", "2")).await;
+
+    let series = builder(&[usd], "EUR", &custom(today(), today()))
+        .balance_series_requiring_valued_balance(&w.db)
+        .await
+        .unwrap();
+
+    assert_eq!(amounts(&series), [d(200)]);
+}

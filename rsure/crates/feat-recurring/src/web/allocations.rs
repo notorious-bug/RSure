@@ -208,7 +208,7 @@ async fn destroy(
         allocation.recurring_occurrence_id,
         family_clock(&current),
     )
-    .unallocate(&state.db, allocation.id)
+    .unallocate_and_reject(&state.db, allocation.id)
     .await
     .map_err(internal)?;
     let flash = Flash::notice(t("recurring_allocations.destroy.success"));

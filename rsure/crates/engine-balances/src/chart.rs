@@ -40,7 +40,8 @@ enum Column {
 #[derive(Debug, FromRow)]
 struct BalanceRow {
     date: NaiveDate,
-    missing_currency: Option<String>,
+    has_valued_balance: bool,
+    missing_currencies: Option<Vec<String>>,
     end_balance: Decimal,
     end_cash_balance: Decimal,
     end_holdings_balance: Decimal,
@@ -114,15 +115,38 @@ impl ChartSeriesBuilder {
     }
 
     pub async fn balance_series(&self, db: &Db) -> Result<Series<Money>, ChartError> {
-        self.build(db, Column::Balance).await
+        self.build(db, Column::Balance, false).await
+    }
+
+    /// The balance series, empty unless some day has a balance the rates could value: a day on
+    /// which every account is left out of the sum would otherwise chart as a run of zeros.
+    pub async fn balance_series_requiring_valued_balance(
+        &self,
+        db: &Db,
+    ) -> Result<Series<Money>, ChartError> {
+        self.build(db, Column::Balance, true).await
+    }
+
+    /// Currencies the balance series leaves out of at least one of its days: an account holds a
+    /// balance then and there is no usable rate to convert it.
+    pub async fn missing_currencies(&self, db: &Db) -> Result<Vec<String>, ChartError> {
+        let mut currencies: Vec<String> = self
+            .balance_rows(db)
+            .await?
+            .into_iter()
+            .flat_map(|row| row.missing_currencies.unwrap_or_default())
+            .collect();
+        currencies.sort();
+        currencies.dedup();
+        Ok(currencies)
     }
 
     pub async fn cash_balance_series(&self, db: &Db) -> Result<Series<Money>, ChartError> {
-        self.build(db, Column::Cash).await
+        self.build(db, Column::Cash, false).await
     }
 
     pub async fn holdings_balance_series(&self, db: &Db) -> Result<Series<Money>, ChartError> {
-        self.build(db, Column::Holdings).await
+        self.build(db, Column::Holdings, false).await
     }
 
     /// Unrealized gains: market value minus cost basis over the latest holding per security.
@@ -187,8 +211,8 @@ impl ChartSeriesBuilder {
         )
     }
 
-    async fn build(&self, db: &Db, column: Column) -> Result<Series<Money>, ChartError> {
-        let rows: Vec<BalanceRow> = sqlx::query_as(BALANCE_SQL)
+    async fn balance_rows(&self, db: &Db) -> Result<Vec<BalanceRow>, ChartError> {
+        Ok(sqlx::query_as(BALANCE_SQL)
             .bind(self.start_date)
             .bind(self.end_date)
             .bind(&self.interval)
@@ -197,11 +221,26 @@ impl ChartSeriesBuilder {
             .bind(self.active_until_json())
             .bind(&self.account_ids)
             .fetch_all(db)
-            .await?;
+            .await?)
+    }
+
+    async fn build(
+        &self,
+        db: &Db,
+        column: Column,
+        require_valued_balance: bool,
+    ) -> Result<Series<Money>, ChartError> {
+        let mut rows = self.balance_rows(db).await?;
+        if require_valued_balance && rows.iter().all(|row| !row.has_valued_balance) {
+            rows.clear();
+        }
         let mut values = Vec::with_capacity(rows.len());
         for row in rows {
             if self.strict_currency_conversion
-                && let Some(from_currency) = row.missing_currency.clone()
+                && let Some(from_currency) = row
+                    .missing_currencies
+                    .as_ref()
+                    .and_then(|currencies| currencies.iter().min().cloned())
             {
                 return Err(ChartError::MissingRate {
                     from_currency,

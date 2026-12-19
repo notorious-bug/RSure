@@ -163,5 +163,8 @@ pub async fn security_transfer(
                 .date(date),
         )
         .await;
+    // A journal moves units and no cash.
+    w.set_entry_amount(out_leg, "0").await;
+    w.set_entry_amount(in_leg, "0").await;
     (out_leg, in_leg)
 }

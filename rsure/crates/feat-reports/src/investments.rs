@@ -2,7 +2,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use analytics::investment_flow_statement::{InvestmentFlowStatement, PeriodTotals};
-use analytics::investment_statement::HoldingAllocation;
+use analytics::investment_statement::{HoldingAllocation, InvestmentStatement};
 use analytics::scope::FamilyScope;
 use chrono::NaiveDate;
 use feat_investments::holding::{Holding, preload_avg_costs};
@@ -163,7 +163,7 @@ pub(crate) async fn load(
     family: &FamilyScope,
     period: &Period,
 ) -> sqlx::Result<Option<Metrics>> {
-    let statement = feat_investments::holding::investment_statement(db.clone(), family.clone());
+    let statement = InvestmentStatement::new(db.clone(), family.clone());
     let sales = sales(db, family, period).await?;
     if sales.is_empty() && statement.investment_accounts().await?.is_empty() {
         return Ok(None);

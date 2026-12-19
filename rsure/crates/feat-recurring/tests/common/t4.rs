@@ -80,6 +80,7 @@ pub fn new_row(
         category_id: None,
         created_at: now,
         currency: currency.to_string(),
+        declared_on: None,
         dedup_scope: String::new(),
         destination_account_id: None,
         end_after_count: None,

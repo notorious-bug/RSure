@@ -4,6 +4,8 @@
 //! (and, for an incremental forward sync, the persisted prior balance) happens in
 //! [`crate::materializer`] and the `calculate_*` wrappers at the bottom.
 
+use std::cell::Cell;
+
 use chrono::{Duration, NaiveDate};
 use kernel::db::Db;
 use kernel::models::ValuationKind;
@@ -35,6 +37,9 @@ pub struct BalanceData {
     pub non_cash_adjustments: Decimal,
     pub net_market_flows: Decimal,
     pub flows_factor: i32,
+    /// Whether a holding counted in this day's balance was valued at 1:1, so the figures are
+    /// wrong by the FX gap until the next total resets them.
+    pub holdings_valued_at_parity: bool,
 }
 
 impl BalanceData {
@@ -81,6 +86,10 @@ struct Base<'a> {
     account: &'a AccountFacts,
     cache: &'a SyncCache,
     today: NaiveDate,
+    /// Whether the last cash balance taken from a total was derived from a holdings value at 1:1.
+    /// Cash taken from a total is the total less that day's holdings, so a holding valued at 1:1
+    /// there skews the cash too, and every day carried on from it, until the next total resets it.
+    cash_at_parity: Cell<bool>,
 }
 
 impl Base<'_> {
@@ -93,6 +102,10 @@ impl Base<'_> {
     }
 
     fn derive_cash_balance_on_date_from_total(&self, total: Decimal, date: NaiveDate) -> Decimal {
+        self.cash_at_parity.set(
+            self.account.balance_type == BalanceType::Investment
+                && self.cache.holdings_valued_at_parity(date),
+        );
         match self.account.balance_type {
             BalanceType::Investment => total - self.holdings_value(date),
             BalanceType::Cash => total,
@@ -244,6 +257,8 @@ impl Base<'_> {
             non_cash_adjustments,
             net_market_flows,
             flows_factor: self.flows_factor(),
+            holdings_valued_at_parity: self.account.balance_type == BalanceType::Investment
+                && (self.cache.holdings_valued_at_parity(date) || self.cash_at_parity.get()),
         }
     }
 
@@ -274,6 +289,7 @@ pub fn forward(
         account,
         cache,
         today,
+        cash_at_parity: Cell::new(false),
     };
     let factor = Decimal::from(base.flows_factor());
     let mut start_cash = start.start_cash_balance;
@@ -353,6 +369,7 @@ pub fn opening_starting_balances(
         account,
         cache,
         today,
+        cash_at_parity: Cell::new(false),
     };
     if base.calculation_start_date() < account.opening_anchor_date {
         return (ZERO, ZERO);
@@ -370,6 +387,7 @@ pub fn reverse(account: &AccountFacts, cache: &SyncCache, today: NaiveDate) -> V
         account,
         cache,
         today,
+        cash_at_parity: Cell::new(false),
     };
     let factor = Decimal::from(base.flows_factor());
     let anchor_date = account.current_anchor_date(today);
@@ -430,8 +448,13 @@ pub fn reverse(account: &AccountFacts, cache: &SyncCache, today: NaiveDate) -> V
         // The one-day bridge from the opening anchor to the first derived day.
         if opening_anchor_date.is_some_and(|d| date == d + Duration::days(1)) {
             let opening_total = account.opening_anchor_balance();
+            // The boundary day's end cash still comes from the later anchor, so its 1:1 mark is
+            // kept alongside the opening anchor's.
+            let end_cash_at_parity = base.cash_at_parity.get();
             let opening_cash = base
                 .derive_cash_balance_on_date_from_total(opening_total, account.opening_anchor_date);
+            base.cash_at_parity
+                .set(base.cash_at_parity.get() || end_cash_at_parity);
             let opening_non_cash = opening_total - opening_cash;
             let cash_flows_total = (flows.cash_inflows - flows.cash_outflows) * factor;
             let non_cash_flows_total = (flows.non_cash_inflows - flows.non_cash_outflows) * factor;
@@ -519,8 +542,8 @@ pub async fn calculate_forward_for(
     if let Some(window_start) = window_start
         && !multi_currency_account(db, account, today).await?
     {
-        let prior: Option<(Option<Decimal>, Option<Decimal>)> = sqlx::query_as(
-            "SELECT end_cash_balance, end_non_cash_balance FROM balances \
+        let prior: Option<(Option<Decimal>, Option<Decimal>, bool)> = sqlx::query_as(
+            "SELECT end_cash_balance, end_non_cash_balance, holdings_valued_at_parity FROM balances \
              WHERE account_id = $1 AND currency = $2 AND date = $3",
         )
         .bind(account.id)
@@ -529,9 +552,12 @@ pub async fn calculate_forward_for(
         .fetch_optional(db)
         .await?;
         // A non-zero non-cash part (holdings) is recalculated in full by the holdings
-        // materializer, so a persisted seed could be stale against fresh prices.
-        if let Some((cash, non_cash)) = prior
+        // materializer, so a persisted seed could be stale against fresh prices. A prior day
+        // marked as valued at 1:1 may carry that valuation in its cash, and only a full run
+        // carries the mark with it.
+        if let Some((cash, non_cash, at_parity)) = prior
             && non_cash.unwrap_or_default().is_zero()
+            && !at_parity
         {
             seed = Some((cash.unwrap_or_default(), non_cash.unwrap_or_default()));
         }

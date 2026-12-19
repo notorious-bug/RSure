@@ -1069,3 +1069,142 @@ fn assert_holdings(
         );
     }
 }
+
+/// Sure: test/models/holding/reverse_calculator_test.rb: "a price kept at 1:1 is marked on the calculated rows"
+#[tokio::test]
+async fn a_price_kept_at_1_1_is_marked_on_the_calculated_rows() {
+    let db = fixture_db().await;
+    let account = test_account(&db).await;
+    destroy_rates(&db).await;
+    let euro = create_ticker(&db, "EURR", "Euro listed").await;
+    let dollar = create_ticker(&db, "USDR", "Dollar listed").await;
+    for day in [days_ago(1), today()] {
+        create_price(&db, euro, day, dec!(100), "EUR").await;
+        create_price(&db, dollar, day, dec!(100), "USD").await;
+    }
+    create_holding(
+        &db,
+        account,
+        euro,
+        today(),
+        dec!(10),
+        dec!(100),
+        dec!(1000),
+        "EUR",
+        None,
+    )
+    .await;
+    create_holding(
+        &db,
+        account,
+        dollar,
+        today(),
+        dec!(10),
+        dec!(100),
+        dec!(1000),
+        "USD",
+        None,
+    )
+    .await;
+
+    let snapshot = snapshot_of(&[(euro, dec!(10)), (dollar, dec!(10))]);
+    let calculated = reverse(&db, account, &snapshot).await;
+
+    let marks = |security: Uuid| -> Vec<bool> {
+        calculated
+            .iter()
+            .filter(|h| h.security_id == security)
+            .map(|h| h.price_at_parity)
+            .collect()
+    };
+    assert_eq!(vec![true, true], marks(euro));
+    assert_eq!(vec![false, false], marks(dollar));
+}
+
+/// Sure: test/models/holding/reverse_calculator_test.rb: "a reused calculated price valued at 1:1 stays marked"
+#[tokio::test]
+async fn a_reused_calculated_price_valued_at_1_1_stays_marked() {
+    let db = fixture_db().await;
+    let account = test_account(&db).await;
+    let security = create_ticker(&db, "EURP", "Euro listed").await;
+    let yesterday = days_ago(1);
+    create_holding(
+        &db,
+        account,
+        security,
+        yesterday,
+        dec!(10),
+        dec!(100),
+        dec!(1000),
+        "USD",
+        None,
+    )
+    .await;
+    create_holding(
+        &db,
+        account,
+        security,
+        today(),
+        dec!(10),
+        dec!(100),
+        dec!(1000),
+        "USD",
+        None,
+    )
+    .await;
+    mark_holdings_at_parity(&db, account, yesterday).await;
+
+    let snapshot = snapshot_of(&[(security, dec!(10))]);
+    let calculated = reverse(&db, account, &snapshot).await;
+
+    let by_date: HashMap<NaiveDate, bool> = calculated
+        .iter()
+        .map(|h| (h.date, h.price_at_parity))
+        .collect();
+    assert_eq!(
+        HashMap::from([(yesterday, true), (today(), false)]),
+        by_date
+    );
+}
+
+/// Sure: test/models/holding/reverse_calculator_test.rb: "a stored quote on the day clears a reused calculated price's 1:1 mark"
+#[tokio::test]
+async fn a_stored_quote_on_the_day_clears_a_reused_calculated_price_s_1_1_mark() {
+    let db = fixture_db().await;
+    let account = test_account(&db).await;
+    let security = create_ticker(&db, "EURQ", "Euro listed").await;
+    let yesterday = days_ago(1);
+    create_price(&db, security, yesterday, dec!(105), "USD").await;
+    create_holding(
+        &db,
+        account,
+        security,
+        yesterday,
+        dec!(10),
+        dec!(100),
+        dec!(1000),
+        "USD",
+        None,
+    )
+    .await;
+    create_holding(
+        &db,
+        account,
+        security,
+        today(),
+        dec!(10),
+        dec!(100),
+        dec!(1000),
+        "USD",
+        None,
+    )
+    .await;
+    mark_holdings_at_parity(&db, account, yesterday).await;
+
+    let snapshot = snapshot_of(&[(security, dec!(10))]);
+    let calculated = reverse(&db, account, &snapshot).await;
+    let held = calculated.iter().find(|h| h.date == yesterday).unwrap();
+
+    assert_eq!(dec!(105), held.price);
+    assert!(!held.price_at_parity);
+}

@@ -87,7 +87,7 @@ async fn holdings_table_rows_measures_a_rows_return_over_the_positions_whose_cos
 
     assert_eq!(aapl_row.accounts_count, 2);
     assert_eq!(aapl_row.qty, dec("15"));
-    assert_eq!(aapl_row.amount_money().amount(), dec("3000"));
+    assert_eq!(aapl_row.amount_money().unwrap().amount(), dec("3000"));
     assert!(
         aapl_row.missing_cost_basis,
         "one position has no known basis, so the row still warns"
@@ -113,8 +113,8 @@ async fn holdings_table_rows_measures_a_rows_return_over_the_positions_whose_cos
     );
     assert!(msft_row.day_change.is_none());
     // Weights use the same denominator as top_holdings: max(8000, 5000) of holdings plus cash.
-    assert_near(aapl_row.weight, "37.5");
-    assert_near(msft_row.weight, "25");
+    assert_near(aapl_row.weight.unwrap(), "37.5");
+    assert_near(msft_row.weight.unwrap(), "25");
 }
 
 fn assert_near(actual: Decimal, expected: &str) {

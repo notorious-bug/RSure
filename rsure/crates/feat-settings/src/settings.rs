@@ -56,7 +56,7 @@ async fn render(
     state: &AppState,
     current: &CurrentUser,
     path: &str,
-    _section: &str,
+    section: &str,
     title: &str,
     body: String,
 ) -> Response {
@@ -66,7 +66,7 @@ async fn render(
     }
     let mut page = Page::new(Html::raw(body)).title(title);
     page.page_title = Some(title.to_string());
-    page.settings_nav = ui::layouts::settings_nav(path);
+    page.settings_nav = ui::layouts::settings_nav::settings_nav(section);
     HtmlResponse(layout.settings(&page).0).into_response()
 }
 

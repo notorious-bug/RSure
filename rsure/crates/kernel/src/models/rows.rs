@@ -186,14 +186,21 @@ pub struct Depository {
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow, Serialize, Deserialize)]
 pub struct CreditCard {
     pub id: Uuid,
+    pub after_intro_apr: Option<Decimal>,
     pub annual_fee: Option<Decimal>,
     pub apr: Option<Decimal>,
     pub available_credit: Option<Decimal>,
     pub created_at: NaiveDateTime,
+    pub credit_limit: Option<Decimal>,
+    pub day_count_convention: String,
     pub due_day: Option<i32>,
+    pub due_days_after_close: Option<i32>,
     pub expiration_date: Option<NaiveDate>,
+    pub intro_apr_expires_on: Option<NaiveDate>,
     pub locked_attributes: Option<serde_json::Value>,
     pub minimum_payment: Option<Decimal>,
+    pub minimum_payment_floor: Option<Decimal>,
+    pub minimum_payment_percent: Option<Decimal>,
     pub statement_close_day: Option<i32>,
     pub subtype: Option<String>,
     pub updated_at: NaiveDateTime,
@@ -533,6 +540,9 @@ pub struct RecurringTransaction {
     pub category_id: Option<Uuid>,
     pub created_at: NaiveDateTime,
     pub currency: String,
+    /// The day a bill was declared active, by hand or any route that creates one already active. A
+    /// confirmed detection keeps none: its past was observed.
+    pub declared_on: Option<NaiveDate>,
     pub dedup_scope: String,
     pub destination_account_id: Option<Uuid>,
     pub end_after_count: Option<i32>,

@@ -639,6 +639,7 @@ impl<'a> Identifier<'a> {
             },
             created_at: self.clock.now,
             currency: identity.currency,
+            declared_on: None,
             dedup_scope: identity.dedup_scope,
             destination_account_id: None,
             end_after_count: None,

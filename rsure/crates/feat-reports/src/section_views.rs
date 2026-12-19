@@ -4,6 +4,7 @@ use analytics::{
         IncomeStatement,
         spending_comparison::{self, Row, SpendingComparison},
     },
+    investment_statement::InvestmentStatement,
     scope::FamilyScope,
 };
 use chrono::{DateTime, NaiveDate, Utc};
@@ -553,8 +554,13 @@ pub(crate) async fn investments(
                 .map(|holding| TableRow {
                     cells: vec![
                         format!("{} · {}", holding.ticker(), holding.name()),
-                        format!("{:.1}%", holding.weight),
-                        holding.amount.format(),
+                        ui::holding_value::weight_text(holding.weight, |weight| {
+                            format!("{weight:.1}%")
+                        }),
+                        holding.amount.map_or_else(
+                            || ui::i18n::t("shared.holding_value.unavailable"),
+                            |amount| amount.format(),
+                        ),
                         holding
                             .trend
                             .map_or_else(|| label("no_data"), |trend| trend.percent_formatted()),
@@ -601,7 +607,7 @@ pub(crate) async fn investments(
         })
         .collect();
     if output == Output::Page {
-        let statement = feat_investments::holding::investment_statement(db.clone(), scope.clone());
+        let statement = InvestmentStatement::new(db.clone(), scope.clone());
         let accounts = statement.investment_accounts().await?;
         if !accounts.is_empty() {
             tables.push(TableView {

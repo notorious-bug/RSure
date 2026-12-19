@@ -45,6 +45,8 @@ pub struct ReportRow {
     pub family_currency: bool,
     pub kind: String,
     pub trade: bool,
+    /// A provider's pending flag on the transaction.
+    pub pending: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -149,11 +151,12 @@ async fn load_rows(
         "e.date",
     );
     let mut sql = format!(
-        "SELECT e.id, e.name, e.date, e.account_id, t.category_id, e.amount, e.amount * {rate} AS converted, e.currency = '{}' AS family_currency, t.kind, false AS trade FROM entries e JOIN accounts a ON a.id = e.account_id JOIN transactions t ON t.id = e.entryable_id AND e.entryable_type = 'Transaction' WHERE {tx_conditions}",
-        family.currency.replace('\'', "''")
+        "SELECT e.id, e.name, e.date, e.account_id, t.category_id, e.amount, e.amount * {rate} AS converted, e.currency = '{}' AS family_currency, t.kind, false AS trade, NOT ({pending}) AS pending FROM entries e JOIN accounts a ON a.id = e.account_id JOIN transactions t ON t.id = e.entryable_id AND e.entryable_type = 'Transaction' WHERE {tx_conditions}",
+        family.currency.replace('\'', "''"),
+        pending = scoped.pending_providers_sql("t").trim_start_matches("AND ")
     );
     if trades && filters.category_id.is_none() && filters.tag_ids.is_empty() {
-        sql.push_str(&format!(" UNION ALL SELECT e.id, e.name, e.date, e.account_id, NULL::uuid AS category_id, e.amount, e.amount * {rate} AS converted, e.currency = '{}' AS family_currency, '' AS kind, true AS trade FROM entries e JOIN accounts a ON a.id = e.account_id JOIN trades t ON t.id = e.entryable_id AND e.entryable_type = 'Trade' WHERE {conditions} AND (t.investment_activity_label IN ('Dividend','Interest','Fee') OR (t.qty = 0 AND (t.investment_activity_label IS NULL OR t.investment_activity_label NOT IN ('Buy','Sell','Reinvestment','Sweep In','Sweep Out','Exchange','Contribution','Withdrawal','Transfer'))))", family.currency.replace('\'', "''")));
+        sql.push_str(&format!(" UNION ALL SELECT e.id, e.name, e.date, e.account_id, NULL::uuid AS category_id, e.amount, e.amount * {rate} AS converted, e.currency = '{}' AS family_currency, '' AS kind, true AS trade, false AS pending FROM entries e JOIN accounts a ON a.id = e.account_id JOIN trades t ON t.id = e.entryable_id AND e.entryable_type = 'Trade' WHERE {conditions} AND (t.investment_activity_label IN ('Dividend','Interest','Fee') OR (t.qty = 0 AND (t.investment_activity_label IS NULL OR t.investment_activity_label NOT IN ('Buy','Sell','Reinvestment','Sweep In','Sweep Out','Exchange','Contribution','Withdrawal','Transfer'))))", family.currency.replace('\'', "''")));
     }
     sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .fetch_all(statement.db())
@@ -181,7 +184,11 @@ impl ReportTransactions {
                 row.kind.as_str(),
                 "loan_payment" | "investment_contribution"
             );
+            // Pending and future-dated rows are left out, as the income statement leaves them out
+            // of spending.
             if !row.trade
+                && !row.pending
+                && row.date <= statement.family().today
                 && row.kind != "funds_movement"
                 && row.kind != "cc_payment"
                 && (statement.family().investment_contributions_as_spending

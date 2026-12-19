@@ -5,19 +5,26 @@
 //! one statement (`Memo`), which is the guarantee Sure's request-level memoization gives. Single
 //! user: there is no `user` scope.
 //!
-//! The application supplies a batched trade-history fallback for holdings without a stored basis.
+//! Holdings are read from the `holdings` table. A holding's average cost is the stored cost basis,
+//! else the figure replayed from its trade history (`Holding#avg_cost`'s fallback), which WS-24
+//! owns and installs through [`install_avg_cost_fallback`]. Until one is installed a holding
+//! without a stored basis has no average cost.
 //!
 //! The helpers the allocation and holdings-table parts share are `pub(crate)` on [`Ctx`], which
 //! holds one snapshot of the accounts, holdings and rates.
 
 pub mod allocation;
 pub mod data_quality;
+pub mod historical_scope;
 pub mod holdings_table;
+pub mod period_return;
+pub mod series;
 pub mod totals;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use chrono::NaiveDate;
 use kernel::db::Db;
@@ -26,7 +33,10 @@ use kernel::period::{Period, Trend};
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
+use self::historical_scope::HistoricalScope;
 use self::totals::{Totals, TotalsSums};
+use crate::portfolio::daily_returns::{DailyReturns, DailyReturnsError};
+use crate::portfolio::flow_classifier::TRANSFER_LABEL;
 use crate::scope::FamilyScope;
 use crate::sql::{quote, uuid_list};
 
@@ -86,27 +96,45 @@ impl HeldSecurity {
     }
 }
 
+/// Replays the trade history of holdings that have no stored cost basis and returns the average
+/// cost per holding id, in each holding's currency. A holding with no figure is left out.
+pub type AvgCostFallback = for<'a> fn(&'a Db, &'a [kernel::models::Holding]) -> AvgCostFuture<'a>;
+
+/// What an [`AvgCostFallback`] returns: the average cost by holding id.
+pub type AvgCostFuture<'a> =
+    Pin<Box<dyn Future<Output = sqlx::Result<HashMap<Uuid, Decimal>>> + Send + 'a>>;
+
+static AVG_COST_FALLBACK: OnceLock<AvgCostFallback> = OnceLock::new();
+
+/// Installs the trade-history replay `Position::avg_cost` falls back on. The investments crate owns
+/// the replay and installs it at start-up; the first installation wins and later ones are ignored.
+pub fn install_avg_cost_fallback(fallback: AvgCostFallback) {
+    let _ = AVG_COST_FALLBACK.set(fallback);
+}
+
+/// `Holding#known_cost_basis`: the stored basis, when it is a real value. A basis is trusted when it
+/// is locked, positive, or calculated (a zero lot the user says cost nothing).
+fn known_cost_basis(holding: &kernel::models::Holding) -> Option<Decimal> {
+    let basis = holding.cost_basis?;
+    (holding.cost_basis_locked
+        || basis > Decimal::ZERO
+        || holding.cost_basis_source.as_deref() == Some("calculated"))
+    .then_some(basis)
+}
+
 /// One current holding: a `holdings` row and its security.
 #[derive(Debug, Clone)]
 pub struct Position {
     pub holding: kernel::models::Holding,
     pub security: HeldSecurity,
-    replayed_cost: Option<Decimal>,
+    /// The average cost replayed from the trade history, for a holding with no known stored basis.
+    pub fallback_avg_cost: Option<Decimal>,
 }
 
 impl Position {
-    /// `Holding#avg_cost` as the stored cost basis answers it (`known_cost_basis`). A basis is
-    /// trusted when it is locked, positive, or calculated (a zero lot the user says cost nothing).
+    /// `Holding#avg_cost`: the stored cost basis when it is known, else the trade-history fallback.
     pub fn avg_cost(&self) -> Option<Decimal> {
-        let holding = &self.holding;
-        let Some(basis) = holding.cost_basis else {
-            return self.replayed_cost;
-        };
-        (holding.cost_basis_locked
-            || basis > Decimal::ZERO
-            || holding.cost_basis_source.as_deref() == Some("calculated"))
-        .then_some(basis)
-        .or(self.replayed_cost)
+        known_cost_basis(&self.holding).or(self.fallback_avg_cost)
     }
 
     /// `Holding#amount_money`.
@@ -173,10 +201,13 @@ impl PeriodTotals {
 #[derive(Debug, Clone, PartialEq)]
 pub struct HoldingAllocation {
     pub security: Option<HeldSecurity>,
-    pub amount: Money,
-    /// A percentage, rounded to two places.
-    pub weight: Decimal,
+    /// None for a security held only in currencies with no rate into the family currency.
+    pub amount: Option<Money>,
+    /// A percentage, rounded to two places; None without an amount or anything to weigh it against.
+    pub weight: Option<Decimal>,
     pub trend: Option<Trend<Money>>,
+    /// How many of the security's positions have no family-currency value.
+    pub unvalued_positions: usize,
 }
 
 impl HoldingAllocation {
@@ -190,7 +221,7 @@ impl HoldingAllocation {
             .map_or(CASH_TICKER, |security| security.ticker.as_str())
     }
 
-    pub fn amount_money(&self) -> Money {
+    pub fn amount_money(&self) -> Option<Money> {
         self.amount
     }
 
@@ -214,12 +245,15 @@ impl Rates {
     /// `convert_to_family_currency`: a currency with no rate counts as zero, so its amounts drop
     /// out of every sum rather than counting at parity.
     pub(crate) fn convert(&self, amount: Decimal, from: &str) -> Decimal {
+        self.rate(from).map_or(Decimal::ZERO, |rate| amount * rate)
+    }
+
+    /// `family_rate`: 1 for the family currency, the latest stored rate otherwise, None without one.
+    pub(crate) fn rate(&self, from: &str) -> Option<Decimal> {
         if from == self.currency {
-            return amount;
+            return Some(Decimal::ONE);
         }
-        self.by_currency
-            .get(from)
-            .map_or(Decimal::ZERO, |rate| amount * rate)
+        self.by_currency.get(from).copied()
     }
 }
 
@@ -227,8 +261,8 @@ impl Rates {
 #[derive(Debug)]
 pub(crate) struct RolledUpHolding<'a> {
     pub security: &'a HeldSecurity,
-    /// Family-currency value of the positive positions.
-    pub value: Decimal,
+    /// Family-currency value of the positions that convert; None when none does.
+    pub value: Option<Decimal>,
     pub positions: Vec<&'a Position>,
 }
 
@@ -272,11 +306,15 @@ impl Ctx {
     }
 
     /// Each investment account with cash, and that cash in the family currency: the account's
-    /// balance less its allocatable holdings, kept only where positive.
+    /// balance less its allocatable holdings, kept only where positive. An account holding a
+    /// position with no rate has no cash figure: its balance includes that position at a value
+    /// that cannot be told apart from cash.
     pub(crate) fn positive_account_cash(&self) -> Vec<(&InvestmentAccount, Decimal)> {
         let holdings = self.account_holdings_totals();
+        let unvalued = self.unvalued_account_ids();
         self.accounts
             .iter()
+            .filter(|account| !unvalued.contains(&account.id))
             .filter_map(|account| {
                 let balance = self.convert(account.balance, &account.currency);
                 let held = holdings.get(&account.id).copied().unwrap_or_default();
@@ -284,6 +322,75 @@ impl Ctx {
                 (cash > Decimal::ZERO).then_some((account, cash))
             })
             .collect()
+    }
+
+    /// `unvalued_account_ids`: the accounts holding a positive position in a currency with no rate.
+    pub(crate) fn unvalued_account_ids(&self) -> HashSet<Uuid> {
+        self.positions
+            .iter()
+            .filter(|position| {
+                position.holding.amount > Decimal::ZERO
+                    && self.rate(&position.holding.currency).is_none()
+            })
+            .map(|position| position.holding.account_id)
+            .collect()
+    }
+
+    /// `family_rate`.
+    pub(crate) fn rate(&self, currency: &str) -> Option<Decimal> {
+        self.rates.rate(currency)
+    }
+
+    /// `valued_holdings`: the positions with a value in the family currency.
+    pub(crate) fn valued<'a>(&self, positions: &[&'a Position]) -> Vec<&'a Position> {
+        positions
+            .iter()
+            .copied()
+            .filter(|position| self.rate(&position.holding.currency).is_some())
+            .collect()
+    }
+
+    /// `priced_holdings`: the valued positions with a positive amount. A zero amount is more often
+    /// a missing price than a worthless holding, so it is kept out of returns.
+    pub(crate) fn priced<'a>(&self, positions: &[&'a Position]) -> Vec<&'a Position> {
+        self.valued(positions)
+            .into_iter()
+            .filter(|position| position.holding.amount > Decimal::ZERO)
+            .collect()
+    }
+
+    /// `average_cost`: the average cost per unit over every position with a known cost, so it
+    /// reconciles with the row's quantity when no basis is missing: in the family currency when
+    /// every one converts, otherwise in the positions' own currency when they share one,
+    /// otherwise None.
+    pub(crate) fn average_cost(&self, based: &[&Position]) -> Option<Money> {
+        let qty: Decimal = based.iter().map(|p| p.holding.qty).sum();
+        if qty <= Decimal::ZERO {
+            return None;
+        }
+        let cost = |p: &&Position| p.holding.qty * p.avg_cost().unwrap_or_default();
+        if based
+            .iter()
+            .all(|p| self.rate(&p.holding.currency).is_some())
+        {
+            let total: Decimal = based
+                .iter()
+                .map(|p| self.convert(cost(p), &p.holding.currency))
+                .sum();
+            return Some(Money::new(total / qty, self.family_currency()));
+        }
+        let first = &based.first()?.holding.currency;
+        based
+            .iter()
+            .all(|p| p.holding.currency == *first)
+            .then(|| Money::new(based.iter().map(cost).sum::<Decimal>() / qty, first))
+    }
+
+    /// `weight_of`: a percentage rounded to two places; None for a position with no family-currency
+    /// value, or when there is nothing to weigh it against.
+    pub(crate) fn weight_of(&self, value: Option<Decimal>, total: Decimal) -> Option<Decimal> {
+        let value = value?;
+        (total > Decimal::ZERO).then(|| round(value / total * Decimal::from(100), 2))
     }
 
     /// The sum of [`Ctx::positive_account_cash`].
@@ -300,33 +407,46 @@ impl Ctx {
         holdings_total + self.account_cash_total()
     }
 
-    /// Groups the current holdings by security and sums their family-currency value, keeping the
-    /// positive positions only: a negative row is filtered before it nets against a good one in
-    /// another account. Sorted by value, largest first.
+    /// Groups the current holdings by security and sums their family-currency value. Filtered row
+    /// by row, not on the netted total: a negative row in one account would otherwise net against
+    /// the good row in another. A position with no rate is kept, and a security with no valued
+    /// position has no value; those sort last.
     pub(crate) fn holdings_rolled_up_by_security(&self) -> Vec<RolledUpHolding<'_>> {
         let mut rolled: Vec<RolledUpHolding<'_>> = Vec::new();
         for position in self.positions.iter() {
-            let value = self.convert(position.holding.amount, &position.holding.currency);
-            if value <= Decimal::ZERO {
+            if position.holding.amount < Decimal::ZERO {
                 continue;
             }
             match rolled
                 .iter_mut()
                 .find(|group| group.security.id == position.security.id)
             {
-                Some(group) => {
-                    group.value += value;
-                    group.positions.push(position);
-                }
+                Some(group) => group.positions.push(position),
                 None => rolled.push(RolledUpHolding {
                     security: &position.security,
-                    value,
+                    value: None,
                     positions: vec![position],
                 }),
             }
         }
-        rolled.sort_by_key(|group| std::cmp::Reverse(group.value));
+        for group in &mut rolled {
+            let valued = self.valued(&group.positions);
+            group.value = (!valued.is_empty()).then(|| {
+                valued
+                    .iter()
+                    .map(|position| {
+                        self.convert(position.holding.amount, &position.holding.currency)
+                    })
+                    .sum()
+            });
+        }
+        rolled.sort_by_key(|group| group.value.map(std::cmp::Reverse).ok_or(()));
         rolled
+    }
+
+    /// The sum of the rolled-up values: a security with no value counts as zero.
+    pub(crate) fn rolled_total(rolled: &[RolledUpHolding<'_>]) -> Decimal {
+        rolled.iter().filter_map(|group| group.value).sum()
     }
 
     /// The return across the positions whose cost basis is known, summed in the family currency
@@ -401,18 +521,14 @@ pub struct PriorSnapshot {
     pub currency: String,
 }
 
-type CostFallback = for<'a> fn(
-    &'a Db,
-    Vec<kernel::models::Holding>,
-) -> std::pin::Pin<
-    Box<dyn std::future::Future<Output = sqlx::Result<HashMap<Uuid, Decimal>>> + Send + 'a>,
->;
-
 /// `InvestmentStatement`.
 #[derive(Debug)]
 pub struct InvestmentStatement {
     db: Db,
     family: FamilyScope,
+    /// The investment accounts every figure is narrowed to (sorted), or None for all of them.
+    account_scope: Option<Vec<Uuid>>,
+    historical: Memo<HistoricalScope>,
     accounts: Memo<Vec<InvestmentAccount>>,
     positions: Memo<Vec<Position>>,
     rates: Memo<Rates>,
@@ -421,7 +537,6 @@ pub struct InvestmentStatement {
     /// Whether the family has a securities price provider configured. Without one, a security has
     /// no provider to be unhealthy, and its status is `NoProvider`.
     securities_provider_configured: bool,
-    cost_fallback: Option<CostFallback>,
 }
 
 impl InvestmentStatement {
@@ -429,18 +544,24 @@ impl InvestmentStatement {
         Self {
             db,
             family,
+            account_scope: None,
+            historical: Memo::default(),
             accounts: Memo::default(),
             positions: Memo::default(),
             rates: Memo::default(),
             previous: Memo::default(),
             all_time: Memo::default(),
             securities_provider_configured: true,
-            cost_fallback: None,
         }
     }
 
-    pub fn with_cost_fallback(mut self, fallback: CostFallback) -> Self {
-        self.cost_fallback = Some(fallback);
+    /// `account_ids:`: narrows every figure to those investment accounts, as the portfolio page's
+    /// account filter does. A settlement account stays in `totals` with the accounts it serves.
+    pub fn with_account_ids(mut self, account_ids: impl IntoIterator<Item = Uuid>) -> Self {
+        let mut ids: Vec<Uuid> = account_ids.into_iter().collect();
+        ids.sort();
+        ids.dedup();
+        self.account_scope = Some(ids);
         self
     }
 
@@ -463,11 +584,14 @@ impl InvestmentStatement {
     pub async fn investment_accounts(&self) -> sqlx::Result<Arc<Vec<InvestmentAccount>>> {
         self.accounts
             .get_or_try_init(|| async {
+                let scope = self.account_scope.as_deref().map_or_else(String::new, |ids| {
+                    format!(" AND a.id IN ({})", uuid_list(ids))
+                });
                 let sql = format!(
                     "SELECT a.id, a.name, COALESCE(a.currency, '') AS currency, \
                      COALESCE(a.balance, 0) AS balance, COALESCE(a.cash_balance, 0) AS cash_balance \
                      FROM accounts a \
-                     WHERE {} AND a.accountable_type IN ('Investment', 'Crypto') \
+                     WHERE {} AND a.accountable_type IN ('Investment', 'Crypto'){scope} \
                      ORDER BY a.id",
                     self.report_accounts_sql()
                 );
@@ -575,31 +699,29 @@ impl InvestmentStatement {
                 .await?;
                 let by_id: HashMap<Uuid, HeldSecurity> =
                     securities.into_iter().map(|s| (s.id, s)).collect();
-                let mut positions: Vec<_> = holdings
+                let mut fallback = HashMap::new();
+                if let Some(replay) = AVG_COST_FALLBACK.get() {
+                    let unbased: Vec<kernel::models::Holding> = holdings
+                        .iter()
+                        .filter(|h| known_cost_basis(h).is_none())
+                        .cloned()
+                        .collect();
+                    if !unbased.is_empty() {
+                        fallback = replay(&self.db, &unbased).await?;
+                    }
+                }
+                Ok(holdings
                     .into_iter()
                     .filter_map(|holding| {
                         let security = by_id.get(&holding.security_id)?.clone();
+                        let fallback_avg_cost = fallback.get(&holding.id).copied();
                         Some(Position {
                             holding,
                             security,
-                            replayed_cost: None,
+                            fallback_avg_cost,
                         })
                     })
-                    .collect();
-                if let Some(replay) = self.cost_fallback {
-                    let missing: Vec<_> = positions
-                        .iter()
-                        .filter(|position| position.avg_cost().is_none())
-                        .map(|position| position.holding.clone())
-                        .collect();
-                    if !missing.is_empty() {
-                        let costs = replay(&self.db, missing).await?;
-                        for position in &mut positions {
-                            position.replayed_cost = costs.get(&position.holding.id).copied();
-                        }
-                    }
-                }
-                Ok(positions)
+                    .collect())
             })
             .await
     }
@@ -627,9 +749,42 @@ impl InvestmentStatement {
         .await
     }
 
-    /// `net_contributions(period:)`: contributions less withdrawals.
-    pub async fn net_contributions(&self, period: &Period) -> sqlx::Result<Money> {
-        Ok(self.totals(period).await?.net_flow())
+    /// `net_contributions(period:)`: contributions less withdrawals, plus the net value of the
+    /// securities moved in and out of the accounts by journal, which carry no cash amount.
+    pub async fn net_contributions(&self, period: &Period) -> Result<Money, DailyReturnsError> {
+        let totals = self.totals(period).await?;
+        let cash = totals.net_flow();
+        let account_ids = self.totals_account_ids().await?;
+        if account_ids.is_empty() {
+            return Ok(cash);
+        }
+        let any_journal: bool = sqlx::query_scalar(
+            "SELECT EXISTS ( \
+               SELECT 1 FROM trades t \
+               JOIN entries e ON e.entryable_type = 'Trade' AND e.entryable_id = t.id \
+               WHERE t.investment_activity_label = $1 \
+                 AND e.account_id = ANY($2) AND e.amount = 0 AND e.date <= $3)",
+        )
+        .bind(TRANSFER_LABEL)
+        .bind(&account_ids)
+        .bind(period.end_date())
+        .fetch_one(&self.db)
+        .await?;
+        if !any_journal {
+            return Ok(cash);
+        }
+
+        // An earlier journal can first acquire a price in this period. The daily returns query
+        // handles that carry, in-scope pairs, splits and dated FX.
+        let flows = DailyReturns::new(
+            account_ids,
+            &self.family.currency,
+            period.clone(),
+            BTreeMap::new(),
+            self.family.today,
+        );
+        let journals = flows.net_security_transfers(&self.db).await?;
+        Ok(cash + Money::new(journals, &self.family.currency))
     }
 
     /// Total value of the investment accounts in the family currency.
@@ -640,6 +795,17 @@ impl InvestmentStatement {
             .iter()
             .map(|account| rates.convert(account.balance, &account.currency))
             .sum())
+    }
+
+    /// How many investment accounts `portfolio_value` leaves out because their currency has no
+    /// rate into the family currency.
+    pub async fn portfolio_value_unconvertible_count(&self) -> sqlx::Result<usize> {
+        let rates = self.rates().await?;
+        let accounts = self.investment_accounts().await?;
+        Ok(accounts
+            .iter()
+            .filter(|account| rates.rate(&account.currency).is_none())
+            .count())
     }
 
     pub async fn portfolio_value_money(&self) -> sqlx::Result<Money> {
@@ -689,20 +855,25 @@ impl InvestmentStatement {
     pub async fn top_holdings(&self, limit: usize) -> sqlx::Result<Vec<HoldingAllocation>> {
         let ctx = self.ctx().await?;
         let rolled = ctx.holdings_rolled_up_by_security();
-        let holdings_total: Decimal = rolled.iter().map(|group| group.value).sum();
-        if rolled.is_empty() || holdings_total.is_zero() {
+        if rolled.is_empty() {
             return Ok(Vec::new());
         }
-        let total = ctx.weight_denominator(holdings_total);
+        let total = ctx.weight_denominator(Ctx::rolled_total(&rolled));
 
         Ok(rolled
             .iter()
             .take(limit)
-            .map(|group| HoldingAllocation {
-                security: Some(group.security.clone()),
-                amount: Money::new(group.value, ctx.family_currency()),
-                weight: round(group.value / total * Decimal::from(100), 2),
-                trend: ctx.combined_holding_trend(&group.positions),
+            .map(|group| {
+                let priced = ctx.priced(&group.positions);
+                HoldingAllocation {
+                    security: Some(group.security.clone()),
+                    amount: group
+                        .value
+                        .map(|value| Money::new(value, ctx.family_currency())),
+                    weight: ctx.weight_of(group.value, total),
+                    trend: ctx.combined_holding_trend(&priced),
+                    unvalued_positions: group.positions.len() - ctx.valued(&group.positions).len(),
+                }
             })
             .collect())
     }
@@ -751,6 +922,7 @@ impl InvestmentStatement {
             .positions
             .iter()
             .filter_map(|position| Some((position, position.avg_cost()?)))
+            .filter(|(position, _)| ctx.rate(&position.holding.currency).is_some())
             .collect();
         if with_basis.is_empty() {
             return Ok(None);
@@ -766,64 +938,6 @@ impl InvestmentStatement {
             })
             .sum();
         Ok(Some(ctx.family_trend(current, previous)))
-    }
-
-    /// `period_return_trend(period:)`: the portfolio's value at the start of the period, and that
-    /// value plus the period's net market flows. Each balance row converts in SQL on its own date,
-    /// as Sure does. None without investment accounts, or without a balance before the period.
-    pub async fn period_return_trend(&self, period: &Period) -> sqlx::Result<Option<Trend<Money>>> {
-        let account_ids = self.investment_account_ids().await?;
-        if account_ids.is_empty() {
-            return Ok(None);
-        }
-        let currency = quote(&self.family.currency);
-        let family_id = quote(&self.family.id.to_string());
-        let ids = uuid_list(&account_ids);
-        let period_start = quote(&period.start_date().to_string());
-        let period_end = quote(&period.end_date().to_string());
-
-        let absolute_sql = format!(
-            "SELECT COALESCE(SUM(b.net_market_flows * {rate}), 0) \
-             FROM balances b \
-             JOIN accounts a ON a.id = b.account_id \
-             WHERE a.id IN ({ids}) \
-               AND a.family_id = {family_id} \
-               AND a.status IN ('draft', 'active') \
-               AND b.date BETWEEN {period_start} AND {period_end}",
-            rate = kernel::fx::rate_sql("b.currency", &currency, "b.date"),
-        );
-        let absolute_return: Decimal = sqlx::query_scalar(sqlx::AssertSqlSafe(absolute_sql))
-            .fetch_one(&self.db)
-            .await?;
-
-        // The latest balance strictly before the period, so the first day's flows count once.
-        let start_sql = format!(
-            "SELECT COALESCE(SUM(b.end_balance * {rate}), 0) \
-             FROM accounts a \
-             INNER JOIN balances b ON b.account_id = a.id \
-             INNER JOIN ( \
-               SELECT b2.account_id, MAX(b2.date) AS max_date \
-               FROM balances b2 \
-               WHERE b2.account_id IN ({ids}) \
-                 AND b2.date < {period_start} \
-               GROUP BY b2.account_id \
-             ) latest ON latest.account_id = b.account_id AND b.date = latest.max_date \
-             WHERE a.id IN ({ids}) \
-               AND a.family_id = {family_id} \
-               AND a.status IN ('draft', 'active')",
-            rate = kernel::fx::rate_sql("b.currency", &currency, &period_start),
-        );
-        let start_value: Decimal = sqlx::query_scalar(sqlx::AssertSqlSafe(start_sql))
-            .fetch_one(&self.db)
-            .await?;
-
-        if start_value.is_zero() {
-            return Ok(None);
-        }
-        let ctx = self.ctx().await?;
-        Ok(Some(
-            ctx.family_trend(start_value + absolute_return, start_value),
-        ))
     }
 
     /// `previous_holdings`: the latest snapshot before each current holding, keyed by the current
@@ -879,27 +993,72 @@ impl InvestmentStatement {
         }))
     }
 
-    /// `day_change`: the change across the portfolio since each holding's previous snapshot, in the
-    /// family currency. None when no holding has a previous snapshot.
-    pub async fn day_change(&self) -> sqlx::Result<Option<Trend<Money>>> {
+    /// Each current holding's day change legs in the family currency, for the holdings that have a
+    /// previous snapshot and a currency that converts.
+    async fn day_change_legs(&self) -> sqlx::Result<Vec<(Decimal, Decimal)>> {
         let ctx = self.ctx().await?;
-        let mut currents = Vec::new();
-        let mut previouses = Vec::new();
+        let mut legs = Vec::new();
         for position in ctx.positions.iter() {
+            if ctx.rate(&position.holding.currency).is_none() {
+                continue;
+            }
             let Some(trend) = self.holding_day_change(position).await? else {
                 continue;
             };
             let currency = &position.holding.currency;
-            currents.push(ctx.convert(trend.current().amount(), currency));
-            previouses.push(ctx.convert(trend.previous().amount(), currency));
+            legs.push((
+                ctx.convert(trend.current().amount(), currency),
+                ctx.convert(trend.previous().amount(), currency),
+            ));
         }
-        if currents.is_empty() {
+        Ok(legs)
+    }
+
+    /// `day_change`: the change across the portfolio since each holding's previous snapshot, in the
+    /// family currency. None when no holding has a previous snapshot.
+    pub async fn day_change(&self) -> sqlx::Result<Option<Trend<Money>>> {
+        let legs = self.day_change_legs().await?;
+        if legs.is_empty() {
             return Ok(None);
         }
+        let ctx = self.ctx().await?;
         Ok(Some(ctx.family_trend(
-            currents.iter().sum(),
-            previouses.iter().sum(),
+            legs.iter().map(|(current, _)| current).sum(),
+            legs.iter().map(|(_, previous)| previous).sum(),
         )))
+    }
+
+    /// `day_change_coverage`: how many current holdings `day_change` sums, against how many there
+    /// are. A holding without a previous snapshot, or in a currency with no rate, is left out.
+    pub async fn day_change_coverage(&self) -> sqlx::Result<(usize, usize)> {
+        Ok((
+            self.day_change_legs().await?.len(),
+            self.current_holdings().await?.len(),
+        ))
+    }
+
+    /// `unrealized_missing_cost_basis_count`: the holdings `unrealized_gains_trend` leaves out for
+    /// want of a cost basis.
+    pub async fn unrealized_missing_cost_basis_count(&self) -> sqlx::Result<usize> {
+        Ok(self
+            .current_holdings()
+            .await?
+            .iter()
+            .filter(|position| !position.security.is_cash() && position.avg_cost().is_none())
+            .count())
+    }
+
+    /// `unrealized_unconvertible_count`: the holdings with a cost basis that `unrealized_gains_trend`
+    /// leaves out because their currency has no rate.
+    pub async fn unrealized_unconvertible_count(&self) -> sqlx::Result<usize> {
+        let ctx = self.ctx().await?;
+        Ok(ctx
+            .positions
+            .iter()
+            .filter(|position| {
+                position.avg_cost().is_some() && ctx.rate(&position.holding.currency).is_none()
+            })
+            .count())
     }
 
     /// `latest_quote_dates`: the last quote per held security on or before `as_of`, keyed by
@@ -1007,32 +1166,71 @@ impl InvestmentStatement {
         if account_ids.is_empty() {
             return Ok(Vec::new());
         }
-        let ids = uuid_list(&account_ids);
-        let sql = format!(
-            "SELECT a.id FROM accounts a \
-             WHERE {report} \
-               AND a.id IN ( \
-                 SELECT ap.account_id FROM account_providers ap \
-                 WHERE ap.provider_type = 'TradeRepublicAccount' \
-                   AND ap.provider_id IN ( \
-                     SELECT cash.id FROM trade_republic_accounts cash \
-                     WHERE cash.kind = 'cash' \
-                       AND cash.trade_republic_item_id IN ( \
-                         SELECT trading.trade_republic_item_id FROM trade_republic_accounts trading \
-                         INNER JOIN account_providers trading_provider \
-                           ON trading_provider.provider_type = 'TradeRepublicAccount' \
-                           AND trading_provider.provider_id = trading.id \
-                         WHERE trading_provider.account_id IN ({ids}) \
-                           AND trading.kind IN ('portfolio', 'crypto') \
-                       ) \
-                   ) \
-               )",
+        let mut sql = format!(
+            "SELECT a.id FROM accounts a WHERE {report} AND a.id IN ({settled})",
             report = self.report_accounts_sql(),
+            settled = settlement_accounts_sql(&uuid_list(&account_ids), &["portfolio", "crypto"]),
         );
+        // Narrowed by account, the statement reads the Cash account with its connection's
+        // Portfolio account, whose deposits and income it holds, and not with a Crypto account
+        // of the same connection that the scope leaves out.
+        if self.account_scope.is_some() {
+            let left_out: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT a.id FROM accounts a WHERE {} AND a.accountable_type IN ('Investment', 'Crypto')",
+                self.report_accounts_sql()
+            )))
+            .fetch_all(&self.db)
+            .await?
+            .into_iter()
+            .filter(|id| !account_ids.contains(id))
+            .collect();
+            if !left_out.is_empty() {
+                sql.push_str(&format!(
+                    " AND a.id NOT IN ({})",
+                    settlement_accounts_sql(&uuid_list(&left_out), &["portfolio"])
+                ));
+            }
+        }
         sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
             .fetch_all(&self.db)
             .await
     }
+
+    /// `historical_scope`: the accounts the series and returns read, disabled ones included up to
+    /// their cut-off.
+    pub async fn historical_scope(&self) -> sqlx::Result<Arc<HistoricalScope>> {
+        self.historical
+            .get_or_try_init(|| {
+                HistoricalScope::load(&self.db, self.family.id, self.account_scope.as_deref())
+            })
+            .await
+    }
+}
+
+/// `TradeRepublicAccount.settlement_account_ids_for`: the accounts linked to the Cash account of
+/// each Trade Republic connection that has one of `ids` as a `kinds` account.
+fn settlement_accounts_sql(ids: &str, kinds: &[&str]) -> String {
+    let kinds = kinds
+        .iter()
+        .map(|kind| quote(kind))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "SELECT ap.account_id FROM account_providers ap \
+         WHERE ap.provider_type = 'TradeRepublicAccount' \
+           AND ap.provider_id IN ( \
+             SELECT cash.id FROM trade_republic_accounts cash \
+             WHERE cash.kind = 'cash' \
+               AND cash.trade_republic_item_id IN ( \
+                 SELECT trading.trade_republic_item_id FROM trade_republic_accounts trading \
+                 INNER JOIN account_providers trading_provider \
+                   ON trading_provider.provider_type = 'TradeRepublicAccount' \
+                   AND trading_provider.provider_id = trading.id \
+                 WHERE trading_provider.account_id IN ({ids}) \
+                   AND trading.kind IN ({kinds}) \
+               ) \
+           )"
+    )
 }
 
 /// The distinct values of `ids`, in first-seen order.

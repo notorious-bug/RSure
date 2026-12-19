@@ -831,12 +831,15 @@ async fn excluded_entries_pending_transactions_and_valuations_are_not_classified
 async fn direction_follows_the_trade_quantity_sign_or_the_transaction_amount_sign() {
     let f = fixture().await;
     let security = f.w.security().await;
+    // An in-kind contribution or withdrawal moves units and no cash (amount 0).
     let inflow_trade =
         f.w.trade(TradeSpec::new(f.brokerage, security, "5", "10").label("Contribution"))
             .await;
     let outflow_trade =
         f.w.trade(TradeSpec::new(f.brokerage, security, "-5", "10").label("Withdrawal"))
             .await;
+    f.w.set_entry_amount(inflow_trade, "0").await;
+    f.w.set_entry_amount(outflow_trade, "0").await;
     // The label says withdrawal but money came in: the sign wins.
     let inflow_transaction = labelled(
         &f.w,
@@ -1048,14 +1051,13 @@ async fn build_corpus(f: &Fixture) -> Vec<Uuid> {
         )
         .await,
     );
-    entries.push(
-        w.trade(TradeSpec::new(f.brokerage, security, "5", "10").label("Contribution"))
-            .await,
-    );
-    entries.push(
-        w.trade(TradeSpec::new(f.brokerage, security, "-5", "10").label("Withdrawal"))
-            .await,
-    );
+    for (qty, label) in [("5", "Contribution"), ("-5", "Withdrawal")] {
+        let trade = w
+            .trade(TradeSpec::new(f.brokerage, security, qty, "10").label(label))
+            .await;
+        w.set_entry_amount(trade, "0").await;
+        entries.push(trade);
+    }
 
     let internal = linked_transfer(w, f.brokerage, f.ira, "400", Some("1")).await;
     entries.extend([
@@ -1159,6 +1161,66 @@ async fn build_corpus(f: &Fixture) -> Vec<Uuid> {
         )
         .await,
     );
+    // Shapes the options read differently: a transfer whose legs post on two days, a split
+    // dividend, a cash-only Transfer trade, journals with two candidate legs back, a cash-funded
+    // Transfer buy mirroring a journal out, and a journal pair with one leg excluded.
+    let staggered = linked_transfer(w, f.brokerage, f.ira, "300", None).await;
+    w.set_entry_date(staggered.inflow_entry, days_from_now(1))
+        .await;
+    entries.extend([staggered.outflow_entry, staggered.inflow_entry]);
+
+    let dividend = labelled(
+        w,
+        f.brokerage,
+        Some("Dividend"),
+        "-20",
+        "standard",
+        json!({}),
+    )
+    .await;
+    entries.push(w.split_child(dividend, None, "-15").await);
+    entries.push(w.split_child(dividend, None, "-5").await);
+
+    let cash_transfer = w
+        .trade(TradeSpec::new(f.brokerage, w.security().await, "0", "0").label("Transfer"))
+        .await;
+    w.set_entry_amount(cash_transfer, "-100").await;
+    entries.push(cash_transfer);
+
+    let ambiguous = w.security().await;
+    let (a_out, a_in) =
+        portfolio_flow::security_transfer(w, ambiguous, f.brokerage, f.ira, "5", "10", today())
+            .await;
+    entries.extend([a_out, a_in]);
+    let same_account_in = w
+        .trade(TradeSpec::new(f.brokerage, ambiguous, "5", "10").label("Transfer"))
+        .await;
+    w.set_entry_amount(same_account_in, "0").await;
+    entries.push(same_account_in);
+
+    let mirrored = w.security().await;
+    let journal_out = w
+        .trade(TradeSpec::new(f.brokerage, mirrored, "-5", "100").label("Transfer"))
+        .await;
+    w.set_entry_amount(journal_out, "0").await;
+    let bought = w
+        .trade(TradeSpec::new(f.ira, mirrored, "5", "100").label("Transfer"))
+        .await;
+    entries.extend([journal_out, bought]);
+
+    let (flagged_out, flagged_in) = portfolio_flow::security_transfer(
+        w,
+        w.security().await,
+        f.brokerage,
+        f.ira,
+        "2",
+        "30",
+        today(),
+    )
+    .await;
+    w.set_entry_excluded_to(flagged_out, true).await;
+    entries.extend([flagged_out, flagged_in]);
+
     entries.push(portfolio_flow::valuation_entry(w, f.brokerage, "1000").await);
     entries
 }
@@ -1173,4 +1235,513 @@ async fn joined_rows(classifier: &FlowClassifier, w: &World, entry: Uuid) -> i64
     .fetch_one(&**w)
     .await
     .unwrap()
+}
+
+// ---- Options: include_excluded, active_until_dates, strict_leg_pairing ----
+
+impl Fixture {
+    fn strict_family_scope(&self) -> FlowClassifier {
+        self.family_scope().strict_leg_pairing(true)
+    }
+    fn strict_brokerage_scope(&self) -> FlowClassifier {
+        self.brokerage_scope().strict_leg_pairing(true)
+    }
+
+    /// A cash-only trade: qty 0 and price 0, with the money on the entry's amount (positive is
+    /// money out).
+    async fn cash_only_trade(
+        &self,
+        label: &'static str,
+        amount: &str,
+        account: Uuid,
+        security: Uuid,
+    ) -> Uuid {
+        let entry = self
+            .w
+            .trade(TradeSpec::new(account, security, "0", "0").label(label))
+            .await;
+        self.w.set_entry_amount(entry, amount).await;
+        entry
+    }
+
+    /// A journal leg: units move and no cash does.
+    async fn journal(&self, account: Uuid, security: Uuid, qty: &str) -> Uuid {
+        let entry = self
+            .w
+            .trade(TradeSpec::new(account, security, qty, "100").label("Transfer"))
+            .await;
+        self.w.set_entry_amount(entry, "0").await;
+        entry
+    }
+}
+
+/// Both forms give one answer for one entry.
+async fn both(classifier: &FlowClassifier, w: &World, entry: Uuid) -> Option<FlowClass> {
+    let by_entry = ruby(classifier, w, entry).await;
+    assert_eq!(sql(classifier, w, entry).await, by_entry, "forms disagree");
+    by_entry
+}
+
+#[tokio::test]
+async fn sql_joins_gives_one_row_per_entry_when_a_leg_belongs_to_two_transfers() {
+    let f = fixture().await;
+    let transfer = linked_transfer(&f.w, f.brokerage, f.ira, "400", None).await;
+    let stray_inflow = labelled(&f.w, f.checking, None, "-400", "standard", json!({})).await;
+    let stray_transaction = f.w.transaction_of(stray_inflow).await;
+    sqlx::query(
+        "INSERT INTO transfers (inflow_transaction_id, outflow_transaction_id, status, amount, created_at, updated_at) \
+         VALUES ($1, $2, 'confirmed', 400, now() + interval '1 minute', now() + interval '1 minute')",
+    )
+    .bind(stray_transaction)
+    .bind(transfer.outflow_transaction)
+    .execute(&*f.w.db)
+    .await
+    .unwrap();
+
+    let scope = f.family_scope();
+    assert_eq!(joined_rows(&scope, &f.w, transfer.outflow_entry).await, 1);
+    // The earliest transfer, to the IRA, is the one read.
+    assert_eq!(
+        sql_all(&scope, &f.w, &[transfer.outflow_entry]).await,
+        expected(&[(transfer.outflow_entry, Internal)])
+    );
+}
+
+#[tokio::test]
+async fn sql_joins_reads_the_transfer_a_leg_is_the_inflow_of_as_classify_does() {
+    let f = fixture().await;
+    let transfer = linked_transfer(&f.w, f.ira, f.brokerage, "400", None).await;
+    let stray = labelled(&f.w, f.checking, None, "-400", "standard", json!({})).await;
+    sqlx::query(
+        "INSERT INTO transfers (inflow_transaction_id, outflow_transaction_id, status, amount, created_at, updated_at) \
+         VALUES ($1, $2, 'confirmed', 400, now() - interval '1 minute', now() - interval '1 minute')",
+    )
+    .bind(f.w.transaction_of(stray).await)
+    .bind(transfer.inflow_transaction)
+    .execute(&*f.w.db)
+    .await
+    .unwrap();
+
+    let scope = f.family_scope();
+    assert_eq!(
+        both(&scope, &f.w, transfer.inflow_entry).await,
+        Some(Internal)
+    );
+}
+
+#[tokio::test]
+async fn the_earliest_of_two_transfers_on_a_legs_sign_side_is_read_by_both_forms() {
+    let f = fixture().await;
+    // The inflow leg is the inflow of two transfers; the one from Checking is older.
+    let transfer = linked_transfer(&f.w, f.ira, f.brokerage, "400", None).await;
+    let stray_outflow = labelled(&f.w, f.checking, None, "400", "standard", json!({})).await;
+    sqlx::query(
+        "INSERT INTO transfers (inflow_transaction_id, outflow_transaction_id, status, amount, created_at, updated_at) \
+         VALUES ($1, $2, 'confirmed', 400, now() - interval '1 minute', now() - interval '1 minute')",
+    )
+    .bind(transfer.inflow_transaction)
+    .bind(f.w.transaction_of(stray_outflow).await)
+    .execute(&*f.w.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        both(&f.family_scope(), &f.w, transfer.inflow_entry).await,
+        Some(ExternalInflow)
+    );
+
+    // The same for the outflow side.
+    let transfer = linked_transfer(&f.w, f.brokerage, f.ira, "400", None).await;
+    let stray_inflow = labelled(&f.w, f.checking, None, "-400", "standard", json!({})).await;
+    sqlx::query(
+        "INSERT INTO transfers (inflow_transaction_id, outflow_transaction_id, status, amount, created_at, updated_at) \
+         VALUES ($1, $2, 'confirmed', 400, now() - interval '1 minute', now() - interval '1 minute')",
+    )
+    .bind(f.w.transaction_of(stray_inflow).await)
+    .bind(transfer.outflow_transaction)
+    .execute(&*f.w.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        both(&f.family_scope(), &f.w, transfer.outflow_entry).await,
+        Some(ExternalOutflow)
+    );
+}
+
+#[tokio::test]
+async fn include_excluded_counts_an_excluded_leg_as_the_opposite_leg_of_a_security_transfer() {
+    let f = fixture().await;
+    let security = f.w.security().await;
+    let (out_leg, in_leg) =
+        portfolio_flow::security_transfer(&f.w, security, f.brokerage, f.ira, "10", "50", today())
+            .await;
+    f.w.set_entry_excluded_to(out_leg, true).await;
+    let including = f.family_scope().include_excluded(true);
+
+    assert_eq!(both(&including, &f.w, out_leg).await, Some(Internal));
+    assert_eq!(both(&including, &f.w, in_leg).await, Some(Internal));
+
+    // Without the option the excluded leg is no flow and not the live leg's counterpart.
+    let scope = f.family_scope();
+    assert_eq!(both(&scope, &f.w, out_leg).await, None);
+    assert_eq!(both(&scope, &f.w, in_leg).await, Some(ExternalInflow));
+}
+
+#[tokio::test]
+async fn include_excluded_classifies_an_excluded_entry_as_if_it_were_live() {
+    let f = fixture().await;
+    let excluded = labelled(&f.w, f.brokerage, None, "-500", "standard", json!({})).await;
+    f.w.set_entry_excluded_to(excluded, true).await;
+
+    assert_eq!(both(&f.family_scope(), &f.w, excluded).await, None);
+    assert_eq!(
+        both(&f.family_scope().include_excluded(true), &f.w, excluded).await,
+        Some(ExternalInflow)
+    );
+}
+
+#[tokio::test]
+async fn a_contribution_or_withdrawal_trade_that_settles_in_cash_is_internal_in_both_forms() {
+    let f = fixture().await;
+    let security = f.w.security().await;
+    let bought =
+        f.w.trade(TradeSpec::new(f.brokerage, security, "5", "100").label("Contribution"))
+            .await;
+    let sold =
+        f.w.trade(TradeSpec::new(f.brokerage, security, "-5", "100").label("Withdrawal"))
+            .await;
+    let cash_only = f
+        .cash_only_trade("Contribution", "-500", f.brokerage, security)
+        .await;
+
+    for scope in [f.family_scope(), f.brokerage_scope()] {
+        assert_eq!(both(&scope, &f.w, bought).await, Some(Internal));
+        assert_eq!(both(&scope, &f.w, sold).await, Some(Internal));
+        assert_eq!(
+            both(&scope, &f.w, cash_only).await,
+            Some(ExternalInflow),
+            "a qty 0 cash contribution stays external"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_linked_transfer_whose_counterpart_is_still_pending_is_a_flow_by_direction_in_both_forms()
+{
+    let f = fixture().await;
+    let transfer = linked_transfer(&f.w, f.brokerage, f.ira, "400", None).await;
+    let pending = json!({ "plaid": { "pending": true } });
+    let scope = f.family_scope();
+
+    f.w.set_transaction_extra(transfer.inflow_entry, pending.clone())
+        .await;
+    assert_eq!(
+        both(&scope, &f.w, transfer.outflow_entry).await,
+        Some(ExternalOutflow)
+    );
+
+    f.w.set_transaction_extra(transfer.inflow_entry, json!({}))
+        .await;
+    f.w.set_transaction_extra(transfer.outflow_entry, pending)
+        .await;
+    assert_eq!(
+        both(&scope, &f.w, transfer.inflow_entry).await,
+        Some(ExternalInflow)
+    );
+
+    f.w.set_transaction_extra(transfer.outflow_entry, json!({}))
+        .await;
+    assert_eq!(
+        both(&scope, &f.w, transfer.inflow_entry).await,
+        Some(Internal),
+        "once both legs post the move is internal"
+    );
+}
+
+#[tokio::test]
+async fn a_split_child_without_a_label_of_its_own_takes_its_parents_in_both_forms() {
+    let f = fixture().await;
+    let parent = labelled(
+        &f.w,
+        f.brokerage,
+        Some("Dividend"),
+        "-100",
+        "standard",
+        json!({}),
+    )
+    .await;
+    let labelled_child = f.w.split_child(parent, Some("Fee"), "-60").await;
+    let unlabelled_child = f.w.split_child(parent, None, "-40").await;
+
+    let scope = f.brokerage_scope();
+    assert_eq!(both(&scope, &f.w, unlabelled_child).await, Some(Income));
+    assert_eq!(
+        both(&scope, &f.w, labelled_child).await,
+        Some(Fee),
+        "a child's own label still wins"
+    );
+}
+
+#[tokio::test]
+async fn a_zero_quantity_external_trade_takes_its_direction_from_the_amount() {
+    let f = fixture().await;
+    let withdrawal = f
+        .cash_only_trade("Withdrawal", "500", f.brokerage, f.w.security().await)
+        .await;
+    let contribution = f
+        .cash_only_trade("Contribution", "-500", f.brokerage, f.w.security().await)
+        .await;
+    let zero = f
+        .cash_only_trade("Withdrawal", "0", f.brokerage, f.w.security().await)
+        .await;
+    let in_kind = f
+        .w
+        .trade(TradeSpec::new(f.brokerage, f.w.security().await, "-10", "0").label("Withdrawal"))
+        .await;
+
+    let scope = f.family_scope();
+    assert_eq!(both(&scope, &f.w, withdrawal).await, Some(ExternalOutflow));
+    assert_eq!(both(&scope, &f.w, contribution).await, Some(ExternalInflow));
+    assert_eq!(
+        both(&scope, &f.w, zero).await,
+        Some(ExternalOutflow),
+        "zero is not negative"
+    );
+    assert_eq!(both(&scope, &f.w, in_kind).await, Some(ExternalOutflow));
+}
+
+#[tokio::test]
+async fn a_zero_quantity_transfer_trade_with_no_opposite_leg_in_scope_takes_its_direction_from_the_amount()
+ {
+    let f = fixture().await;
+    let out_leg = f
+        .cash_only_trade("Transfer", "500", f.brokerage, f.w.security().await)
+        .await;
+    let in_leg = f
+        .cash_only_trade("Transfer", "-500", f.ira, f.w.security().await)
+        .await;
+
+    let scope = f.family_scope();
+    assert_eq!(both(&scope, &f.w, out_leg).await, Some(ExternalOutflow));
+    assert_eq!(both(&scope, &f.w, in_leg).await, Some(ExternalInflow));
+}
+
+#[tokio::test]
+async fn two_zero_quantity_transfer_trades_of_one_security_on_one_day_in_scope_are_internal() {
+    let f = fixture().await;
+    let security = f.w.security().await;
+    let out_leg = f
+        .cash_only_trade("Transfer", "500", f.brokerage, security)
+        .await;
+    let in_leg = f.cash_only_trade("Transfer", "-500", f.ira, security).await;
+
+    let scope = f.family_scope();
+    assert_eq!(both(&scope, &f.w, out_leg).await, Some(Internal));
+    assert_eq!(both(&scope, &f.w, in_leg).await, Some(Internal));
+}
+
+#[tokio::test]
+async fn a_transfer_to_an_account_past_its_cut_off_is_external_in_both_forms() {
+    let f = fixture().await;
+    let cut_off = days_ago(3);
+    let windowed = f.family_scope().active_until_dates([(f.ira, cut_off)]);
+    let after = linked_transfer(&f.w, f.brokerage, f.ira, "400", None).await;
+    let on = linked_transfer(&f.w, f.brokerage, f.ira, "300", None).await;
+    for entry in [after.outflow_entry, after.inflow_entry] {
+        f.w.set_entry_date(entry, cut_off + chrono::Duration::days(1))
+            .await;
+    }
+    for entry in [on.outflow_entry, on.inflow_entry] {
+        f.w.set_entry_date(entry, cut_off).await;
+    }
+    let security = f.w.security().await;
+    let (security_out, _) = portfolio_flow::security_transfer(
+        &f.w,
+        security,
+        f.brokerage,
+        f.ira,
+        "2",
+        "50",
+        cut_off + chrono::Duration::days(1),
+    )
+    .await;
+
+    assert_eq!(
+        both(&windowed, &f.w, after.outflow_entry).await,
+        Some(ExternalOutflow)
+    );
+    assert_eq!(
+        both(&windowed, &f.w, on.outflow_entry).await,
+        Some(Internal)
+    );
+    assert_eq!(
+        both(&windowed, &f.w, security_out).await,
+        Some(ExternalOutflow)
+    );
+    assert_eq!(
+        both(&f.family_scope(), &f.w, after.outflow_entry).await,
+        Some(Internal),
+        "without a cut-off the same transfer is internal"
+    );
+}
+
+#[tokio::test]
+async fn the_sql_form_agrees_with_the_ruby_form_on_every_corpus_entry_under_strict_leg_pairing() {
+    let f = fixture().await;
+    let corpus = build_corpus(&f).await;
+    let cut_off = [(f.ira, days_ago(1))];
+    let classifiers = [
+        f.strict_family_scope(),
+        f.strict_brokerage_scope(),
+        FlowClassifier::new([f.checking, f.brokerage]).strict_leg_pairing(true),
+        f.strict_family_scope().include_excluded(true),
+        f.strict_family_scope().active_until_dates(cut_off),
+        f.strict_family_scope()
+            .include_excluded(true)
+            .active_until_dates(cut_off),
+        f.family_scope()
+            .include_excluded(true)
+            .active_until_dates(cut_off),
+    ];
+
+    for (index, classifier) in classifiers.iter().enumerate() {
+        let by_sql = sql_all(classifier, &f.w, &corpus).await;
+        assert_eq!(by_sql.len(), corpus.len());
+        for entry in &corpus {
+            assert_eq!(
+                by_sql[entry],
+                ruby(classifier, &f.w, *entry).await,
+                "classifier {index}, entry {entry}"
+            );
+        }
+    }
+
+    let lax = sql_all(&f.family_scope(), &f.w, &corpus).await;
+    let strict = sql_all(&f.strict_family_scope(), &f.w, &corpus).await;
+    assert_ne!(
+        lax, strict,
+        "the corpus must hold shapes the two modes read differently"
+    );
+}
+
+#[tokio::test]
+async fn under_strict_leg_pairing_a_cash_funded_transfer_trade_is_not_the_opposite_leg_of_a_journal()
+ {
+    let f = fixture().await;
+    let security = f.w.security().await;
+    let journal_out = f.journal(f.brokerage, security, "-5").await;
+    let bought =
+        f.w.trade(TradeSpec::new(f.ira, security, "5", "100").label("Transfer"))
+            .await;
+
+    let scope = f.strict_family_scope();
+    assert_eq!(both(&scope, &f.w, journal_out).await, Some(ExternalOutflow));
+    assert_eq!(both(&scope, &f.w, bought).await, Some(Internal));
+}
+
+#[tokio::test]
+async fn under_strict_leg_pairing_a_security_journal_is_internal_only_when_it_pairs_one_to_one() {
+    let f = fixture().await;
+    let security = f.w.security().await;
+    let third = f.w.account("Third", "Investment", "USD", 1000).await;
+    let scope = FlowClassifier::new([f.brokerage, f.ira, third]).strict_leg_pairing(true);
+    let out_leg = f.journal(f.brokerage, security, "-5").await;
+    let in_one = f.journal(f.ira, security, "5").await;
+    let in_two = f.journal(third, security, "5").await;
+
+    assert_eq!(both(&scope, &f.w, out_leg).await, Some(ExternalOutflow));
+    assert_eq!(both(&scope, &f.w, in_one).await, Some(ExternalInflow));
+    assert_eq!(both(&scope, &f.w, in_two).await, Some(ExternalInflow));
+
+    // Without the second arrival the pair is a move again.
+    f.w.set_entry_excluded_to(in_two, true).await;
+    assert_eq!(both(&scope, &f.w, out_leg).await, Some(Internal));
+    assert_eq!(both(&scope, &f.w, in_one).await, Some(Internal));
+}
+
+#[tokio::test]
+async fn under_strict_leg_pairing_a_same_account_opposite_leg_makes_a_security_journal_ambiguous() {
+    let f = fixture().await;
+    let security = f.w.security().await;
+    let out_leg = f.journal(f.brokerage, security, "-5").await;
+    let in_other = f.journal(f.ira, security, "5").await;
+    let in_same = f.journal(f.brokerage, security, "5").await;
+    let scope = f.strict_family_scope();
+
+    assert_eq!(both(&scope, &f.w, out_leg).await, Some(ExternalOutflow));
+    assert_eq!(both(&scope, &f.w, in_other).await, Some(ExternalInflow));
+    assert_eq!(both(&scope, &f.w, in_same).await, Some(ExternalInflow));
+
+    // The lone pair across two accounts is still a move.
+    f.w.set_entry_excluded_to(in_same, true).await;
+    assert_eq!(both(&scope, &f.w, out_leg).await, Some(Internal));
+    assert_eq!(both(&scope, &f.w, in_other).await, Some(Internal));
+
+    // Read as live, the excluded leg makes the day ambiguous again.
+    let including = f.strict_family_scope().include_excluded(true);
+    assert_eq!(both(&including, &f.w, out_leg).await, Some(ExternalOutflow));
+    assert_eq!(both(&including, &f.w, in_other).await, Some(ExternalInflow));
+
+    // A lone pair inside one account is not a move between accounts.
+    f.w.set_entry_excluded_to(in_other, true).await;
+    f.w.set_entry_excluded_to(in_same, false).await;
+    assert_eq!(both(&scope, &f.w, out_leg).await, Some(ExternalOutflow));
+    assert_eq!(both(&scope, &f.w, in_same).await, Some(ExternalInflow));
+}
+
+#[tokio::test]
+async fn under_strict_leg_pairing_a_transfer_trade_that_settles_in_cash_is_internal_in_both_forms()
+{
+    let f = fixture().await;
+    let security = f.w.security().await;
+    let bought =
+        f.w.trade(TradeSpec::new(f.brokerage, security, "5", "100").label("Transfer"))
+            .await;
+    let sold =
+        f.w.trade(TradeSpec::new(f.brokerage, security, "-5", "100").label("Transfer"))
+            .await;
+    let journal = f.journal(f.brokerage, security, "3").await;
+
+    for scope in [f.strict_family_scope(), f.strict_brokerage_scope()] {
+        assert_eq!(both(&scope, &f.w, bought).await, Some(Internal));
+        assert_eq!(both(&scope, &f.w, sold).await, Some(Internal));
+        assert_eq!(
+            both(&scope, &f.w, journal).await,
+            Some(ExternalInflow),
+            "the journal shape stays external"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_linked_transfer_whose_legs_post_on_different_days_is_a_flow_on_each_day_only_under_strict_leg_pairing()
+ {
+    let f = fixture().await;
+    let transfer = linked_transfer(&f.w, f.brokerage, f.ira, "400", None).await;
+    f.w.set_entry_date(transfer.inflow_entry, today() + chrono::Duration::days(1))
+        .await;
+
+    let strict = f.strict_family_scope();
+    assert_eq!(
+        both(&strict, &f.w, transfer.outflow_entry).await,
+        Some(ExternalOutflow)
+    );
+    assert_eq!(
+        both(&strict, &f.w, transfer.inflow_entry).await,
+        Some(ExternalInflow)
+    );
+    let lax = f.family_scope();
+    assert_eq!(
+        both(&lax, &f.w, transfer.outflow_entry).await,
+        Some(Internal)
+    );
+    assert_eq!(
+        both(&lax, &f.w, transfer.inflow_entry).await,
+        Some(Internal)
+    );
+
+    f.w.set_entry_date(transfer.inflow_entry, today()).await;
+    assert_eq!(
+        both(&strict, &f.w, transfer.inflow_entry).await,
+        Some(Internal)
+    );
 }

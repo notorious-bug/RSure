@@ -1020,3 +1020,891 @@ async fn a_sweep_in_clears_a_cost_basis_this_app_had_worked_out() {
     assert_eq!(latest.cost_basis_source, None);
     assert_eq!(latest_avg_cost(&db, account, aapl()).await, None);
 }
+
+// ---- Manual cost basis locks: carry, blend, unlock ----
+
+fn tomorrow() -> NaiveDate {
+    days_from_now(1)
+}
+
+/// `Holding::Materializer.new(account, strategy: :forward).materialize_holdings` with the clock at `on`.
+async fn materialize_on(db: &Db, account: Uuid, on: NaiveDate) {
+    materializer::materialize_holdings(db, account, Strategy::Forward, on, None)
+        .await
+        .unwrap();
+}
+
+/// `row.set_manual_cost_basis!(value)` on the AAPL row of `date`.
+async fn lock_row(db: &Db, account: Uuid, security: Uuid, date: NaiveDate, value: Decimal) {
+    let id = holding_on(db, account, security, date).await.id;
+    AppHolding::find(db, id)
+        .await
+        .unwrap()
+        .set_manual_cost_basis(db, value)
+        .await
+        .unwrap();
+}
+
+/// `row.unlock_cost_basis!`.
+async fn unlock_row(db: &Db, id: Uuid) {
+    AppHolding::find(db, id)
+        .await
+        .unwrap()
+        .unlock_cost_basis(db)
+        .await
+        .unwrap();
+}
+
+async fn avg_cost_of(db: &Db, id: Uuid) -> Option<Decimal> {
+    AppHolding::find(db, id)
+        .await
+        .unwrap()
+        .avg_cost(db)
+        .await
+        .unwrap()
+        .map(|money| money.amount())
+}
+
+/// `[cost_basis, locked?, carried?]` of a row.
+fn lock_state(row: &Holding) -> (Option<Decimal>, bool, bool) {
+    (
+        row.cost_basis,
+        row.cost_basis_locked,
+        row.cost_basis_carried,
+    )
+}
+
+/// `assert_lock_row_shows(expected, date)`.
+async fn assert_lock_row_shows(db: &Db, account: Uuid, expected: Decimal, date: NaiveDate) {
+    let row = holding_on(db, account, aapl(), date).await;
+    assert_eq!(lock_state(&row), (Some(expected), true, false));
+}
+
+/// The AAPL rows dated before `date`, with their cost basis.
+async fn rows_before(
+    db: &Db,
+    account: Uuid,
+    security: Uuid,
+    date: NaiveDate,
+) -> Vec<(NaiveDate, Option<Decimal>)> {
+    sqlx::query_as(
+        "SELECT date, cost_basis FROM holdings WHERE account_id = $1 AND security_id = $2 \
+           AND date < $3 ORDER BY date",
+    )
+    .bind(account)
+    .bind(security)
+    .bind(date)
+    .fetch_all(db)
+    .await
+    .unwrap()
+}
+
+/// Sure: test/models/holding/materializer_test.rb: "a manual cost basis carries to the next day's row"
+#[tokio::test]
+async fn a_manual_cost_basis_carries_to_the_next_day_s_row() {
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    create_trade(&db, account, aapl(), dec!(1), days_ago(2), dec!(200)).await;
+    materialize(&db, account, Strategy::Forward).await;
+    let latest = latest_holding(&db, account, aapl()).await;
+    lock_row(&db, account, aapl(), latest.date, dec!(150)).await;
+    let locked_date = latest.date;
+
+    materialize_on(&db, account, tomorrow()).await;
+    let next = latest_holding(&db, account, aapl()).await;
+    assert!(
+        next.date > locked_date,
+        "no new row was written, so nothing was tested"
+    );
+    assert_eq!(
+        next.cost_basis,
+        Some(dec!(150)),
+        "the next day's row took the calculated figure"
+    );
+    assert_eq!(next.cost_basis_source.as_deref(), Some("manual"));
+    assert!(next.cost_basis_locked);
+}
+
+/// Sure: test/models/holding/materializer_test.rb: "a manual cost basis on a transferred-in position carries to the next day's row"
+#[tokio::test]
+async fn a_manual_cost_basis_on_a_transferred_in_position_carries_to_the_next_day_s_row() {
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    create_trade(&db, account, aapl(), dec!(1), days_ago(2), dec!(200)).await;
+    relabel_trades(&db, account, "Transfer").await;
+    materialize(&db, account, Strategy::Forward).await;
+    assert_eq!(
+        latest_avg_cost(&db, account, aapl()).await,
+        None,
+        "precondition: a transfer leaves the basis unknown"
+    );
+    let latest = latest_holding(&db, account, aapl()).await;
+    lock_row(&db, account, aapl(), latest.date, dec!(150)).await;
+
+    materialize_on(&db, account, tomorrow()).await;
+    let next = latest_holding(&db, account, aapl()).await;
+    assert_eq!(
+        avg_cost_of(&db, next.id).await,
+        Some(dec!(150)),
+        "the user's figure did not survive the next day's sync"
+    );
+}
+
+/// Sure: test/models/holding/materializer_test.rb: "a buy after a manual cost basis blends into the locked figure"
+#[tokio::test]
+async fn a_buy_after_a_manual_cost_basis_blends_into_the_locked_figure() {
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    create_trade(&db, account, aapl(), dec!(1), days_ago(2), dec!(200)).await;
+    materialize(&db, account, Strategy::Forward).await;
+    let latest = latest_holding(&db, account, aapl()).await;
+    lock_row(&db, account, aapl(), latest.date, dec!(150)).await;
+
+    create_trade(&db, account, aapl(), dec!(1), tomorrow(), dec!(200)).await;
+    materialize_on(&db, account, tomorrow()).await;
+    let next = latest_holding(&db, account, aapl()).await;
+    assert_eq!(
+        next.qty,
+        dec!(2),
+        "precondition: the later buy is not on the latest row"
+    );
+    assert_eq!(
+        next.cost_basis,
+        Some(dec!(175)),
+        "expected (150 x 1 + 200 x 1) / 2"
+    );
+    assert!(
+        !next.cost_basis_locked,
+        "a row the trades moved on from is the calculation's, not the user's"
+    );
+}
+
+/// Sure: test/models/holding/materializer_test.rb: "a buy after a manual cost basis on a transferred-in position blends into the locked figure"
+#[tokio::test]
+async fn a_buy_after_a_manual_cost_basis_on_a_transferred_in_position_blends_into_the_locked_figure()
+ {
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    create_trade(&db, account, aapl(), dec!(1), days_ago(2), dec!(200)).await;
+    relabel_trades(&db, account, "Transfer").await;
+    materialize(&db, account, Strategy::Forward).await;
+    let latest = latest_holding(&db, account, aapl()).await;
+    lock_row(&db, account, aapl(), latest.date, dec!(150)).await;
+
+    create_trade(&db, account, aapl(), dec!(1), tomorrow(), dec!(200)).await;
+    materialize_on(&db, account, tomorrow()).await;
+    let next = latest_holding(&db, account, aapl()).await;
+    assert_eq!(
+        avg_cost_of(&db, next.id).await,
+        Some(dec!(175)),
+        "nil means the position went back to unknown"
+    );
+}
+
+/// Sure: test/models/holding/materializer_test.rb: "a sell after a manual cost basis keeps the per-share figure"
+#[tokio::test]
+async fn a_sell_after_a_manual_cost_basis_keeps_the_per_share_figure() {
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    create_trade(&db, account, aapl(), dec!(2), days_ago(2), dec!(200)).await;
+    materialize(&db, account, Strategy::Forward).await;
+    let latest = latest_holding(&db, account, aapl()).await;
+    lock_row(&db, account, aapl(), latest.date, dec!(150)).await;
+
+    let sale = create_trade(&db, account, aapl(), dec!(-1), tomorrow(), dec!(250)).await;
+    materialize_on(&db, account, tomorrow()).await;
+    let next = latest_holding(&db, account, aapl()).await;
+    assert_eq!(next.qty, dec!(1));
+    assert_eq!(next.cost_basis, Some(dec!(150)));
+    let gain = feat_investments::trade::TradeRecord::find(&db, sale.entry_id)
+        .await
+        .unwrap()
+        .realized_gain_loss(&db)
+        .await
+        .unwrap()
+        .map(|trend| trend.value().amount());
+    assert_eq!(gain, Some(dec!(100)), "250 - 150, not 250 - 200");
+}
+
+/// Sure: test/models/holding/materializer_test.rb: "a full close and repurchase after a manual cost basis starts fresh"
+#[tokio::test]
+async fn a_full_close_and_repurchase_after_a_manual_cost_basis_starts_fresh() {
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    create_trade(&db, account, aapl(), dec!(1), days_ago(3), dec!(200)).await;
+    materialize(&db, account, Strategy::Forward).await;
+    lock_row(&db, account, aapl(), days_ago(3), dec!(150)).await;
+    create_trade(&db, account, aapl(), dec!(-1), days_ago(2), dec!(250)).await;
+    create_trade(&db, account, aapl(), dec!(1), days_ago(1), dec!(300)).await;
+
+    materialize(&db, account, Strategy::Forward).await;
+
+    let latest = latest_holding(&db, account, aapl()).await;
+    assert_eq!(latest.cost_basis, Some(dec!(300)));
+    assert_eq!(latest.cost_basis_source.as_deref(), Some("calculated"));
+}
+
+/// Sure: test/models/holding/materializer_test.rb: "the latest of two locked rows is the opening basis"
+#[tokio::test]
+async fn the_latest_of_two_locked_rows_is_the_opening_basis() {
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    create_trade(&db, account, aapl(), dec!(1), days_ago(4), dec!(200)).await;
+    materialize(&db, account, Strategy::Forward).await;
+    lock_row(&db, account, aapl(), days_ago(4), dec!(150)).await;
+    lock_row(&db, account, aapl(), days_ago(2), dec!(120)).await;
+
+    materialize(&db, account, Strategy::Forward).await;
+
+    assert_eq!(
+        latest_holding(&db, account, aapl()).await.cost_basis,
+        Some(dec!(120))
+    );
+    assert_eq!(
+        holding_on(&db, account, aapl(), days_ago(3))
+            .await
+            .cost_basis,
+        Some(dec!(150)),
+        "the first lock still covers the day between"
+    );
+}
+
+/// Sure: test/models/holding/materializer_test.rb: "a same-figure lock after a buy is the opening basis"
+#[tokio::test]
+async fn a_same_figure_lock_after_a_buy_is_the_opening_basis() {
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    create_trade(&db, account, aapl(), dec!(1), days_ago(4), dec!(200)).await;
+    materialize(&db, account, Strategy::Forward).await;
+    lock_row(&db, account, aapl(), days_ago(4), dec!(150)).await;
+    create_trade(&db, account, aapl(), dec!(1), days_ago(3), dec!(200)).await;
+    materialize(&db, account, Strategy::Forward).await;
+    assert_eq!(
+        latest_holding(&db, account, aapl()).await.cost_basis,
+        Some(dec!(175)),
+        "precondition: the buy blended into the first lock"
+    );
+
+    lock_row(&db, account, aapl(), days_ago(2), dec!(150)).await;
+    materialize(&db, account, Strategy::Forward).await;
+
+    assert_eq!(
+        latest_holding(&db, account, aapl()).await.cost_basis,
+        Some(dec!(150))
+    );
+    assert_eq!(
+        holding_on(&db, account, aapl(), days_ago(3))
+            .await
+            .cost_basis,
+        Some(dec!(175)),
+        "the first lock still covers the day of the buy"
+    );
+}
+
+/// Sure: test/models/holding/materializer_test.rb: "locked copies from before the carried mark keep their figure until the latest is unlocked"
+#[tokio::test]
+async fn locked_copies_from_before_the_carried_mark_keep_their_figure_until_the_latest_is_unlocked()
+{
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    create_trade(&db, account, aapl(), dec!(1), days_ago(4), dec!(200)).await;
+    create_trade(&db, account, aapl(), dec!(1), days_ago(3), dec!(200)).await;
+    materialize(&db, account, Strategy::Forward).await;
+    assert_eq!(
+        latest_holding(&db, account, aapl()).await.cost_basis,
+        Some(dec!(200)),
+        "precondition: the calculated figure differs from the copies"
+    );
+    sqlx::query(
+        "UPDATE holdings SET cost_basis = 150, cost_basis_source = 'manual', cost_basis_locked = true, \
+           cost_basis_carried = false WHERE account_id = $1 AND security_id = $2",
+    )
+    .bind(account)
+    .bind(aapl())
+    .execute(&*db)
+    .await
+    .unwrap();
+
+    materialize(&db, account, Strategy::Forward).await;
+    assert_eq!(
+        latest_holding(&db, account, aapl()).await.cost_basis,
+        Some(dec!(150)),
+        "the upgrade moved a figure the user was already shown"
+    );
+
+    unlock_row(&db, latest_holding(&db, account, aapl()).await.id).await;
+    materialize(&db, account, Strategy::Forward).await;
+
+    assert_eq!(
+        latest_holding(&db, account, aapl()).await.cost_basis,
+        Some(dec!(200))
+    );
+    let locked: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM holdings WHERE account_id = $1 AND security_id = $2 AND cost_basis_locked",
+    )
+    .bind(account)
+    .bind(aapl())
+    .fetch_one(&*db)
+    .await
+    .unwrap();
+    assert_eq!(locked, 0);
+}
+
+/// Sure: test/models/holding/materializer_test.rb: "a transfer-in after a manual cost basis makes the position unknown"
+#[tokio::test]
+async fn a_transfer_in_after_a_manual_cost_basis_makes_the_position_unknown() {
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    create_trade(&db, account, aapl(), dec!(1), days_ago(2), dec!(200)).await;
+    materialize(&db, account, Strategy::Forward).await;
+    let latest = latest_holding(&db, account, aapl()).await;
+    lock_row(&db, account, aapl(), latest.date, dec!(150)).await;
+
+    let transfer = create_trade(&db, account, aapl(), dec!(1), tomorrow(), dec!(200)).await;
+    set_trade_label(&db, transfer.entry_id, "Transfer").await;
+    materialize_on(&db, account, tomorrow()).await;
+    let next = latest_holding(&db, account, aapl()).await;
+    assert_eq!(avg_cost_of(&db, next.id).await, None);
+}
+
+/// Sure: test/models/holding/materializer_test.rb: "unlocking stops the carry-forward"
+#[tokio::test]
+async fn unlocking_stops_the_carry_forward() {
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    create_trade(&db, account, aapl(), dec!(1), days_ago(2), dec!(200)).await;
+    materialize(&db, account, Strategy::Forward).await;
+    let latest = latest_holding(&db, account, aapl()).await;
+    lock_row(&db, account, aapl(), latest.date, dec!(150)).await;
+
+    materialize_on(&db, account, tomorrow()).await;
+    unlock_row(&db, latest_holding(&db, account, aapl()).await.id).await;
+    materialize_on(&db, account, tomorrow()).await;
+    let next = latest_holding(&db, account, aapl()).await;
+    assert_eq!(
+        next.cost_basis,
+        Some(dec!(200)),
+        "an earlier locked row was still rolled forward"
+    );
+    assert_eq!(next.cost_basis_source.as_deref(), Some("calculated"));
+}
+
+/// Sure: test/models/holding/materializer_test.rb: "rows dated before a manual cost basis keep their calculated figure"
+#[tokio::test]
+async fn rows_dated_before_a_manual_cost_basis_keep_their_calculated_figure() {
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    create_trade(&db, account, aapl(), dec!(1), days_ago(3), dec!(200)).await;
+    materialize(&db, account, Strategy::Forward).await;
+    let before = rows_before(&db, account, aapl(), days_ago(1)).await;
+    lock_row(&db, account, aapl(), days_ago(1), dec!(150)).await;
+
+    materialize(&db, account, Strategy::Forward).await;
+
+    assert_eq!(before, rows_before(&db, account, aapl(), days_ago(1)).await);
+}
+
+/// Sure: test/models/holding/materializer_test.rb: "a manual cost basis leaves another security in the account alone"
+#[tokio::test]
+async fn a_manual_cost_basis_leaves_another_security_in_the_account_alone() {
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    create_trade(&db, account, aapl(), dec!(1), days_ago(2), dec!(200)).await;
+    create_trade(&db, account, msft(), dec!(1), days_ago(2), dec!(300)).await;
+    materialize(&db, account, Strategy::Forward).await;
+    let latest = latest_holding(&db, account, aapl()).await;
+    lock_row(&db, account, aapl(), latest.date, dec!(150)).await;
+
+    create_trade(&db, account, msft(), dec!(1), tomorrow(), dec!(300)).await;
+    materialize_on(&db, account, tomorrow()).await;
+    let msft_row = latest_holding(&db, account, msft()).await;
+    assert_eq!(msft_row.cost_basis, Some(dec!(300)));
+    assert_eq!(msft_row.cost_basis_source.as_deref(), Some("calculated"));
+}
+
+/// Sure: test/models/holding/materializer_test.rb: "a trade entered inside a carried span ends the carry from its date"
+#[tokio::test]
+async fn a_trade_entered_inside_a_carried_span_ends_the_carry_from_its_date() {
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    create_trade(&db, account, aapl(), dec!(1), days_ago(4), dec!(200)).await;
+    materialize(&db, account, Strategy::Forward).await;
+    lock_row(&db, account, aapl(), days_ago(4), dec!(150)).await;
+    materialize(&db, account, Strategy::Forward).await;
+    assert!(
+        latest_holding(&db, account, aapl())
+            .await
+            .cost_basis_carried,
+        "precondition: the lock was carried to today"
+    );
+
+    create_trade(&db, account, aapl(), dec!(1), days_ago(2), dec!(200)).await;
+    materialize(&db, account, Strategy::Forward).await;
+
+    let before_trade = holding_on(&db, account, aapl(), days_ago(3)).await;
+    assert_eq!(lock_state(&before_trade), (Some(dec!(150)), true, true));
+    let latest = latest_holding(&db, account, aapl()).await;
+    assert_eq!(
+        latest.cost_basis,
+        Some(dec!(175)),
+        "a stale carried row re-seeded the user's figure over the blend"
+    );
+    assert!(!latest.cost_basis_locked);
+    assert!(!latest.cost_basis_carried);
+}
+
+/// Sure: test/models/holding/materializer_test.rb: "a dividend inside a carried span keeps the carry"
+#[tokio::test]
+async fn a_dividend_inside_a_carried_span_keeps_the_carry() {
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    create_trade(&db, account, aapl(), dec!(1), days_ago(4), dec!(200)).await;
+    materialize(&db, account, Strategy::Forward).await;
+    lock_row(&db, account, aapl(), days_ago(4), dec!(150)).await;
+    materialize(&db, account, Strategy::Forward).await;
+
+    let dividend = create_trade(&db, account, aapl(), dec!(0), days_ago(2), dec!(0)).await;
+    set_trade_label(&db, dividend.entry_id, "Dividend").await;
+    materialize(&db, account, Strategy::Forward).await;
+
+    let latest = latest_holding(&db, account, aapl()).await;
+    assert_eq!(lock_state(&latest), (Some(dec!(150)), true, true));
+}
+
+/// Sure: test/models/holding/materializer_test.rb: "only the row the user locked is their lock; the rows it is carried onto are marked carried"
+#[tokio::test]
+async fn only_the_row_the_user_locked_is_their_lock_the_rows_it_is_carried_onto_are_marked_carried()
+{
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    create_trade(&db, account, aapl(), dec!(1), days_ago(3), dec!(200)).await;
+    materialize(&db, account, Strategy::Forward).await;
+    let locked = holding_on(&db, account, aapl(), days_ago(3)).await;
+    lock_row(&db, account, aapl(), days_ago(3), dec!(150)).await;
+
+    materialize(&db, account, Strategy::Forward).await;
+
+    assert!(!holding_by_id(&db, locked.id).await.cost_basis_carried);
+    let later: Vec<Holding> = sqlx::query_as(
+        "SELECT * FROM holdings WHERE account_id = $1 AND security_id = $2 AND date > $3",
+    )
+    .bind(account)
+    .bind(aapl())
+    .bind(locked.date)
+    .fetch_all(&*db)
+    .await
+    .unwrap();
+    assert!(!later.is_empty());
+    assert!(later.iter().all(|row| row.cost_basis_carried));
+}
+
+/// Sure: test/models/holding/materializer_test.rb: "setting a figure on a carried row makes it the user's own lock"
+#[tokio::test]
+async fn setting_a_figure_on_a_carried_row_makes_it_the_user_s_own_lock() {
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    create_trade(&db, account, aapl(), dec!(1), days_ago(3), dec!(200)).await;
+    materialize(&db, account, Strategy::Forward).await;
+    lock_row(&db, account, aapl(), days_ago(3), dec!(150)).await;
+    materialize(&db, account, Strategy::Forward).await;
+
+    let latest = latest_holding(&db, account, aapl()).await;
+    lock_row(&db, account, aapl(), latest.date, dec!(140)).await;
+
+    let latest = latest_holding(&db, account, aapl()).await;
+    assert!(!latest.cost_basis_carried);
+    assert!(latest.cost_basis_locked);
+}
+
+/// Sure: test/models/holding/materializer_test.rb: "unlocking an earlier lock keeps a later one the user set"
+#[tokio::test]
+async fn unlocking_an_earlier_lock_keeps_a_later_one_the_user_set() {
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    create_trade(&db, account, aapl(), dec!(1), days_ago(4), dec!(200)).await;
+    materialize(&db, account, Strategy::Forward).await;
+    let first = holding_on(&db, account, aapl(), days_ago(4)).await;
+    lock_row(&db, account, aapl(), days_ago(4), dec!(150)).await;
+    lock_row(&db, account, aapl(), days_ago(2), dec!(120)).await;
+    materialize(&db, account, Strategy::Forward).await;
+
+    unlock_row(&db, first.id).await;
+    assert!(
+        holding_on(&db, account, aapl(), days_ago(1))
+            .await
+            .cost_basis_locked,
+        "the later lock's carried rows were released with the earlier one"
+    );
+    materialize(&db, account, Strategy::Forward).await;
+
+    let latest = latest_holding(&db, account, aapl()).await;
+    assert_eq!(latest.cost_basis, Some(dec!(120)));
+    assert!(latest.cost_basis_locked);
+    assert_eq!(
+        holding_on(&db, account, aapl(), days_ago(3))
+            .await
+            .cost_basis,
+        Some(dec!(200)),
+        "the released lock's carried rows went back to the calculation"
+    );
+}
+
+/// Sure: test/models/holding/materializer_test.rb: "unlocking a transferred-in position's carried figure leaves it unknown"
+#[tokio::test]
+async fn unlocking_a_transferred_in_position_s_carried_figure_leaves_it_unknown() {
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    create_trade(&db, account, aapl(), dec!(1), days_ago(3), dec!(200)).await;
+    relabel_trades(&db, account, "Transfer").await;
+    materialize(&db, account, Strategy::Forward).await;
+    lock_row(&db, account, aapl(), days_ago(3), dec!(150)).await;
+    materialize(&db, account, Strategy::Forward).await;
+    let latest = latest_holding(&db, account, aapl()).await;
+    assert!(latest.cost_basis_carried, "precondition");
+
+    unlock_row(&db, latest.id).await;
+    materialize(&db, account, Strategy::Forward).await;
+
+    let latest = latest_holding(&db, account, aapl()).await;
+    assert_eq!(
+        avg_cost_of(&db, latest.id).await,
+        None,
+        "the user's figure stayed on a row nobody had locked"
+    );
+    let between = holding_on(&db, account, aapl(), days_ago(2)).await;
+    assert_eq!(avg_cost_of(&db, between.id).await, None);
+
+    let anchor = holding_on(&db, account, aapl(), days_ago(3)).await;
+    assert!(
+        !anchor.cost_basis_locked,
+        "precondition: the unlock released the original lock too"
+    );
+    assert_eq!(
+        avg_cost_of(&db, anchor.id).await,
+        None,
+        "the released lock row kept the user's figure unlocked"
+    );
+}
+
+/// Sure: test/models/holding/materializer_test.rb: "unlocking the lock row itself on a transferred-in position leaves it unknown"
+#[tokio::test]
+async fn unlocking_the_lock_row_itself_on_a_transferred_in_position_leaves_it_unknown() {
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    create_trade(&db, account, aapl(), dec!(1), days_ago(3), dec!(200)).await;
+    relabel_trades(&db, account, "Transfer").await;
+    materialize(&db, account, Strategy::Forward).await;
+    let anchor = holding_on(&db, account, aapl(), days_ago(3)).await;
+    lock_row(&db, account, aapl(), days_ago(3), dec!(150)).await;
+    materialize(&db, account, Strategy::Forward).await;
+
+    unlock_row(&db, anchor.id).await;
+    materialize(&db, account, Strategy::Forward).await;
+
+    assert_eq!(
+        avg_cost_of(&db, anchor.id).await,
+        None,
+        "the unlocked row kept the user's figure"
+    );
+    let latest = latest_holding(&db, account, aapl()).await;
+    assert_eq!(avg_cost_of(&db, latest.id).await, None);
+}
+
+/// Sure: test/models/holding/materializer_test.rb: "a same-day buy entered after a lock sits beside it at its own price"
+#[tokio::test]
+async fn a_same_day_buy_entered_after_a_lock_sits_beside_it_at_its_own_price() {
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    create_trade(&db, account, aapl(), dec!(1), days_ago(3), dec!(100)).await;
+    materialize(&db, account, Strategy::Forward).await;
+    lock_row(&db, account, aapl(), days_ago(3), dec!(150)).await;
+    materialize(&db, account, Strategy::Forward).await;
+
+    create_trade(&db, account, aapl(), dec!(1), days_ago(3), dec!(200)).await;
+    materialize(&db, account, Strategy::Forward).await;
+
+    let latest = latest_holding(&db, account, aapl()).await;
+    assert_eq!(latest.qty, dec!(2));
+    assert_eq!(
+        latest.cost_basis,
+        Some(dec!(175)),
+        "150 means the lock covered the later buy; 125 means it costed the wrong units"
+    );
+    assert!(!latest.cost_basis_carried);
+    assert_lock_row_shows(&db, account, dec!(175), days_ago(3)).await;
+}
+
+/// Sure: test/models/holding/materializer_test.rb: "a back-dated buy entered after a lock blends in at its own price"
+#[tokio::test]
+async fn a_back_dated_buy_entered_after_a_lock_blends_in_at_its_own_price() {
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    create_trade(&db, account, aapl(), dec!(1), days_ago(3), dec!(100)).await;
+    materialize(&db, account, Strategy::Forward).await;
+    lock_row(&db, account, aapl(), days_ago(3), dec!(150)).await;
+    materialize(&db, account, Strategy::Forward).await;
+
+    create_trade(&db, account, aapl(), dec!(1), days_ago(4), dec!(200)).await;
+    materialize(&db, account, Strategy::Forward).await;
+
+    let latest = latest_holding(&db, account, aapl()).await;
+    assert_eq!(latest.qty, dec!(2));
+    assert_eq!(
+        latest.cost_basis,
+        Some(dec!(175)),
+        "150 means the lock covered the later buy; 125 means it costed the wrong units"
+    );
+    assert!(!latest.cost_basis_carried);
+    assert_lock_row_shows(&db, account, dec!(175), days_ago(3)).await;
+}
+
+/// Sure: test/models/holding/materializer_test.rb: "a back-dated buy entered after a lock on a transferred-in position keeps it known"
+#[tokio::test]
+async fn a_back_dated_buy_entered_after_a_lock_on_a_transferred_in_position_keeps_it_known() {
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    let transfer = create_trade(&db, account, aapl(), dec!(1), days_ago(3), dec!(100)).await;
+    set_trade_label(&db, transfer.entry_id, "Transfer").await;
+    materialize(&db, account, Strategy::Forward).await;
+    lock_row(&db, account, aapl(), days_ago(3), dec!(150)).await;
+    materialize(&db, account, Strategy::Forward).await;
+
+    create_trade(&db, account, aapl(), dec!(1), days_ago(4), dec!(200)).await;
+    materialize(&db, account, Strategy::Forward).await;
+
+    let latest = latest_holding(&db, account, aapl()).await;
+    assert_eq!(
+        avg_cost_of(&db, latest.id).await,
+        Some(dec!(175)),
+        "nil means the transferred lot was left uncosted beside the buy"
+    );
+}
+
+/// Sure: test/models/holding/materializer_test.rb: "a lock with no later trades covers every unit it was set for"
+#[tokio::test]
+async fn a_lock_with_no_later_trades_covers_every_unit_it_was_set_for() {
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    create_trade(&db, account, aapl(), dec!(2), days_ago(3), dec!(100)).await;
+    materialize(&db, account, Strategy::Forward).await;
+    lock_row(&db, account, aapl(), days_ago(3), dec!(150)).await;
+
+    materialize(&db, account, Strategy::Forward).await;
+
+    let latest = latest_holding(&db, account, aapl()).await;
+    assert_eq!(
+        (latest.qty, latest.cost_basis, latest.cost_basis_carried),
+        (dec!(2), Some(dec!(150)), true)
+    );
+    assert_lock_row_shows(&db, account, dec!(150), days_ago(3)).await;
+}
+
+/// Sure: test/models/holding/materializer_test.rb: "a same-day buy after locking today's row shows the blend on that row and keeps it locked"
+#[tokio::test]
+async fn a_same_day_buy_after_locking_today_s_row_shows_the_blend_on_that_row_and_keeps_it_locked()
+{
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    create_trade(&db, account, aapl(), dec!(1), days_ago(2), dec!(100)).await;
+    materialize(&db, account, Strategy::Forward).await;
+    let latest = latest_holding(&db, account, aapl()).await;
+    lock_row(&db, account, aapl(), latest.date, dec!(150)).await;
+    assert_eq!(
+        latest_holding(&db, account, aapl()).await.date,
+        today(),
+        "precondition: the lock is on today's row"
+    );
+
+    create_trade(&db, account, aapl(), dec!(1), today(), dec!(200)).await;
+    materialize(&db, account, Strategy::Forward).await;
+
+    assert_eq!(latest_holding(&db, account, aapl()).await.qty, dec!(2));
+    assert_lock_row_shows(&db, account, dec!(175), today()).await;
+}
+
+/// Sure: test/models/holding/materializer_test.rb: "re-syncing a blended lock row does not drift the user's figure"
+#[tokio::test]
+async fn re_syncing_a_blended_lock_row_does_not_drift_the_user_s_figure() {
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    create_trade(&db, account, aapl(), dec!(1), days_ago(2), dec!(100)).await;
+    materialize(&db, account, Strategy::Forward).await;
+    let latest = latest_holding(&db, account, aapl()).await;
+    lock_row(&db, account, aapl(), latest.date, dec!(150)).await;
+    create_trade(&db, account, aapl(), dec!(1), today(), dec!(200)).await;
+    materialize(&db, account, Strategy::Forward).await;
+
+    materialize(&db, account, Strategy::Forward).await;
+
+    assert_lock_row_shows(&db, account, dec!(175), today()).await;
+    assert_eq!(
+        latest_holding(&db, account, aapl())
+            .await
+            .cost_basis_locked_unit_cost,
+        Some(dec!(150))
+    );
+}
+
+/// Sure: test/models/holding/materializer_test.rb: "removing the later buy puts the user's figure back on the lock row"
+#[tokio::test]
+async fn removing_the_later_buy_puts_the_user_s_figure_back_on_the_lock_row() {
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    create_trade(&db, account, aapl(), dec!(1), days_ago(3), dec!(100)).await;
+    materialize(&db, account, Strategy::Forward).await;
+    lock_row(&db, account, aapl(), days_ago(3), dec!(150)).await;
+    let later = create_trade(&db, account, aapl(), dec!(1), days_ago(3), dec!(200)).await;
+    materialize(&db, account, Strategy::Forward).await;
+    assert_lock_row_shows(&db, account, dec!(175), days_ago(3)).await;
+
+    sqlx::query("DELETE FROM entries WHERE id = $1")
+        .bind(later.entry_id)
+        .execute(&*db)
+        .await
+        .unwrap();
+    materialize(&db, account, Strategy::Forward).await;
+
+    assert_lock_row_shows(&db, account, dec!(150), days_ago(3)).await;
+    assert_eq!(
+        latest_holding(&db, account, aapl()).await.cost_basis,
+        Some(dec!(150)),
+        "the carry took the blend the lock row showed before"
+    );
+}
+
+/// Sure: test/models/holding/materializer_test.rb: "a manual cost basis rolls forward on the reverse strategy too"
+#[tokio::test]
+async fn a_manual_cost_basis_rolls_forward_on_the_reverse_strategy_too() {
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    create_trade(&db, account, aapl(), dec!(1), days_ago(2), dec!(200)).await;
+    create_trade(&db, account, aapl(), dec!(1), today(), dec!(200)).await;
+    create_holding(
+        &db,
+        account,
+        aapl(),
+        today(),
+        dec!(2),
+        dec!(200),
+        dec!(400),
+        "USD",
+        None,
+    )
+    .await;
+    materialize(&db, account, Strategy::Reverse).await;
+    lock_row(&db, account, aapl(), days_ago(1), dec!(150)).await;
+
+    materialize(&db, account, Strategy::Reverse).await;
+
+    assert_eq!(
+        holding_on(&db, account, aapl(), today()).await.cost_basis,
+        Some(dec!(175))
+    );
+}
+
+/// Sure: test/models/holding/materializer_test.rb: "a back-dated buy and sale entered after a lock leave the figure on its own remaining units"
+#[tokio::test]
+async fn a_back_dated_buy_and_sale_entered_after_a_lock_leave_the_figure_on_its_own_remaining_units()
+ {
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    create_trade(&db, account, aapl(), dec!(2), days_ago(5), dec!(100)).await;
+    materialize(&db, account, Strategy::Forward).await;
+    lock_row(&db, account, aapl(), days_ago(3), dec!(150)).await;
+    materialize(&db, account, Strategy::Forward).await;
+
+    create_trade(&db, account, aapl(), dec!(2), days_ago(4), dec!(200)).await;
+    create_trade(&db, account, aapl(), dec!(-2), days_ago(4), dec!(200)).await;
+    materialize(&db, account, Strategy::Forward).await;
+
+    let latest = latest_holding(&db, account, aapl()).await;
+    assert_eq!(latest.qty, dec!(2));
+    assert_eq!(
+        latest.cost_basis,
+        Some(dec!(175)),
+        "150 means the figure was spread over the later buy's remaining unit"
+    );
+}
+
+/// Sure: test/models/holding/materializer_test.rb: "a lock that splits one acquisition stores that acquisition as one lot"
+#[tokio::test]
+async fn a_lock_that_splits_one_acquisition_stores_that_acquisition_as_one_lot() {
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    create_trade(&db, account, aapl(), dec!(2), days_ago(5), dec!(100)).await;
+    materialize(&db, account, Strategy::Forward).await;
+    let lock = holding_on(&db, account, aapl(), days_ago(3)).await;
+    lock_row(&db, account, aapl(), days_ago(3), dec!(150)).await;
+    sqlx::query("UPDATE holdings SET cost_basis_locked_at = NULL WHERE id = $1")
+        .bind(lock.id)
+        .execute(&*db)
+        .await
+        .unwrap();
+
+    let buy = create_trade(&db, account, aapl(), dec!(2), days_ago(4), dec!(200)).await;
+    create_trade(&db, account, aapl(), dec!(-1), days_ago(4), dec!(200)).await;
+
+    materialize(&db, account, Strategy::Forward).await;
+
+    let lots: Vec<(Decimal, Option<Decimal>)> = sqlx::query_as(
+        "SELECT qty, unit_cost FROM holding_lots WHERE account_id = $1 AND source_entry_id = $2",
+    )
+    .bind(account)
+    .bind(buy.entry_id)
+    .fetch_all(&*db)
+    .await
+    .unwrap();
+    assert_eq!(lots.len(), 1);
+    assert_eq!(lots[0].0, dec!(1.5));
+    let expected = (dec!(0.5) * dec!(150) + dec!(1) * dec!(200)) / dec!(1.5);
+    assert!(
+        (lots[0].1.unwrap() - expected).abs() < dec!(0.0001),
+        "0.5 units at the figure and 1 at the buy's own price"
+    );
+}
+
+/// Sure: test/models/holding/materializer_test.rb: "a figure on a position with no trades is restated across a later split"
+#[tokio::test]
+async fn a_figure_on_a_position_with_no_trades_is_restated_across_a_later_split() {
+    let db = fixture_db().await;
+    let account = new_account(&db).await;
+    let security = create_ticker(&db, "NOTR", "No Trades").await;
+    for days in (0..=4).rev() {
+        let date = days_ago(days);
+        let price = if date < days_ago(1) {
+            dec!(200)
+        } else {
+            dec!(100)
+        };
+        create_price(&db, security, date, price, "USD").await;
+    }
+    opening_anchor(&db, account, days_ago(4), dec!(20000)).await;
+    let provider = coinstats_provider(&db, empty_family(), account, "USD").await;
+    insert_holding(
+        &db,
+        account,
+        NewHolding::new(
+            security,
+            days_ago(3),
+            dec!(10),
+            dec!(200),
+            dec!(2000),
+            "USD",
+        )
+        .cost_basis(dec!(100))
+        .source("provider")
+        .provider(provider),
+    )
+    .await;
+    create_split(&db, security, days_ago(1), 2, 1).await;
+    materialize(&db, account, Strategy::Reverse).await;
+    lock_row(&db, account, security, days_ago(2), dec!(150)).await;
+
+    materialize(&db, account, Strategy::Reverse).await;
+
+    assert_eq!(
+        holding_on(&db, account, security, today()).await.cost_basis,
+        Some(dec!(75)),
+        "50 means the provider's figure replaced the user's"
+    );
+}

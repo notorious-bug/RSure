@@ -6,7 +6,7 @@ use chrono::NaiveDate;
 use engine_balances::parity::Difference;
 use kernel::db::Db;
 
-use super::{Check, Mismatch, ws12, ws15, ws23};
+use super::{Check, Mismatch, ws12, ws15, ws23, ws25};
 
 pub(crate) struct BalanceOracle(pub NaiveDate);
 
@@ -181,5 +181,27 @@ impl Check for Recurring {
             ));
         }
         Ok(mismatches)
+    }
+}
+
+pub(crate) struct LoanSchedule<'a> {
+    pub today: NaiveDate,
+    pub export: &'a Path,
+}
+
+impl Check for LoanSchedule<'_> {
+    fn name(&self) -> &'static str {
+        "WS-25 loan schedule"
+    }
+
+    async fn run(&self, sure: &Db, rs: &Db) -> Result<Vec<Mismatch>> {
+        let family = crate::family(sure, rs)
+            .await?
+            .context("WS-25 needs a Sure family")?;
+        Ok(ws25::run(rs, family, self.today, self.export)
+            .await?
+            .into_iter()
+            .map(|difference| Mismatch::values("loan_schedule", "loan", "Sure", difference))
+            .collect())
     }
 }
