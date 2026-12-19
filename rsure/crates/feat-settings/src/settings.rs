@@ -38,6 +38,7 @@ struct ProfilePage {
     reset_label: String,
     reset_warning: String,
     confirm_reset: String,
+    household: Html,
 }
 
 fn form_value<'a>(form: &'a HashMap<String, String>, key: &str) -> Option<&'a str> {
@@ -46,7 +47,7 @@ fn form_value<'a>(form: &'a HashMap<String, String>, key: &str) -> Option<&'a st
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/settings/profile", get(profile).delete(delete_profile))
+        .route("/settings/profile", get(profile))
         .route(
             "/settings/preferences",
             get(preferences).patch(update_preferences),
@@ -80,7 +81,25 @@ async fn render(
     HtmlResponse(layout.settings(&page).0).into_response()
 }
 
+/// The sections other crates add to the profile page, between the profile form and the danger
+/// zone (the household members of WS-43). A failing section is logged and left out.
+async fn profile_sections(state: &AppState, current: &CurrentUser) -> Html {
+    let context = kernel::hooks::ProfileContext {
+        family_id: current.family.id,
+        user_id: current.user.id,
+    };
+    let mut html = String::new();
+    for rendered in state.hooks.render_profile_sections(state, &context).await {
+        match rendered {
+            Ok(section) => html.push_str(&section),
+            Err(error) => tracing::error!(%error, "profile section failed to render"),
+        }
+    }
+    Html::raw(html)
+}
+
 async fn profile(State(state): State<AppState>, current: CurrentUser) -> Response {
+    let household = profile_sections(&state, &current).await;
     let label =
         |key: &str, fallback: &str| t_or(&format!("settings.profiles.show.{key}"), fallback);
     let body = ProfilePage {
@@ -132,6 +151,7 @@ async fn profile(State(state): State<AppState>, current: CurrentUser) -> Respons
             "Resetting your account will delete all your accounts, categories, merchants, tags, and other data, but keep your user account intact.",
         ),
         confirm_reset: label("confirm_reset.title", "Reset account?"),
+        household,
     }
     .render();
     let body = match body {
@@ -823,17 +843,6 @@ async fn update_user(
         _ => "/settings/profile",
     };
     Ok(Redirect::to(destination).into_response())
-}
-
-async fn delete_profile(jar: SignedCookieJar) -> Response {
-    let jar = kernel::auth::flash::set(
-        jar,
-        &kernel::auth::flash::Flash::alert(t_or(
-            "settings.profiles.destroy.cannot_remove_self",
-            "You cannot remove yourself from this family.",
-        )),
-    );
-    (jar, Redirect::to("/settings/profile")).into_response()
 }
 
 async fn delete_user(

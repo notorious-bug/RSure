@@ -33,12 +33,33 @@ struct AuthForm {
     password_label: String,
     password_placeholder: String,
     registration: bool,
+    invitation: Option<InvitationNotice>,
+    invite_code_label: Option<String>,
+    invite_code_value: String,
     button_html: String,
     forgot_password: Option<String>,
     requirement_length: String,
     requirement_case: String,
     requirement_number: String,
     requirement_special: String,
+}
+
+/// What the registration form shows for a pending invitation: who invited the person, to which
+/// household, and the address the account will be created for.
+struct InvitationNotice {
+    token: String,
+    email: String,
+    message: String,
+}
+
+/// What `RegistrationsController` tells the form: the invitation being accepted, and whether an
+/// invite code is asked for.
+#[derive(Default)]
+struct RegistrationContext {
+    invitation: Option<InvitationNotice>,
+    title: Option<String>,
+    invite_code_required: bool,
+    invite_code_value: String,
 }
 
 #[derive(Template)]
@@ -134,25 +155,123 @@ async fn login_page(
     csrf: PageCsrf,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    let show_signup = !has_users(&state).await.unwrap_or(true);
+    let show_signup = signup_state(&state).await.unwrap_or_default() != "closed";
     auth_form(
         csrf,
         false,
         show_signup,
         &locale,
         query.get("email").cloned().unwrap_or_default(),
+        RegistrationContext::default(),
     )
 }
 
 async fn registration_page(
     State(state): State<AppState>,
     Extension(RequestLocale(locale)): Extension<RequestLocale>,
+    jar: SignedCookieJar,
     csrf: PageCsrf,
-) -> Response {
-    if has_users(&state).await.unwrap_or(true) {
-        return StatusCode::NOT_FOUND.into_response();
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Response, kernel::AppError> {
+    if signup_state(&state).await? == "closed" {
+        return Ok(signup_closed(jar));
     }
-    auth_form(csrf, true, true, &locale, String::new())
+    let now = chrono::Utc::now().naive_utc();
+    let invitation = pending_invitation(&state, query.get("invitation"), now).await?;
+    let invite_code_required = invitation.is_none() && invite_code_required(&state).await?;
+    let (notice, title) = match invitation {
+        Some(invitation) => {
+            let (notice, title) = invitation_notice(&state, &invitation).await?;
+            (Some(notice), Some(title))
+        }
+        None => (None, None),
+    };
+    let context = RegistrationContext {
+        invitation: notice,
+        title,
+        invite_code_required,
+        invite_code_value: query.get("invite").cloned().unwrap_or_default(),
+    };
+    Ok(auth_form(csrf, true, true, &locale, String::new(), context))
+}
+
+/// `ensure_signup_open`: a closed instance sends visitors back to sign in.
+fn signup_closed(jar: SignedCookieJar) -> Response {
+    let flash = kernel::auth::flash::Flash::alert(t("registrations.closed"));
+    (
+        kernel::auth::flash::set(jar, &flash),
+        Redirect::to("/sessions/new"),
+    )
+        .into_response()
+}
+
+/// The effective `onboarding_state`.
+async fn signup_state(state: &AppState) -> sqlx::Result<String> {
+    kernel::models::Settings::onboarding_state(&state.db).await
+}
+
+/// `invite_code_required?`: sign-up needs a code when the instance is invite-only. Sure's default
+/// family for invite-only sign-ups (`invite_only_default_family_id`) is not ported, so an
+/// invite-only instance always asks for a code.
+async fn invite_code_required(state: &AppState) -> sqlx::Result<bool> {
+    Ok(signup_state(state).await? == "invite_only")
+}
+
+/// `Invitation.pending.find_by(token:)`.
+async fn pending_invitation(
+    state: &AppState,
+    token: Option<&String>,
+    now: chrono::NaiveDateTime,
+) -> sqlx::Result<Option<kernel::models::Invitation>> {
+    match token
+        .map(|token| token.trim())
+        .filter(|token| !token.is_empty())
+    {
+        Some(token) => {
+            kernel::models::Invitation::find_pending_by_token(&state.db, token, now).await
+        }
+        None => Ok(None),
+    }
+}
+
+/// The invitation message above the form and the "Join <family>" title.
+async fn invitation_notice(
+    state: &AppState,
+    invitation: &kernel::models::Invitation,
+) -> sqlx::Result<(InvitationNotice, String)> {
+    let family = kernel::models::Family::find(&state.db, invitation.family_id).await?;
+    let inviter =
+        kernel::models::User::find(&state.db, invitation.family_id, invitation.inviter_id).await?;
+    let role_key = format!("registrations.new.role_{}", invitation.role());
+    let role = ui::i18n::t_or(
+        &role_key,
+        &invitation.role().replace('_', " ").to_lowercase(),
+    );
+    let message = ui::i18n::t_with(
+        "registrations.new.invitation_message",
+        &[
+            (
+                "inviter",
+                &inviter.map(|user| user.display_name()).unwrap_or_default(),
+            ),
+            ("role", &role),
+        ],
+    );
+    let (name, moniker) = family
+        .map(|family| (family.name.unwrap_or_default(), family.moniker))
+        .unwrap_or_default();
+    let title = ui::i18n::t_with(
+        "registrations.new.join_family_title",
+        &[("family", &name), ("moniker", &moniker)],
+    );
+    Ok((
+        InvitationNotice {
+            token: invitation.token().to_string(),
+            email: invitation.email().to_string(),
+            message,
+        },
+        title,
+    ))
 }
 
 fn auth_form(
@@ -161,10 +280,17 @@ fn auth_form(
     show_signup: bool,
     locale: &str,
     email_value: String,
+    context: RegistrationContext,
 ) -> Response {
     let (jar, token) = csrf.into_parts();
     let (title, submit) = if registration {
-        (t("registrations.new.title"), t("registrations.new.submit"))
+        (
+            context
+                .title
+                .clone()
+                .unwrap_or_else(|| t("registrations.new.title")),
+            t("registrations.new.submit"),
+        )
     } else {
         (t("sessions.new.title"), t("sessions.new.submit"))
     };
@@ -191,6 +317,11 @@ fn auth_form(
             "sessions.new.password_placeholder"
         }),
         registration,
+        invitation: context.invitation,
+        invite_code_label: context
+            .invite_code_required
+            .then(|| t("helpers.label.user.invite_code")),
+        invite_code_value: context.invite_code_value,
         forgot_password: (!registration && crate::recovery::password_reset_enabled())
             .then(|| t("sessions.new.forgot_password")),
         requirement_length: t("registrations.new.password_requirements.length"),
@@ -244,26 +375,44 @@ async fn login(
     (auth::sign_in_cookie(jar, &session), Redirect::to("/")).into_response()
 }
 
-const FIRST_REGISTRATION_LOCK: i64 = 8_391_247;
+/// How a sign-up ended when it did not create the account.
+enum SignupFailure {
+    /// A validation failed: the form is shown again with a 422.
+    Invalid,
+    /// The invite code is missing or unknown; the sign-up is rolled back with the code intact.
+    InviteCode,
+}
 
 async fn register(
     State(state): State<AppState>,
     jar: SignedCookieJar,
     Form(fields): Form<HashMap<String, String>>,
 ) -> Result<Response, kernel::AppError> {
-    if has_users(&state).await? {
-        return Ok(StatusCode::NOT_FOUND.into_response());
+    if signup_state(&state).await? == "closed" {
+        return Ok(signup_closed(jar));
     }
-    let email = kernel::models::normalize_email(
+    let field = |name: &str| {
         fields
-            .get("user[email]")
+            .get(&format!("user[{name}]"))
             .map(String::as_str)
-            .unwrap_or_default(),
-    );
-    let password = fields
-        .get("user[password]")
-        .map(String::as_str)
-        .unwrap_or_default();
+            .unwrap_or_default()
+    };
+    let now = chrono::Utc::now().naive_utc();
+    let token = fields
+        .get("user[invitation]")
+        .or_else(|| fields.get("invitation"));
+    let invitation = pending_invitation(&state, token, now).await?;
+    let invite_code_required = invitation.is_none() && invite_code_required(&state).await?;
+    let invite_code = field("invite_code");
+    if invite_code_required && invite_code.is_empty() {
+        return Ok(invalid_invite_code(jar));
+    }
+    // An invitation signs the person up with the address it was sent to.
+    let email = match &invitation {
+        Some(invitation) => invitation.email().to_string(),
+        None => kernel::models::normalize_email(field("email")),
+    };
+    let password = field("password");
     if !valid_email(&email)
         || !strong_password(password)
         || fields
@@ -275,33 +424,96 @@ async fn register(
     let Ok(digest) = kernel::auth::password::digest(password) else {
         return Ok(registration_failure());
     };
-    let now = chrono::Utc::now().naive_utc();
-    let mut tx = state.db.begin().await?;
-    kernel::db::advisory_xact_lock_bigint(&mut tx, FIRST_REGISTRATION_LOCK).await?;
-    if sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users)")
-        .fetch_one(&mut *tx)
-        .await?
-    {
-        return Ok(StatusCode::NOT_FOUND.into_response());
-    }
-    let family_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO families (created_at, updated_at) VALUES ($1, $1) RETURNING id",
+    match sign_up(
+        &state,
+        &email,
+        digest,
+        invitation.as_ref(),
+        invite_code_required.then_some(invite_code),
+        now,
     )
-    .bind(now)
-    .fetch_one(&mut *tx)
-    .await?;
+    .await?
+    {
+        Ok(session) => Ok((
+            auth::sign_in_cookie(jar, &session),
+            Redirect::to("/onboarding"),
+        )
+            .into_response()),
+        Err(SignupFailure::Invalid) => Ok(registration_failure()),
+        Err(SignupFailure::InviteCode) => Ok(invalid_invite_code(jar)),
+    }
+}
+
+/// `signup_with_invite_claim!`: the user, the invitation's acceptance, the claimed invite code and
+/// the session are written together, so a failed sign-up never burns a valid code.
+///
+/// An invitation joins its family with its role. Without one the person creates a family: the
+/// first user of the installation is its super admin, later ones admins
+/// (`User.role_for_new_family_creator`), serialized by `User.lock_first_user_role!`.
+async fn sign_up(
+    state: &AppState,
+    email: &str,
+    digest: String,
+    invitation: Option<&kernel::models::Invitation>,
+    invite_code: Option<&str>,
+    now: chrono::NaiveDateTime,
+) -> sqlx::Result<Result<kernel::models::Session, SignupFailure>> {
+    let mut tx = state.db.begin().await?;
+    let (family_id, role) = match invitation {
+        Some(invitation) => {
+            let role = kernel::models::Role::parse(invitation.role())
+                .unwrap_or(kernel::models::Role::Member);
+            (invitation.family_id, role)
+        }
+        None => {
+            kernel::db::advisory_xact_lock_bigint(&mut tx, kernel::db::FIRST_USER_ROLE_LOCK_KEY)
+                .await?;
+            let any_user: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users)")
+                .fetch_one(&mut *tx)
+                .await?;
+            let role = if any_user {
+                kernel::models::Role::Admin
+            } else {
+                kernel::models::Role::SuperAdmin
+            };
+            let family_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO families (created_at, updated_at) VALUES ($1, $1) RETURNING id",
+            )
+            .bind(now)
+            .fetch_one(&mut *tx)
+            .await?;
+            (family_id, role)
+        }
+    };
+    let email = kernel::encryption::EncryptedEmail::new(email);
+    let taken: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE email = ANY($1))")
+            .bind(email.lookup_values())
+            .fetch_one(&mut *tx)
+            .await?;
+    if taken {
+        return Ok(Err(SignupFailure::Invalid));
+    }
     let user_id: Uuid = sqlx::query_scalar(
         "INSERT INTO users (family_id, email, password_digest, role, created_at, updated_at,
                             last_login_at, sessions_count)
          VALUES ($1, $2, $3, $4, $5, $5, $5, 1) RETURNING id",
     )
     .bind(family_id)
-    .bind(kernel::encryption::EncryptedEmail::new(email))
+    .bind(email)
     .bind(digest)
-    .bind(kernel::models::Role::SuperAdmin)
+    .bind(role)
     .bind(now)
     .fetch_one(&mut *tx)
     .await?;
+    if let Some(code) = invite_code
+        && !kernel::models::InviteCode::claim(&mut tx, code).await?
+    {
+        return Ok(Err(SignupFailure::InviteCode));
+    }
+    if let Some(invitation) = invitation {
+        kernel::models::Invitation::mark_accepted(&mut tx, invitation.id, now).await?;
+    }
     let session: kernel::models::Session = sqlx::query_as(
         "INSERT INTO sessions (user_id, created_at, updated_at) VALUES ($1, $2, $2) RETURNING *",
     )
@@ -310,11 +522,16 @@ async fn register(
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok((
-        auth::sign_in_cookie(jar, &session),
-        Redirect::to("/onboarding"),
+    Ok(Ok(session))
+}
+
+fn invalid_invite_code(jar: SignedCookieJar) -> Response {
+    let flash = kernel::auth::flash::Flash::alert(t("registrations.create.invalid_invite_code"));
+    (
+        kernel::auth::flash::set(jar, &flash),
+        Redirect::to("/registration/new"),
     )
-        .into_response())
+        .into_response()
 }
 
 fn registration_failure() -> Response {
@@ -624,12 +841,6 @@ async fn render_wizard(
     let page = Page::new(Html::raw(body)).title(title);
     let layout = Layout::for_request(state, current).await.path(path);
     ResponseHtml(layout.wizard(&page).0).into_response()
-}
-
-async fn has_users(state: &AppState) -> sqlx::Result<bool> {
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users)")
-        .fetch_one(&state.db)
-        .await
 }
 
 async fn database_now(state: &AppState) -> chrono::NaiveDateTime {
