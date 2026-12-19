@@ -8,7 +8,9 @@ use feat_rules::groups::{self, GroupError};
 #[tokio::test]
 async fn names_are_unique_per_family_and_stripped() {
     let db = fixture_db().await;
-    groups::create(&db, empty_family(), "Food").await.expect("group");
+    groups::create(&db, empty_family(), "Food")
+        .await
+        .expect("group");
 
     assert!(matches!(
         groups::create(&db, empty_family(), " Food ").await,
@@ -46,11 +48,21 @@ async fn switch_rules_switches_every_rule_of_the_group_and_only_those() {
         }
     };
 
-    assert!(groups::switch_rules(&db, family, group.id, true).await.expect("switched").is_empty());
+    assert!(
+        groups::switch_rules(&db, family, group.id, true)
+            .await
+            .expect("switched")
+            .is_empty()
+    );
     assert!(active(first.id).await);
     assert!(active(second.id).await);
     assert!(!active(outside.id).await);
 
-    assert!(groups::switch_rules(&db, family, group.id, false).await.expect("switched").is_empty());
+    assert!(
+        groups::switch_rules(&db, family, group.id, false)
+            .await
+            .expect("switched")
+            .is_empty()
+    );
     assert!(!active(first.id).await);
 }

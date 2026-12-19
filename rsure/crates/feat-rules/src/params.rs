@@ -13,7 +13,10 @@ pub enum Param {
 impl Param {
     pub fn get(&self, key: &str) -> Option<&Param> {
         match self {
-            Param::Map(entries) => entries.iter().find(|(name, _)| name == key).map(|(_, value)| value),
+            Param::Map(entries) => entries
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value),
             _ => None,
         }
     }
@@ -132,12 +135,19 @@ mod tests {
             ("rule[name]", "Groceries"),
             ("rule[conditions_attributes][2][value]", "b"),
             ("rule[conditions_attributes][1][value]", "a"),
-            ("rule[conditions_attributes][1][sub_conditions_attributes][0][value]", "s"),
+            (
+                "rule[conditions_attributes][1][sub_conditions_attributes][0][value]",
+                "s",
+            ),
         ]));
         let rule = params.get("rule").expect("rule map");
         assert_eq!(rule.scalar("name"), Some("Groceries"));
         let conditions = rule.get("conditions_attributes").expect("conditions");
-        let keys: Vec<_> = conditions.entries().iter().map(|(key, _)| key.as_str()).collect();
+        let keys: Vec<_> = conditions
+            .entries()
+            .iter()
+            .map(|(key, _)| key.as_str())
+            .collect();
         assert_eq!(keys, ["2", "1"]);
         let first = conditions.get("1").expect("condition 1");
         assert_eq!(
@@ -161,7 +171,10 @@ mod tests {
             .and_then(|rule| rule.get("actions_attributes"))
             .and_then(|actions| actions.get("0"))
             .expect("action");
-        assert_eq!(action.list("value"), Some(vec![String::new(), "t1".into(), "t2".into()]));
+        assert_eq!(
+            action.list("value"),
+            Some(vec![String::new(), "t1".into(), "t2".into()])
+        );
     }
 
     #[test]

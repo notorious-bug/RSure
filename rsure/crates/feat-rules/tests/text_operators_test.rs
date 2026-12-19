@@ -18,7 +18,13 @@ async fn names(
     operator: &str,
     value: &str,
 ) -> Vec<String> {
-    matching_names(db, empty_family(), account, vec![condition(condition_type, operator, Some(value))]).await
+    matching_names(
+        db,
+        empty_family(),
+        account,
+        vec![condition(condition_type, operator, Some(value))],
+    )
+    .await
 }
 
 #[tokio::test]
@@ -66,7 +72,14 @@ async fn starts_with_ignores_the_whitespace_the_stored_name_collected() {
     let (db, account) = setup().await;
     create_transaction(&db, account, "  Coffee   Shop").await;
 
-    let matched = names(&db, account, "transaction_name", "starts_with", "Coffee Shop").await;
+    let matched = names(
+        &db,
+        account,
+        "transaction_name",
+        "starts_with",
+        "Coffee Shop",
+    )
+    .await;
 
     assert_eq!(matched, vec!["  Coffee   Shop"]);
 }
@@ -78,9 +91,19 @@ async fn starts_with_and_ends_with_also_work_on_notes() {
     tx.notes = Some("Reimbursable trip");
     create_tx(&db, account, tx).await;
 
-    assert_eq!(names(&db, account, "transaction_notes", "starts_with", "reimb").await, vec!["Plain"]);
-    assert_eq!(names(&db, account, "transaction_notes", "ends_with", "TRIP").await, vec!["Plain"]);
-    assert!(names(&db, account, "transaction_notes", "ends_with", "reimb").await.is_empty());
+    assert_eq!(
+        names(&db, account, "transaction_notes", "starts_with", "reimb").await,
+        vec!["Plain"]
+    );
+    assert_eq!(
+        names(&db, account, "transaction_notes", "ends_with", "TRIP").await,
+        vec!["Plain"]
+    );
+    assert!(
+        names(&db, account, "transaction_notes", "ends_with", "reimb")
+            .await
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -89,7 +112,14 @@ async fn matches_regex_matches_case_insensitively_and_anchors_are_honoured() {
     create_transaction(&db, account, "AMZN Mktp US*2K4").await;
     create_transaction(&db, account, "Not AMZN Mktp").await;
 
-    let matched = names(&db, account, "transaction_name", "matches_regex", r"^amzn\s+mktp").await;
+    let matched = names(
+        &db,
+        account,
+        "transaction_name",
+        "matches_regex",
+        r"^amzn\s+mktp",
+    )
+    .await;
 
     assert_eq!(matched, vec!["AMZN Mktp US*2K4"]);
 }
@@ -99,8 +129,15 @@ async fn matches_regex_compares_the_pattern_and_the_name_without_whitespace_norm
     let (db, account) = setup().await;
     create_transaction(&db, account, "A  B").await;
 
-    assert_eq!(names(&db, account, "transaction_name", "matches_regex", "A  B").await, vec!["A  B"]);
-    assert!(names(&db, account, "transaction_name", "matches_regex", "A B").await.is_empty());
+    assert_eq!(
+        names(&db, account, "transaction_name", "matches_regex", "A  B").await,
+        vec!["A  B"]
+    );
+    assert!(
+        names(&db, account, "transaction_name", "matches_regex", "A B")
+            .await
+            .is_empty()
+    );
     assert_eq!(
         names(&db, account, "transaction_name", "like", "A B").await,
         vec!["A  B"],
@@ -111,12 +148,27 @@ async fn matches_regex_compares_the_pattern_and_the_name_without_whitespace_norm
 #[tokio::test]
 async fn the_transaction_name_and_notes_filters_offer_regex_details_and_number_filters_do_not() {
     for key in ["transaction_name", "transaction_notes"] {
-        let offered: Vec<&str> = filter_for(key).operators().iter().map(|(_, op)| *op).collect();
+        let offered: Vec<&str> = filter_for(key)
+            .operators()
+            .iter()
+            .map(|(_, op)| *op)
+            .collect();
         assert!(offered.contains(&"matches_regex"), "{key}");
-        assert!(offered.contains(&"starts_with") && offered.contains(&"ends_with"), "{key}");
+        assert!(
+            offered.contains(&"starts_with") && offered.contains(&"ends_with"),
+            "{key}"
+        );
     }
-    let details: Vec<&str> = filter_for("transaction_details").operators().iter().map(|(_, op)| *op).collect();
+    let details: Vec<&str> = filter_for("transaction_details")
+        .operators()
+        .iter()
+        .map(|(_, op)| *op)
+        .collect();
     assert_eq!(details, vec!["like", "=", "is_null"]);
-    let amount: Vec<&str> = filter_for("transaction_amount").operators().iter().map(|(_, op)| *op).collect();
+    let amount: Vec<&str> = filter_for("transaction_amount")
+        .operators()
+        .iter()
+        .map(|(_, op)| *op)
+        .collect();
     assert!(!amount.contains(&"starts_with"));
 }

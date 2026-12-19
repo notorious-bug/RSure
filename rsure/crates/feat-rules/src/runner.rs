@@ -211,7 +211,8 @@ impl Runner {
                 break;
             }
             let run = if remaining.remove(&def.rule.id) {
-                self.execute(db, def, self.ignore_attribute_locks, &[]).await?
+                self.execute(db, def, self.ignore_attribute_locks, &[])
+                    .await?
             } else if def.rule.active {
                 let skip = self.deferred_action_types();
                 self.execute(db, def, false, &skip).await?
@@ -284,7 +285,14 @@ impl Runner {
         let executed_at = Utc::now().naive_utc();
         let mut matched_ids: Vec<Uuid> = Vec::new();
         let outcome = self
-            .execute_inner(db, def, ignore_attribute_locks, skip_action_types, executed_at, &mut matched_ids)
+            .execute_inner(
+                db,
+                def,
+                ignore_attribute_locks,
+                skip_action_types,
+                executed_at,
+                &mut matched_ids,
+            )
             .await;
         // Claims hold even when the rule failed halfway, so a rule further down never overwrites
         // what this rule may already have set.
@@ -309,7 +317,9 @@ impl Runner {
                 .filter(|id| !self.stopped_ids.contains(id))
                 .collect::<Vec<_>>(),
             Err(error) => {
-                return self.record_failure(db, def, None, &error, executed_at, 0).await;
+                return self
+                    .record_failure(db, def, None, &error, executed_at, 0)
+                    .await;
             }
         };
         *matched_ids = matched.clone();
@@ -327,7 +337,16 @@ impl Runner {
         }
 
         let queued = i32::try_from(matched.len()).unwrap_or(i32::MAX);
-        let run = create_run(db, def, self.execution_type, "pending", queued, executed_at, None).await?;
+        let run = create_run(
+            db,
+            def,
+            self.execution_type,
+            "pending",
+            queued,
+            executed_at,
+            None,
+        )
+        .await?;
 
         // Every action works on the transactions matched now, not on a scope that re-checks the
         // conditions: otherwise an action that changes a matched field (the name) would hide the
@@ -369,7 +388,8 @@ impl Runner {
                     .fail_run(db, def, Some(run), &message, executed_at, queued)
                     .await?;
                 if let Some(run) = &run {
-                    self.changed_now_count += record_partial_counts(db, run.id, failed.modified_count, queued).await;
+                    self.changed_now_count +=
+                        record_partial_counts(db, run.id, failed.modified_count, queued).await;
                     let reloaded: RuleRun = sqlx::query_as("SELECT * FROM rule_runs WHERE id = $1")
                         .bind(run.id)
                         .fetch_one(db)
@@ -391,7 +411,8 @@ impl Runner {
         queued: i32,
     ) -> Result<Option<RuleRun>, RunError> {
         let message = error.to_string();
-        self.fail_run(db, def, run, &message, executed_at, queued).await
+        self.fail_run(db, def, run, &message, executed_at, queued)
+            .await
     }
 
     /// Records the failure on the run, creating one when the rule failed before it had one.
@@ -404,7 +425,8 @@ impl Runner {
         executed_at: NaiveDateTime,
         queued: i32,
     ) -> Result<Option<RuleRun>, RunError> {
-        self.errors_by_rule_id.insert(def.rule.id, message.to_string());
+        self.errors_by_rule_id
+            .insert(def.rule.id, message.to_string());
         tracing::error!(rule_id = %def.rule.id, error = message, "Rule::Runner failed for a rule");
         // A failed rule, such as a pattern that timed out, is the user's to fix, so support sees
         // it in the debug log.
@@ -427,9 +449,9 @@ impl Runner {
         .await;
 
         let now = Utc::now().naive_utc();
-        let run = match run {
-            Some(run) => {
-                sqlx::query_as(
+        let run =
+            match run {
+                Some(run) => sqlx::query_as(
                     "UPDATE rule_runs SET status = 'failed', error_message = $2, updated_at = $3 \
                      WHERE id = $1 RETURNING *",
                 )
@@ -437,13 +459,20 @@ impl Runner {
                 .bind(message)
                 .bind(now)
                 .fetch_one(db)
-                .await?
-            }
-            None => {
-                create_run(db, def, self.execution_type, "failed", queued, executed_at, Some(message))
+                .await?,
+                None => {
+                    create_run(
+                        db,
+                        def,
+                        self.execution_type,
+                        "failed",
+                        queued,
+                        executed_at,
+                        Some(message),
+                    )
                     .await?
-            }
-        };
+                }
+            };
         Ok(Some(run))
     }
 }

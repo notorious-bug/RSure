@@ -52,7 +52,11 @@ async fn creates_a_group_at_the_end_of_the_list() {
     let before = group_count(&app).await;
 
     let response = app
-        .send(Method::POST, "/rule_groups", &form(&[("rule_group[name]", "Subscriptions")]))
+        .send(
+            Method::POST,
+            "/rule_groups",
+            &form(&[("rule_group[name]", "Subscriptions")]),
+        )
         .await;
 
     assert_eq!(response.status(), StatusCode::FOUND);
@@ -78,7 +82,11 @@ async fn rejects_a_duplicate_name() {
     let before = group_count(&app).await;
 
     let response = app
-        .send(Method::POST, "/rule_groups", &form(&[("rule_group[name]", "Food")]))
+        .send(
+            Method::POST,
+            "/rule_groups",
+            &form(&[("rule_group[name]", "Food")]),
+        )
         .await;
 
     assert_eq!(group_count(&app).await, before);
@@ -93,7 +101,11 @@ async fn keeps_the_name_when_renaming_to_a_taken_one() {
     let other = create_group(&app, dylan_family(), "Housing").await;
 
     let response = app
-        .send(Method::PATCH, &format!("/rule_groups/{other}"), &form(&[("rule_group[name]", "Food")]))
+        .send(
+            Method::PATCH,
+            &format!("/rule_groups/{other}"),
+            &form(&[("rule_group[name]", "Food")]),
+        )
         .await;
 
     let page = flash_after(&app, response).await;
@@ -112,7 +124,11 @@ async fn renames_a_group() {
     let group = create_group(&app, dylan_family(), "Food").await;
 
     let response = app
-        .send(Method::PATCH, &format!("/rule_groups/{group}"), &form(&[("rule_group[name]", "Groceries")]))
+        .send(
+            Method::PATCH,
+            &format!("/rule_groups/{group}"),
+            &form(&[("rule_group[name]", "Groceries")]),
+        )
         .await;
 
     assert_eq!(response.status(), StatusCode::FOUND);
@@ -132,15 +148,18 @@ async fn deletes_a_group_and_keeps_its_rules() {
     let rule = rule_in_group(&app, Some(group), true).await;
     let before = group_count(&app).await;
 
-    let response = app.send(Method::DELETE, &format!("/rule_groups/{group}"), "").await;
+    let response = app
+        .send(Method::DELETE, &format!("/rule_groups/{group}"), "")
+        .await;
 
     assert_eq!(response.status(), StatusCode::FOUND);
     assert_eq!(group_count(&app).await, before - 1);
-    let group_id: Option<Uuid> = sqlx::query_scalar("SELECT rule_group_id FROM rules WHERE id = $1")
-        .bind(rule)
-        .fetch_one(&*app.db)
-        .await
-        .expect("rule");
+    let group_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT rule_group_id FROM rules WHERE id = $1")
+            .bind(rule)
+            .fetch_one(&*app.db)
+            .await
+            .expect("rule");
     assert_eq!(group_id, None);
 }
 
@@ -153,7 +172,11 @@ async fn reorders_the_rules_of_a_group() {
 
     let json = format!("{{\"rule_ids\":[\"{second}\",\"{first}\"]}}");
     let response = app
-        .send_json(Method::PATCH, &format!("/rule_groups/{group}/reorder"), &json)
+        .send_json(
+            Method::PATCH,
+            &format!("/rule_groups/{group}/reorder"),
+            &json,
+        )
         .await;
 
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
@@ -176,7 +199,11 @@ async fn reorder_rejects_rules_outside_the_group() {
 
     let json = format!("{{\"rule_ids\":[\"{first}\",\"{outside}\"]}}");
     let response = app
-        .send_json(Method::PATCH, &format!("/rule_groups/{group}/reorder"), &json)
+        .send_json(
+            Method::PATCH,
+            &format!("/rule_groups/{group}/reorder"),
+            &json,
+        )
         .await;
 
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
@@ -196,14 +223,22 @@ async fn switches_all_rules_of_a_group_on_and_off() {
     };
 
     let response = app
-        .send(Method::PATCH, &format!("/rule_groups/{group}/activation?active=true"), "")
+        .send(
+            Method::PATCH,
+            &format!("/rule_groups/{group}/activation?active=true"),
+            "",
+        )
         .await;
     assert_eq!(response.status(), StatusCode::FOUND);
     assert_eq!(location(&response), "/rules");
     assert!(active().await);
 
-    app.send(Method::PATCH, &format!("/rule_groups/{group}/activation?active=false"), "")
-        .await;
+    app.send(
+        Method::PATCH,
+        &format!("/rule_groups/{group}/activation?active=false"),
+        "",
+    )
+    .await;
     assert!(!active().await);
 }
 
@@ -213,19 +248,38 @@ async fn groups_of_another_family_are_not_found() {
     let foreign = create_group(&app, empty_family(), "Foreign").await;
 
     let renamed = app
-        .send(Method::PATCH, &format!("/rule_groups/{foreign}"), &form(&[("rule_group[name]", "Taken")]))
+        .send(
+            Method::PATCH,
+            &format!("/rule_groups/{foreign}"),
+            &form(&[("rule_group[name]", "Taken")]),
+        )
         .await;
     assert_eq!(renamed.status(), StatusCode::NOT_FOUND);
     let activated = app
-        .send(Method::PATCH, &format!("/rule_groups/{foreign}/activation?active=true"), "")
+        .send(
+            Method::PATCH,
+            &format!("/rule_groups/{foreign}/activation?active=true"),
+            "",
+        )
         .await;
     assert_eq!(activated.status(), StatusCode::NOT_FOUND);
-    assert_eq!(app.get(&format!("/rule_groups/{foreign}/edit")).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        app.get(&format!("/rule_groups/{foreign}/edit"))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
     let reordered = app
-        .send_json(Method::PATCH, &format!("/rule_groups/{foreign}/reorder"), "{\"rule_ids\":[]}")
+        .send_json(
+            Method::PATCH,
+            &format!("/rule_groups/{foreign}/reorder"),
+            "{\"rule_ids\":[]}",
+        )
         .await;
     assert_eq!(reordered.status(), StatusCode::NOT_FOUND);
-    let deleted = app.send(Method::DELETE, &format!("/rule_groups/{foreign}"), "").await;
+    let deleted = app
+        .send(Method::DELETE, &format!("/rule_groups/{foreign}"), "")
+        .await;
     assert_eq!(deleted.status(), StatusCode::NOT_FOUND);
     let name: String = sqlx::query_scalar("SELECT name FROM rule_groups WHERE id = $1")
         .bind(foreign)
@@ -242,7 +296,11 @@ async fn guests_cannot_change_groups() {
     let before = group_count(&app).await;
 
     let response = app
-        .send(Method::POST, "/rule_groups", &form(&[("rule_group[name]", "Guest group")]))
+        .send(
+            Method::POST,
+            "/rule_groups",
+            &form(&[("rule_group[name]", "Guest group")]),
+        )
         .await;
 
     assert_eq!(group_count(&app).await, before);

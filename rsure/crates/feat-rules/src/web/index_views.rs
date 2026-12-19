@@ -33,7 +33,10 @@ pub(super) fn confirm_json(confirm: &ui::helpers::CustomConfirm) -> String {
 }
 
 fn noun_deletion(noun: &str, high_severity: bool) -> String {
-    confirm_json(&ui::helpers::CustomConfirm::for_resource_deletion(noun, high_severity))
+    confirm_json(&ui::helpers::CustomConfirm::for_resource_deletion(
+        noun,
+        high_severity,
+    ))
 }
 
 /// `dom_id(rule)`.
@@ -57,7 +60,8 @@ fn rule_filters(
     groups: &[(Uuid, String)],
     params: &HashMap<String, String>,
 ) -> Vec<Filter> {
-    let mut sets: Vec<(&'static str, &'static str, Vec<(String, String)>)> = vec![
+    type FilterSet = (&'static str, &'static str, Vec<(String, String)>);
+    let mut sets: Vec<FilterSet> = vec![
         (
             "status",
             "toggle-right",
@@ -67,14 +71,22 @@ fn rule_filters(
             ],
         ),
         ("action_type", "zap", list_filter.action_type_options()),
-        ("condition_type", "filter", list_filter.condition_type_options()),
+        (
+            "condition_type",
+            "filter",
+            list_filter.condition_type_options(),
+        ),
         ("account", "layers", list_filter.account_options()),
     ];
     let group_options = if groups.is_empty() {
         Vec::new()
     } else {
         let mut options = vec![(t("rules.filters.group.none"), "none".to_string())];
-        options.extend(groups.iter().map(|(id, name)| (name.clone(), id.to_string())));
+        options.extend(
+            groups
+                .iter()
+                .map(|(id, name)| (name.clone(), id.to_string())),
+        );
         options
     };
     sets.push(("group", "folder", group_options));
@@ -83,7 +95,7 @@ fn rule_filters(
         .filter(|(_, _, options)| !options.is_empty())
         .map(|(name, icon, options)| {
             let mut items = vec![(t(&format!("rules.filters.{name}.all")), String::new())];
-            items.extend(options.into_iter().map(|(label, value)| (label, value)));
+            items.extend(options);
             let selected = params.get(name).cloned().unwrap_or_default();
             let selected = if items.iter().any(|(_, value)| *value == selected) {
                 selected
@@ -177,7 +189,10 @@ fn filters_bar(
         done = done.0,
     );
     let tabs = Tabs::new(first_name)
-        .unstyled("bg-surface text-primary", "text-secondary hover:bg-container-inset")
+        .unstyled(
+            "bg-surface text-primary",
+            "text-secondary hover:bg-container-inset",
+        )
         .content(Html(tabs_content))
         .render();
     let popover = Popover::new()
@@ -198,7 +213,12 @@ fn filters_bar(
     let mut badges = String::new();
     for filter in &filters {
         let chosen = (!filter.selected.is_empty())
-            .then(|| filter.items.iter().find(|(_, value)| *value == filter.selected))
+            .then(|| {
+                filter
+                    .items
+                    .iter()
+                    .find(|(_, value)| *value == filter.selected)
+            })
             .flatten();
         let remove = Button::new()
             .variant("icon")
@@ -428,7 +448,11 @@ fn rule_row(def: &RuleDef, ctx: &RowContext<'_>) -> Html {
     Html(format!(
         "<div id=\"{dom}\" class=\"grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-0.5 p-3 text-sm sm:items-center sm:p-4 {tone}\">{title}<div class=\"col-span-2 row-start-2 min-w-0 space-y-1.5 sm:col-span-1 sm:col-start-1 {row}\">{details}{lower}</div><div class=\"col-start-2 row-start-1 flex items-center gap-4 self-start sm:self-center {span}\">{toggle_form}{menu}</div></div>",
         dom = rule_dom_id(rule.id),
-        tone = if rule.active { "text-primary" } else { "text-secondary" },
+        tone = if rule.active {
+            "text-primary"
+        } else {
+            "text-secondary"
+        },
         row = if has_title { "" } else { "sm:row-start-1" },
         span = if has_title { "sm:row-span-2" } else { "" },
     ))
@@ -458,8 +482,14 @@ fn list_rule(
             .variant("icon")
             .size("sm")
             .icon("chevron-down")
-            .attr("title", t_with("rules.index.fold_rule", &[("name", &label)]))
-            .attr("aria-label", t_with("rules.index.fold_rule", &[("name", &label)]))
+            .attr(
+                "title",
+                t_with("rules.index.fold_rule", &[("name", &label)]),
+            )
+            .attr(
+                "aria-label",
+                t_with("rules.index.fold_rule", &[("name", &label)]),
+            )
             .class("shrink-0 motion-safe:transition-transform")
             .aria("expanded", "true")
             .aria("controls", format!("{}_details", rule_dom_id(rule.id)))
@@ -479,8 +509,14 @@ fn list_rule(
         actions = escape(&ListFilter::action_types(def).join(" ")),
         conditions = escape(&ListFilter::condition_types(def).join(" ")),
         accounts = escape(&ctx.list_filter.account_ids(def).join(" ")),
-        group = rule.rule_group_id.map_or_else(|| "none".to_string(), |id| id.to_string()),
-        handle = drag_handle(&t_with("rules.index.reorder_rule", &[("name", &label)]), list).0,
+        group = rule
+            .rule_group_id
+            .map_or_else(|| "none".to_string(), |id| id.to_string()),
+        handle = drag_handle(
+            &t_with("rules.index.reorder_rule", &[("name", &label)]),
+            list
+        )
+        .0,
         row = rule_row(def, ctx).0,
     ))
 }
@@ -492,7 +528,10 @@ fn group_row(
     ctx: &RowContext<'_>,
 ) -> Html {
     let inactive = rules.iter().filter(|rule| !rule.active).count();
-    let mut count_text = escape(&t_with("rules.group.rules_count", &[("count", &rules.len())]));
+    let mut count_text = escape(&t_with(
+        "rules.group.rules_count",
+        &[("count", &rules.len())],
+    ));
     if inactive > 0 {
         count_text.push_str(" &middot; ");
         count_text.push_str(&escape(&t_with(
@@ -516,7 +555,10 @@ fn group_row(
                 .item(
                     MenuItem::new("button")
                         .text(&t("rules.group.deactivate_all"))
-                        .href(&format!("/rule_groups/{}/activation?active=false", group.id))
+                        .href(&format!(
+                            "/rule_groups/{}/activation?active=false",
+                            group.id
+                        ))
                         .method("patch")
                         .icon("toggle-left"),
                 );
@@ -537,7 +579,10 @@ fn group_row(
                 .confirm(&confirm_json(
                     &ui::helpers::CustomConfirm::new()
                         .destructive(false)
-                        .title(&t_with("rules.group.delete_confirm_title", &[("name", &group.name)]))
+                        .title(&t_with(
+                            "rules.group.delete_confirm_title",
+                            &[("name", &group.name)],
+                        ))
                         .body(&t("rules.group.delete_confirm_body"))
                         .btn_text(&t("rules.group.delete")),
                 )),
@@ -580,7 +625,9 @@ fn group_row(
     );
     let disclosure = Disclosure::new()
         .open(true)
-        .summary_class("list-none flex items-center gap-2 bg-surface pr-4 cursor-pointer focus-ring")
+        .summary_class(
+            "list-none flex items-center gap-2 bg-surface pr-4 cursor-pointer focus-ring",
+        )
         .body_class(None)
         .data("rules_filter_target", "disclosure")
         .data("action", "toggle->rules-filter#groupToggled")
@@ -598,7 +645,7 @@ fn delimit(number: i32) -> String {
     let digits = number.unsigned_abs().to_string();
     let mut out = String::new();
     for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index) % 3 == 0 {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
             out.push(',');
         }
         out.push(digit);
@@ -614,12 +661,17 @@ pub(super) struct RunRow {
 
 fn recent_runs(runs: &[RunRow], pagination: Option<Html>) -> Html {
     let head = |class: &str, text: String| {
-        format!("<th class=\"px-4 py-3 {class} text-xs font-medium text-secondary uppercase tracking-wider\">{}</th>", escape(&text))
+        format!(
+            "<th class=\"px-4 py-3 {class} text-xs font-medium text-secondary uppercase tracking-wider\">{}</th>",
+            escape(&text)
+        )
     };
     let counts = format!(
         "<div class=\"flex flex-col leading-tight\"><div>{}</div><div>{}</div><div>{}</div><div>{}</div></div>",
         escape(&t("rules.recent_runs.columns.transactions_counts.queued")),
-        escape(&t("rules.recent_runs.columns.transactions_counts.processed")),
+        escape(&t(
+            "rules.recent_runs.columns.transactions_counts.processed"
+        )),
         escape(&t("rules.recent_runs.columns.transactions_counts.modified")),
         escape(&t("rules.recent_runs.columns.transactions_counts.blocked")),
     );
@@ -756,7 +808,10 @@ pub(super) fn index_body(view: &IndexView<'_>) -> Html {
         let create = if view.guest {
             String::new()
         } else {
-            format!("<div class=\"flex items-center gap-2\">{}</div>", new_rule_link().0)
+            format!(
+                "<div class=\"flex items-center gap-2\">{}</div>",
+                new_rule_link().0
+            )
         };
         format!(
             "<div class=\"flex justify-center items-center py-20\"><div class=\"text-center flex flex-col items-center max-w-[500px]\"><p class=\"text-sm text-primary font-medium mb-1\">{}</p><p class=\"text-sm text-secondary mb-4\">{}</p>{create}</div></div>",
@@ -798,7 +853,8 @@ pub(super) fn index_body(view: &IndexView<'_>) -> Html {
             empty = escape(&t("rules.index.filters.no_matches")),
         )
     };
-    let mut out = format!("<div class=\"bg-container rounded-xl shadow-border-xs p-4\">{inner}</div>");
+    let mut out =
+        format!("<div class=\"bg-container rounded-xl shadow-border-xs p-4\">{inner}</div>");
     if !view.runs.is_empty() {
         out.push_str(&recent_runs(view.runs, view.pagination.as_ref().map(runs_pager)).0);
     }

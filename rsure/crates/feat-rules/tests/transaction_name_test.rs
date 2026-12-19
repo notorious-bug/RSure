@@ -37,9 +37,18 @@ async fn matching(db: &kernel::db::Db, account: Uuid, operator: &str, value: &st
 #[tokio::test]
 async fn an_exact_rule_still_matches_the_plaid_row_whose_name_grew_a_description() {
     let (db, account) = setup().await;
-    plaid(&db, account, "Target - TARGET 00023 SAN MATEO CA", Some("TARGET 00023 SAN MATEO CA")).await;
+    plaid(
+        &db,
+        account,
+        "Target - TARGET 00023 SAN MATEO CA",
+        Some("TARGET 00023 SAN MATEO CA"),
+    )
+    .await;
 
-    assert_eq!(matching(&db, account, "=", "Target").await, vec!["Target - TARGET 00023 SAN MATEO CA"]);
+    assert_eq!(
+        matching(&db, account, "=", "Target").await,
+        vec!["Target - TARGET 00023 SAN MATEO CA"]
+    );
 }
 
 #[tokio::test]
@@ -70,7 +79,13 @@ async fn an_exact_rule_does_not_match_a_non_plaid_row_that_looks_combined() {
 #[tokio::test]
 async fn an_exact_rule_does_not_match_a_plaid_row_whose_own_description_has_a_dash() {
     let (db, account) = setup().await;
-    plaid(&db, account, "ACH - PAYROLL DEPOSIT ACME CORP", Some("ACH - PAYROLL DEPOSIT ACME CORP")).await;
+    plaid(
+        &db,
+        account,
+        "ACH - PAYROLL DEPOSIT ACME CORP",
+        Some("ACH - PAYROLL DEPOSIT ACME CORP"),
+    )
+    .await;
 
     assert!(matching(&db, account, "=", "ACH").await.is_empty());
 }
@@ -78,7 +93,13 @@ async fn an_exact_rule_does_not_match_a_plaid_row_whose_own_description_has_a_da
 #[tokio::test]
 async fn a_not_equal_rule_still_returns_a_plaid_row_whose_own_description_has_a_dash() {
     let (db, account) = setup().await;
-    plaid(&db, account, "ACH - PAYROLL DEPOSIT ACME CORP", Some("ACH - PAYROLL DEPOSIT ACME CORP")).await;
+    plaid(
+        &db,
+        account,
+        "ACH - PAYROLL DEPOSIT ACME CORP",
+        Some("ACH - PAYROLL DEPOSIT ACME CORP"),
+    )
+    .await;
 
     assert_eq!(
         matching(&db, account, "!=", "ACH").await,
@@ -89,7 +110,13 @@ async fn a_not_equal_rule_still_returns_a_plaid_row_whose_own_description_has_a_
 #[tokio::test]
 async fn an_exact_rule_stays_case_sensitive() {
     let (db, account) = setup().await;
-    plaid(&db, account, "Target - TARGET 00023 SAN MATEO CA", Some("TARGET 00023 SAN MATEO CA")).await;
+    plaid(
+        &db,
+        account,
+        "Target - TARGET 00023 SAN MATEO CA",
+        Some("TARGET 00023 SAN MATEO CA"),
+    )
+    .await;
 
     assert!(matching(&db, account, "=", "target").await.is_empty());
 }
@@ -97,10 +124,25 @@ async fn an_exact_rule_stays_case_sensitive() {
 #[tokio::test]
 async fn a_not_equal_rule_excludes_the_plaid_row_whose_name_grew_a_description() {
     let (db, account) = setup().await;
-    plaid(&db, account, "Target - TARGET 00023 SAN MATEO CA", Some("TARGET 00023 SAN MATEO CA")).await;
-    plaid(&db, account, "Costco - COSTCO WHSE 0112", Some("COSTCO WHSE 0112")).await;
+    plaid(
+        &db,
+        account,
+        "Target - TARGET 00023 SAN MATEO CA",
+        Some("TARGET 00023 SAN MATEO CA"),
+    )
+    .await;
+    plaid(
+        &db,
+        account,
+        "Costco - COSTCO WHSE 0112",
+        Some("COSTCO WHSE 0112"),
+    )
+    .await;
 
-    assert_eq!(matching(&db, account, "!=", "Target").await, vec!["Costco - COSTCO WHSE 0112"]);
+    assert_eq!(
+        matching(&db, account, "!=", "Target").await,
+        vec!["Costco - COSTCO WHSE 0112"]
+    );
 }
 
 #[tokio::test]
@@ -118,17 +160,32 @@ async fn a_not_equal_rule_still_returns_manual_rows() {
 #[tokio::test]
 async fn substring_operators_are_untouched() {
     let (db, account) = setup().await;
-    plaid(&db, account, "Target - TARGET 00023 SAN MATEO CA", Some("TARGET 00023 SAN MATEO CA")).await;
+    plaid(
+        &db,
+        account,
+        "Target - TARGET 00023 SAN MATEO CA",
+        Some("TARGET 00023 SAN MATEO CA"),
+    )
+    .await;
     manual(&db, account, "Rent insurance").await;
 
-    assert_eq!(matching(&db, account, "like", "insurance").await, vec!["Rent insurance"]);
+    assert_eq!(
+        matching(&db, account, "like", "insurance").await,
+        vec!["Rent insurance"]
+    );
     assert!(matching(&db, account, "like", "Costco").await.is_empty());
 }
 
 #[tokio::test]
 async fn wildcards_in_the_value_are_escaped() {
     let (db, account) = setup().await;
-    plaid(&db, account, "Discount - 50% OFF EVERYTHING", Some("50% OFF EVERYTHING")).await;
+    plaid(
+        &db,
+        account,
+        "Discount - 50% OFF EVERYTHING",
+        Some("50% OFF EVERYTHING"),
+    )
+    .await;
 
     assert!(matching(&db, account, "=", "%").await.is_empty());
 }

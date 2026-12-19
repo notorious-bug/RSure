@@ -25,7 +25,9 @@ impl Lookups {
         let mut lookups = Lookups::default();
         for def in defs {
             for condition in def.leaf_conditions() {
-                lookups.load_condition(db, family_id, &condition.condition_type).await?;
+                lookups
+                    .load_condition(db, family_id, &condition.condition_type)
+                    .await?;
             }
             for action in &def.actions {
                 lookups.load_action(db, family_id, action).await?;
@@ -84,7 +86,9 @@ impl Lookups {
         let mut options = self.actions.get(&action.action_type)?.clone()?;
         let value = action.value.as_deref().filter(|value| !value.is_empty())?;
         if options.iter().all(|(_, id)| id != value)
-            && let Some(Some(saved)) = self.saved.get(&(action.action_type.clone(), value.to_string()))
+            && let Some(Some(saved)) = self
+                .saved
+                .get(&(action.action_type.clone(), value.to_string()))
         {
             options.push(saved.clone());
         }
@@ -116,7 +120,10 @@ pub(super) fn action_value_display(lookups: &Lookups, action: &Action) -> String
     if action.value.as_deref().is_none_or(str::is_empty) {
         return String::new();
     }
-    let Some(options) = lookups.action_options(action).filter(|options| !options.is_empty()) else {
+    let Some(options) = lookups
+        .action_options(action)
+        .filter(|options| !options.is_empty())
+    else {
         return String::new();
     };
     action
@@ -165,7 +172,10 @@ impl<'a> ListFilter<'a> {
     }
 
     fn condition_value(&self, condition: &Condition) -> Option<String> {
-        let value = condition.value.as_deref().filter(|value| !value.is_empty())?;
+        let value = condition
+            .value
+            .as_deref()
+            .filter(|value| !value.is_empty())?;
         match self.lookups.condition_options(&condition.condition_type) {
             None => Some(value.to_string()),
             Some(options) => options
@@ -295,12 +305,12 @@ impl<'a> ListFilter<'a> {
 
     /// `[label, key]` pairs for the action types the family's rules use.
     pub(super) fn action_type_options(&self) -> Options {
-        Self::type_options(
-            self.defs
-                .iter()
-                .flat_map(|def| &def.actions)
-                .map(|action| (action_label(&action.action_type), action.action_type.clone())),
-        )
+        Self::type_options(self.defs.iter().flat_map(|def| &def.actions).map(|action| {
+            (
+                action_label(&action.action_type),
+                action.action_type.clone(),
+            )
+        }))
     }
 
     pub(super) fn condition_type_options(&self) -> Options {

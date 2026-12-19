@@ -20,6 +20,7 @@ rsure/
     engine-balances/             WS-12
     feat-taxonomy/               WS-13  (categories, tags, merchants)
     feat-transfers/              WS-14
+    feat-rules/                  WS-48  (rules, rule groups, rule runs)
     analytics/                   WS-15  (no UI)
     feat-settings/               WS-16
     feat-dashboard/              WS-20
@@ -82,6 +83,7 @@ feat-investments ─► feat-entries (activity feed rows), feat-accounts (accoun
 feat-reports ─► feat-investments (cost basis and holding gains)
 feat-loans ─► feat-accounts (account page shell), engine-balances (read API: balance series, facts); dev-only: feat-transfers, feat-entries
 feat-budgets ─► feat-recurring (open bills due for a line's reserved bills), feat-taxonomy (category display names)
+feat-rules ─► feat-taxonomy (category, tag and merchant lookups), feat-transfers (set transfer or payment action)
 feat-recurring ─► feat-entries (transaction row partials), feat-taxonomy (category badge); dev only: feat-transfers (confirming and unlinking transfers in tests)
 parity (tool) ─► feat-recurring (ws23 check: Schedule, Matcher::explain, Identifier), feat-investments (ws24 check: the forward calculator), feat-budgets (ws22 check: the rollover calculator)
 feat-ibkr ─► provider-core, market-data (HTTP client, securities), feat-accounts (account creation), feat-investments (securities, holdings)

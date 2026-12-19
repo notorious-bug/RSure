@@ -51,17 +51,32 @@ async fn should_get_new_with_pre_filled_name_and_action() {
     )
     .await;
 
-    assert_eq!(select_count(&html, "input[name='rule[name]'][value='Starbucks']"), 1);
-    assert_eq!(select_count(&html, "input[name*='[value]'][value='Starbucks']"), 1);
-    // The form's templates repeat the default selections, so a prefill is "at least one".
-    assert!(
-        select_count(&html, "select[name*='[condition_type]'] option[selected][value='transaction_name']") > 0
-    );
-    assert!(
-        select_count(&html, "select[name*='[action_type]'] option[selected][value='set_transaction_category']") > 0
+    assert_eq!(
+        select_count(&html, "input[name='rule[name]'][value='Starbucks']"),
+        1
     );
     assert_eq!(
-        select_count(&html, &format!("select[name*='[value]'] option[selected][value='{food}']")),
+        select_count(&html, "input[name*='[value]'][value='Starbucks']"),
+        1
+    );
+    // The form's templates repeat the default selections, so a prefill is "at least one".
+    assert!(
+        select_count(
+            &html,
+            "select[name*='[condition_type]'] option[selected][value='transaction_name']"
+        ) > 0
+    );
+    assert!(
+        select_count(
+            &html,
+            "select[name*='[action_type]'] option[selected][value='set_transaction_category']"
+        ) > 0
+    );
+    assert_eq!(
+        select_count(
+            &html,
+            &format!("select[name*='[value]'] option[selected][value='{food}']")
+        ),
         1
     );
 }
@@ -77,13 +92,22 @@ async fn should_get_new_with_merchant_id_prefilling_a_merchant_condition() {
     )
     .await;
 
-    assert_eq!(select_count(&html, "input[name='rule[name]'][value='Netflix']"), 1);
     assert_eq!(
-        select_count(&html, "select[name*='[condition_type]'] option[selected][value='transaction_merchant']"),
+        select_count(&html, "input[name='rule[name]'][value='Netflix']"),
         1
     );
     assert_eq!(
-        select_count(&html, &format!("select[name*='[value]'] option[selected][value='{netflix}']")),
+        select_count(
+            &html,
+            "select[name*='[condition_type]'] option[selected][value='transaction_merchant']"
+        ),
+        1
+    );
+    assert_eq!(
+        select_count(
+            &html,
+            &format!("select[name*='[value]'] option[selected][value='{netflix}']")
+        ),
         1
     );
 }
@@ -92,10 +116,17 @@ async fn should_get_new_with_merchant_id_prefilling_a_merchant_condition() {
 async fn should_get_new_with_malformed_merchant_id_falling_back_to_name_only_prefill() {
     let app = SignedIn::admin().await;
 
-    let html = page(&app, "/rules/new?resource_type=transaction&name=Starbucks&merchant_id=not-a-uuid").await;
+    let html = page(
+        &app,
+        "/rules/new?resource_type=transaction&name=Starbucks&merchant_id=not-a-uuid",
+    )
+    .await;
 
     assert!(
-        select_count(&html, "select[name*='[condition_type]'] option[selected][value='transaction_name']") > 0
+        select_count(
+            &html,
+            "select[name*='[condition_type]'] option[selected][value='transaction_name']"
+        ) > 0
     );
 }
 
@@ -104,10 +135,23 @@ async fn new_ignores_an_unknown_resource_type_or_action_type() {
     let app = SignedIn::admin().await;
 
     let html = page(&app, "/rules/new?resource_type=account").await;
-    assert_eq!(select_count(&html, "input[name='rule[resource_type]'][value='transaction']"), 1);
+    assert_eq!(
+        select_count(
+            &html,
+            "input[name='rule[resource_type]'][value='transaction']"
+        ),
+        1
+    );
 
-    let html = page(&app, "/rules/new?resource_type=transaction&action_type=garbage&action_value=x").await;
-    assert_eq!(select_count(&html, "ul[data-rules-target='actionsList'] li"), 0);
+    let html = page(
+        &app,
+        "/rules/new?resource_type=transaction&action_type=garbage&action_value=x",
+    )
+    .await;
+    assert_eq!(
+        select_count(&html, "ul[data-rules-target='actionsList'] li"),
+        0
+    );
 }
 
 #[tokio::test]
@@ -124,18 +168,42 @@ async fn creates_rule_with_nested_conditions() {
     let form_body = form(&[
         ("rule[effective_date]", "2026-11-07"),
         ("rule[resource_type]", "transaction"),
-        ("rule[conditions_attributes][0][condition_type]", "transaction_name"),
+        (
+            "rule[conditions_attributes][0][condition_type]",
+            "transaction_name",
+        ),
         ("rule[conditions_attributes][0][operator]", "like"),
         ("rule[conditions_attributes][0][value]", "starbucks"),
         ("rule[conditions_attributes][1][condition_type]", "compound"),
         ("rule[conditions_attributes][1][operator]", "and"),
-        ("rule[conditions_attributes][1][sub_conditions_attributes][0][condition_type]", "transaction_amount"),
-        ("rule[conditions_attributes][1][sub_conditions_attributes][0][operator]", ">"),
-        ("rule[conditions_attributes][1][sub_conditions_attributes][0][value]", "20"),
-        ("rule[conditions_attributes][1][sub_conditions_attributes][1][condition_type]", "transaction_amount"),
-        ("rule[conditions_attributes][1][sub_conditions_attributes][1][operator]", "<"),
-        ("rule[conditions_attributes][1][sub_conditions_attributes][1][value]", "40"),
-        ("rule[actions_attributes][0][action_type]", "set_transaction_category"),
+        (
+            "rule[conditions_attributes][1][sub_conditions_attributes][0][condition_type]",
+            "transaction_amount",
+        ),
+        (
+            "rule[conditions_attributes][1][sub_conditions_attributes][0][operator]",
+            ">",
+        ),
+        (
+            "rule[conditions_attributes][1][sub_conditions_attributes][0][value]",
+            "20",
+        ),
+        (
+            "rule[conditions_attributes][1][sub_conditions_attributes][1][condition_type]",
+            "transaction_amount",
+        ),
+        (
+            "rule[conditions_attributes][1][sub_conditions_attributes][1][operator]",
+            "<",
+        ),
+        (
+            "rule[conditions_attributes][1][sub_conditions_attributes][1][value]",
+            "40",
+        ),
+        (
+            "rule[actions_attributes][0][action_type]",
+            "set_transaction_category",
+        ),
         ("rule[actions_attributes][0][value]", &food),
     ]);
 
@@ -149,15 +217,19 @@ async fn creates_rule_with_nested_conditions() {
     .fetch_one(&*app.db)
     .await
     .expect("rule");
-    assert_eq!(location(&response), format!("/rules/{id}/confirm?reload_on_close=true"));
+    assert_eq!(
+        location(&response),
+        format!("/rules/{id}/confirm?reload_on_close=true")
+    );
     assert_eq!(resource, "transaction");
     assert!(!active);
     assert_eq!(date, chrono::NaiveDate::from_ymd_opt(2026, 11, 7));
-    let conditions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM rule_conditions WHERE rule_id = $1")
-        .bind(id)
-        .fetch_one(&*app.db)
-        .await
-        .expect("count");
+    let conditions: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM rule_conditions WHERE rule_id = $1")
+            .bind(id)
+            .fetch_one(&*app.db)
+            .await
+            .expect("count");
     assert_eq!(conditions, 2);
     let subs: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM rule_conditions WHERE parent_id IN (SELECT id FROM rule_conditions WHERE rule_id = $1)",
@@ -200,10 +272,16 @@ async fn rejects_unknown_action_and_resource_types_on_create_without_saving_or_f
             "unknown resource type",
             vec![
                 ("rule[resource_type]", "account"),
-                ("rule[actions_attributes][0][action_type]", "exclude_transaction"),
+                (
+                    "rule[actions_attributes][0][action_type]",
+                    "exclude_transaction",
+                ),
             ],
         ),
-        ("unknown resource type, no action", vec![("rule[resource_type]", "account")]),
+        (
+            "unknown resource type, no action",
+            vec![("rule[resource_type]", "account")],
+        ),
     ];
     for (name, fields) in cases {
         let rules = rule_count(&app).await;
@@ -213,10 +291,23 @@ async fn rejects_unknown_action_and_resource_types_on_create_without_saving_or_f
 
         assert_eq!(rule_count(&app).await, rules, "{name}");
         assert_eq!(count(&app, "rule_actions").await, actions, "{name}");
-        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY, "{name}");
-        let content_type = response.headers()[axum::http::header::CONTENT_TYPE].to_str().expect("type").to_string();
+        assert_eq!(
+            response.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{name}"
+        );
+        let content_type = response.headers()[axum::http::header::CONTENT_TYPE]
+            .to_str()
+            .expect("type")
+            .to_string();
         assert!(content_type.starts_with("text/plain"), "{name}");
-        assert!(body(response).await.to_lowercase().contains("type is not included in the list"), "{name}");
+        assert!(
+            body(response)
+                .await
+                .to_lowercase()
+                .contains("type is not included in the list"),
+            "{name}"
+        );
     }
 }
 
@@ -296,12 +387,18 @@ async fn can_update_rule() {
                 ("rule[active]", "false"),
                 ("rule[conditions_attributes][0][id]", &condition.to_string()),
                 ("rule[conditions_attributes][0][value]", "new_value"),
-                ("rule[conditions_attributes][1][condition_type]", "transaction_amount"),
+                (
+                    "rule[conditions_attributes][1][condition_type]",
+                    "transaction_amount",
+                ),
                 ("rule[conditions_attributes][1][operator]", ">"),
                 ("rule[conditions_attributes][1][value]", "100"),
                 ("rule[actions_attributes][0][id]", &action.to_string()),
                 ("rule[actions_attributes][0][value]", "new_value"),
-                ("rule[actions_attributes][1][action_type]", "set_transaction_tags"),
+                (
+                    "rule[actions_attributes][1][action_type]",
+                    "set_transaction_tags",
+                ),
                 ("rule[actions_attributes][1][value]", &tag),
             ]),
         )
@@ -311,19 +408,24 @@ async fn can_update_rule() {
     assert_eq!(location(&response), "/rules");
     assert_eq!(count(&app, "rule_conditions").await, conditions + 1);
     assert_eq!(count(&app, "rule_actions").await, actions + 1);
-    let values: Vec<Option<String>> =
-        sqlx::query_scalar("SELECT value FROM rule_conditions WHERE rule_id = $1 ORDER BY created_at, id")
-            .bind(rule)
-            .fetch_all(&*app.db)
-            .await
-            .expect("values");
-    assert_eq!(values, vec![Some("new_value".to_string()), Some("100".to_string())]);
-    let values: Vec<Option<String>> =
-        sqlx::query_scalar("SELECT value FROM rule_actions WHERE rule_id = $1 ORDER BY created_at, id")
-            .bind(rule)
-            .fetch_all(&*app.db)
-            .await
-            .expect("values");
+    let values: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT value FROM rule_conditions WHERE rule_id = $1 ORDER BY created_at, id",
+    )
+    .bind(rule)
+    .fetch_all(&*app.db)
+    .await
+    .expect("values");
+    assert_eq!(
+        values,
+        vec![Some("new_value".to_string()), Some("100".to_string())]
+    );
+    let values: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT value FROM rule_actions WHERE rule_id = $1 ORDER BY created_at, id",
+    )
+    .bind(rule)
+    .fetch_all(&*app.db)
+    .await
+    .expect("values");
     assert_eq!(values, vec![Some("new_value".to_string()), Some(tag)]);
 }
 
@@ -335,7 +437,10 @@ async fn saves_stop_processing_and_apply_immediately() {
     app.send(
         Method::PATCH,
         &format!("/rules/{rule}"),
-        &form(&[("rule[stop_processing]", "1"), ("rule[apply_immediately]", "1")]),
+        &form(&[
+            ("rule[stop_processing]", "1"),
+            ("rule[apply_immediately]", "1"),
+        ]),
     )
     .await;
 
@@ -363,13 +468,19 @@ async fn index_lists_rules_in_run_order() {
     .expect("ids");
     let mut keys = vec![format!("rule:{}", newest.id)];
     keys.extend(others.iter().map(|id| format!("rule:{id}")));
-    layout::reorder(&app.db, dylan_family(), &keys).await.expect("reordered");
+    layout::reorder(&app.db, dylan_family(), &keys)
+        .await
+        .expect("reordered");
 
     let html = page(&app, "/rules").await;
 
     let listed: Vec<String> = html
         .select(&scraper::Selector::parse("[data-sortable-list-target='item']").expect("selector"))
-        .filter_map(|item| item.value().attr("data-sortable-list-id").map(str::to_string))
+        .filter_map(|item| {
+            item.value()
+                .attr("data-sortable-list-id")
+                .map(str::to_string)
+        })
         .collect();
     assert_eq!(listed, keys);
 }
@@ -377,7 +488,9 @@ async fn index_lists_rules_in_run_order() {
 #[tokio::test]
 async fn index_shows_groups_with_their_rules_in_run_order() {
     let app = SignedIn::admin().await;
-    let group = feat_rules::groups::create(&app.db, dylan_family(), "Groceries").await.expect("group");
+    let group = feat_rules::groups::create(&app.db, dylan_family(), "Groceries")
+        .await
+        .expect("group");
     let grouped = simple_rule(&app.db, dylan_family(), "Grouped rule", Some(group.id)).await;
 
     let html = page(&app, "/rules").await;
@@ -395,7 +508,10 @@ async fn index_shows_groups_with_their_rules_in_run_order() {
     assert_eq!(
         select_count(
             &html,
-            &format!("input[type='radio'][name='group'][value='{}'][data-filter-label='Groceries']", group.id)
+            &format!(
+                "input[type='radio'][name='group'][value='{}'][data-filter-label='Groceries']",
+                group.id
+            )
         ),
         1
     );
@@ -407,7 +523,13 @@ async fn index_keeps_the_filters_of_the_url_and_ignores_values_it_does_not_offer
 
     let html = page(&app, "/rules?q=rent&status=inactive").await;
     assert_eq!(select_count(&html, "input[name='q'][value='rent']"), 1);
-    assert_eq!(select_count(&html, "input[type='radio'][name='status'][value='inactive'][checked]"), 1);
+    assert_eq!(
+        select_count(
+            &html,
+            "input[type='radio'][name='status'][value='inactive'][checked]"
+        ),
+        1
+    );
     assert_eq!(
         select_texts(&html, "label[for='rule_filter_status_inactive']"),
         vec!["Inactive"]
@@ -421,9 +543,21 @@ async fn index_keeps_the_filters_of_the_url_and_ignores_values_it_does_not_offer
     );
 
     let html = page(&app, "/rules?status=bogus").await;
-    assert_eq!(select_count(&html, "input[type='radio'][name='status'][value=''][checked]"), 1);
-    assert_eq!(select_count(&html, "input[type='radio'][name='status'][checked]"), 1);
-    assert_eq!(select_count(&html, "[data-rules-filter-target='badges'].hidden"), 1);
+    assert_eq!(
+        select_count(
+            &html,
+            "input[type='radio'][name='status'][value=''][checked]"
+        ),
+        1
+    );
+    assert_eq!(
+        select_count(&html, "input[type='radio'][name='status'][checked]"),
+        1
+    );
+    assert_eq!(
+        select_count(&html, "[data-rules-filter-target='badges'].hidden"),
+        1
+    );
 }
 
 #[tokio::test]
@@ -452,7 +586,10 @@ async fn index_renders_search_and_filter_data_for_each_rule() {
         1
     );
     assert_eq!(
-        select_count(&html, "[data-rules-filter-target='badge'][data-filter-param='action_type']"),
+        select_count(
+            &html,
+            "[data-rules-filter-target='badge'][data-filter-param='action_type']"
+        ),
         1
     );
 }
@@ -472,7 +609,11 @@ async fn reorder_saves_the_new_order() {
     let items: Vec<String> = reversed.iter().map(|id| format!("\"rule:{id}\"")).collect();
 
     let response = app
-        .send_json(Method::PATCH, "/rules/reorder", &format!("{{\"items\":[{}]}}", items.join(",")))
+        .send_json(
+            Method::PATCH,
+            "/rules/reorder",
+            &format!("{{\"items\":[{}]}}", items.join(",")),
+        )
         .await;
 
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
@@ -491,17 +632,22 @@ async fn reorder_saves_the_new_order() {
 async fn reorder_rejects_rules_of_another_family() {
     let app = SignedIn::admin().await;
     let other = simple_rule(&app.db, empty_family(), "Other", None).await;
-    let mut keys: Vec<String> = sqlx::query_scalar("SELECT 'rule:' || id::text FROM rules WHERE family_id = $1")
-        .bind(dylan_family())
-        .fetch_all(&*app.db)
-        .await
-        .expect("keys");
+    let mut keys: Vec<String> =
+        sqlx::query_scalar("SELECT 'rule:' || id::text FROM rules WHERE family_id = $1")
+            .bind(dylan_family())
+            .fetch_all(&*app.db)
+            .await
+            .expect("keys");
     keys.push(format!("rule:{}", other.id));
     let before = ordered_names(&app.db, dylan_family()).await;
     let items: Vec<String> = keys.iter().map(|key| format!("\"{key}\"")).collect();
 
     let response = app
-        .send_json(Method::PATCH, "/rules/reorder", &format!("{{\"items\":[{}]}}", items.join(",")))
+        .send_json(
+            Method::PATCH,
+            "/rules/reorder",
+            &format!("{{\"items\":[{}]}}", items.join(",")),
+        )
         .await;
 
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
@@ -526,10 +672,16 @@ async fn creates_a_rule_in_a_new_group() {
         &form(&[
             ("rule[resource_type]", "transaction"),
             ("rule[new_rule_group_name]", "  Subscriptions "),
-            ("rule[conditions_attributes][0][condition_type]", "transaction_name"),
+            (
+                "rule[conditions_attributes][0][condition_type]",
+                "transaction_name",
+            ),
             ("rule[conditions_attributes][0][operator]", "like"),
             ("rule[conditions_attributes][0][value]", "netflix"),
-            ("rule[actions_attributes][0][action_type]", "exclude_transaction"),
+            (
+                "rule[actions_attributes][0][action_type]",
+                "exclude_transaction",
+            ),
         ]),
     )
     .await;
@@ -572,7 +724,9 @@ async fn shows_the_error_of_an_invalid_new_group_name() {
 async fn rejects_a_group_id_that_does_not_exist_or_belongs_to_another_family() {
     let app = SignedIn::admin().await;
     let rule = label("one");
-    let foreign = feat_rules::groups::create(&app.db, empty_family(), "Foreign").await.expect("group");
+    let foreign = feat_rules::groups::create(&app.db, empty_family(), "Foreign")
+        .await
+        .expect("group");
 
     for group in [Uuid::new_v4(), foreign.id] {
         let response = app
@@ -583,11 +737,12 @@ async fn rejects_a_group_id_that_does_not_exist_or_belongs_to_another_family() {
             )
             .await;
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        let current: Option<Uuid> = sqlx::query_scalar("SELECT rule_group_id FROM rules WHERE id = $1")
-            .bind(rule)
-            .fetch_one(&*app.db)
-            .await
-            .expect("group");
+        let current: Option<Uuid> =
+            sqlx::query_scalar("SELECT rule_group_id FROM rules WHERE id = $1")
+                .bind(rule)
+                .fetch_one(&*app.db)
+                .await
+                .expect("group");
         assert_eq!(current, None);
     }
 }
@@ -595,7 +750,9 @@ async fn rejects_a_group_id_that_does_not_exist_or_belongs_to_another_family() {
 #[tokio::test]
 async fn deleting_all_rules_deletes_their_groups_too() {
     let app = SignedIn::admin().await;
-    feat_rules::groups::create(&app.db, dylan_family(), "Bills").await.expect("group");
+    feat_rules::groups::create(&app.db, dylan_family(), "Bills")
+        .await
+        .expect("group");
 
     let response = app.send(Method::DELETE, "/rules/destroy_all", "").await;
 
@@ -636,23 +793,30 @@ async fn can_destroy_conditions_and_actions_while_editing() {
             &form(&[
                 ("rule[conditions_attributes][0][id]", &condition.to_string()),
                 ("rule[conditions_attributes][0][_destroy]", "true"),
-                ("rule[conditions_attributes][1][condition_type]", "transaction_name"),
+                (
+                    "rule[conditions_attributes][1][condition_type]",
+                    "transaction_name",
+                ),
                 ("rule[conditions_attributes][1][operator]", "like"),
                 ("rule[conditions_attributes][1][value]", "new_condition"),
                 ("rule[actions_attributes][0][id]", &action.to_string()),
                 ("rule[actions_attributes][0][_destroy]", "true"),
-                ("rule[actions_attributes][1][action_type]", "set_transaction_tags"),
+                (
+                    "rule[actions_attributes][1][action_type]",
+                    "set_transaction_tags",
+                ),
                 ("rule[actions_attributes][1][value]", &category("one")),
             ]),
         )
         .await;
 
     assert_eq!(response.status(), StatusCode::FOUND);
-    let conditions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM rule_conditions WHERE rule_id = $1")
-        .bind(rule)
-        .fetch_one(&*app.db)
-        .await
-        .expect("count");
+    let conditions: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM rule_conditions WHERE rule_id = $1")
+            .bind(rule)
+            .fetch_one(&*app.db)
+            .await
+            .expect("count");
     let actions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM rule_actions WHERE rule_id = $1")
         .bind(rule)
         .fetch_one(&*app.db)
@@ -668,7 +832,9 @@ async fn can_destroy_rule() {
     let conditions = count(&app, "rule_conditions").await;
     let actions = count(&app, "rule_actions").await;
 
-    let response = app.send(Method::DELETE, &format!("/rules/{}", label("one")), "").await;
+    let response = app
+        .send(Method::DELETE, &format!("/rules/{}", label("one")), "")
+        .await;
 
     assert_eq!(response.status(), StatusCode::FOUND);
     assert_eq!(location(&response), "/rules");
@@ -681,7 +847,12 @@ async fn can_destroy_rule() {
 async fn should_get_confirm_and_confirm_all() {
     let app = SignedIn::admin().await;
     assert_eq!(app.get("/rules/confirm_all").await.status(), StatusCode::OK);
-    assert_eq!(app.get(&format!("/rules/{}/confirm", label("one"))).await.status(), StatusCode::OK);
+    assert_eq!(
+        app.get(&format!("/rules/{}/confirm", label("one")))
+            .await
+            .status(),
+        StatusCode::OK
+    );
 }
 
 #[tokio::test]
@@ -712,7 +883,9 @@ async fn apply_activates_the_rule_and_queues_the_run() {
     let app = SignedIn::admin().await;
     let rule = label("one");
 
-    let response = app.send(Method::POST, &format!("/rules/{rule}/apply"), "").await;
+    let response = app
+        .send(Method::POST, &format!("/rules/{rule}/apply"), "")
+        .await;
 
     assert_eq!(response.status(), StatusCode::FOUND);
     assert_eq!(location(&response), "/rules");
@@ -737,10 +910,11 @@ async fn apply_all_enqueues_job_and_redirects() {
 
     assert_eq!(response.status(), StatusCode::FOUND);
     assert_eq!(location(&response), "/rules");
-    let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM rsure_jobs WHERE name = 'ApplyAllRulesJob'")
-        .fetch_one(&*app.db)
-        .await
-        .expect("count");
+    let queued: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM rsure_jobs WHERE name = 'ApplyAllRulesJob'")
+            .fetch_one(&*app.db)
+            .await
+            .expect("count");
     assert_eq!(queued, 1);
 }
 
@@ -790,7 +964,10 @@ async fn update_destroys_a_condition_group_marked_for_destruction_with_its_sub_c
             &format!("/rules/{}", rule.id),
             &form(&[
                 ("rule[conditions_attributes][0][id]", &plain.to_string()),
-                ("rule[conditions_attributes][0][condition_type]", "transaction_name"),
+                (
+                    "rule[conditions_attributes][0][condition_type]",
+                    "transaction_name",
+                ),
                 ("rule[conditions_attributes][0][operator]", "like"),
                 ("rule[conditions_attributes][0][value]", "Groceries"),
                 ("rule[conditions_attributes][0][_destroy]", "false"),
@@ -798,11 +975,26 @@ async fn update_destroys_a_condition_group_marked_for_destruction_with_its_sub_c
                 ("rule[conditions_attributes][1][condition_type]", "compound"),
                 ("rule[conditions_attributes][1][operator]", "or"),
                 ("rule[conditions_attributes][1][_destroy]", "1"),
-                ("rule[conditions_attributes][1][sub_conditions_attributes][0][id]", &sub.to_string()),
-                ("rule[conditions_attributes][1][sub_conditions_attributes][0][condition_type]", "transaction_name"),
-                ("rule[conditions_attributes][1][sub_conditions_attributes][0][operator]", "like"),
-                ("rule[conditions_attributes][1][sub_conditions_attributes][0][value]", "Coffee"),
-                ("rule[conditions_attributes][1][sub_conditions_attributes][0][_destroy]", "false"),
+                (
+                    "rule[conditions_attributes][1][sub_conditions_attributes][0][id]",
+                    &sub.to_string(),
+                ),
+                (
+                    "rule[conditions_attributes][1][sub_conditions_attributes][0][condition_type]",
+                    "transaction_name",
+                ),
+                (
+                    "rule[conditions_attributes][1][sub_conditions_attributes][0][operator]",
+                    "like",
+                ),
+                (
+                    "rule[conditions_attributes][1][sub_conditions_attributes][0][value]",
+                    "Coffee",
+                ),
+                (
+                    "rule[conditions_attributes][1][sub_conditions_attributes][0][_destroy]",
+                    "false",
+                ),
             ]),
         )
         .await;
@@ -828,10 +1020,16 @@ async fn rejects_a_null_byte_in_a_condition_instead_of_returning_a_server_error(
             "/rules",
             &form(&[
                 ("rule[resource_type]", "transaction"),
-                ("rule[conditions_attributes][0][condition_type]", "transaction_name"),
+                (
+                    "rule[conditions_attributes][0][condition_type]",
+                    "transaction_name",
+                ),
                 ("rule[conditions_attributes][0][operator]", "like"),
                 ("rule[conditions_attributes][0][value]", "bad\0value"),
-                ("rule[actions_attributes][0][action_type]", "exclude_transaction"),
+                (
+                    "rule[actions_attributes][0][action_type]",
+                    "exclude_transaction",
+                ),
             ]),
         )
         .await;
@@ -872,10 +1070,16 @@ async fn member_can_create_rule() {
             "/rules",
             &form(&[
                 ("rule[resource_type]", "transaction"),
-                ("rule[conditions_attributes][0][condition_type]", "transaction_name"),
+                (
+                    "rule[conditions_attributes][0][condition_type]",
+                    "transaction_name",
+                ),
                 ("rule[conditions_attributes][0][operator]", "like"),
                 ("rule[conditions_attributes][0][value]", "netflix"),
-                ("rule[actions_attributes][0][action_type]", "exclude_transaction"),
+                (
+                    "rule[actions_attributes][0][action_type]",
+                    "exclude_transaction",
+                ),
             ]),
         )
         .await;
@@ -891,7 +1095,11 @@ async fn guest_cannot_create_rule() {
     let rules = rule_count(&app).await;
 
     let response = app
-        .send(Method::POST, "/rules", &form(&[("rule[resource_type]", "transaction")]))
+        .send(
+            Method::POST,
+            "/rules",
+            &form(&[("rule[resource_type]", "transaction")]),
+        )
         .await;
 
     assert_eq!(rule_count(&app).await, rules);

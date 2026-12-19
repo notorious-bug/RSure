@@ -179,12 +179,10 @@ impl RuleDef {
 
 /// `family.rules.ordered`: by position, then creation, then id.
 pub async fn ordered_rules(conn: &mut PgConnection, family_id: Uuid) -> sqlx::Result<Vec<Rule>> {
-    sqlx::query_as(
-        "SELECT * FROM rules WHERE family_id = $1 ORDER BY position, created_at, id",
-    )
-    .bind(family_id)
-    .fetch_all(conn)
-    .await
+    sqlx::query_as("SELECT * FROM rules WHERE family_id = $1 ORDER BY position, created_at, id")
+        .bind(family_id)
+        .fetch_all(conn)
+        .await
 }
 
 pub async fn find_rule(db: &Db, family_id: Uuid, id: Uuid) -> sqlx::Result<Option<Rule>> {
@@ -215,12 +213,10 @@ pub async fn groups_by_position(db: &Db, family_id: Uuid) -> sqlx::Result<Vec<Ru
 
 /// `family.rule_groups.alphabetically`.
 pub async fn groups_alphabetically(db: &Db, family_id: Uuid) -> sqlx::Result<Vec<RuleGroup>> {
-    sqlx::query_as(
-        "SELECT * FROM rule_groups WHERE family_id = $1 ORDER BY LOWER(name), id",
-    )
-    .bind(family_id)
-    .fetch_all(db)
-    .await
+    sqlx::query_as("SELECT * FROM rule_groups WHERE family_id = $1 ORDER BY LOWER(name), id")
+        .bind(family_id)
+        .fetch_all(db)
+        .await
 }
 
 /// Loads the conditions and actions of `rules`, in one query per table.

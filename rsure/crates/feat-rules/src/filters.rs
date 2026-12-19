@@ -117,8 +117,11 @@ impl Filter {
         match self {
             Filter::Known("transaction_amount") => FilterType::Number,
             Filter::Known(
-                "transaction_type" | "transaction_merchant" | "transaction_category"
-                | "transaction_tag" | "transaction_account",
+                "transaction_type"
+                | "transaction_merchant"
+                | "transaction_category"
+                | "transaction_tag"
+                | "transaction_account",
             ) => FilterType::Select,
             _ => FilterType::Text,
         }
@@ -195,9 +198,18 @@ impl Filter {
     ) -> sqlx::Result<Option<Vec<(String, String)>>> {
         let options = match self {
             Filter::Known("transaction_type") => vec![
-                (t("rules.condition_filters.transaction_type.income"), "income".to_string()),
-                (t("rules.condition_filters.transaction_type.expense"), "expense".to_string()),
-                (t("rules.condition_filters.transaction_type.transfer"), "transfer".to_string()),
+                (
+                    t("rules.condition_filters.transaction_type.income"),
+                    "income".to_string(),
+                ),
+                (
+                    t("rules.condition_filters.transaction_type.expense"),
+                    "expense".to_string(),
+                ),
+                (
+                    t("rules.condition_filters.transaction_type.transfer"),
+                    "transfer".to_string(),
+                ),
             ],
             Filter::Known("transaction_account") => accounts(db, family_id).await?,
             Filter::Known("transaction_category") => categories(db, family_id).await?,
@@ -217,7 +229,10 @@ pub async fn accounts(db: &Db, family_id: Uuid) -> sqlx::Result<Vec<(String, Str
     .bind(family_id)
     .fetch_all(db)
     .await?;
-    Ok(rows.into_iter().map(|(name, id)| (name, id.to_string())).collect())
+    Ok(rows
+        .into_iter()
+        .map(|(name, id)| (name, id.to_string()))
+        .collect())
 }
 
 /// `Category::Group.select_options(family.categories, indent: false)`.
@@ -246,17 +261,19 @@ pub async fn merchants(db: &Db, family_id: Uuid) -> sqlx::Result<Vec<(String, St
     .bind(family_id)
     .fetch_all(db)
     .await?;
-    Ok(rows.into_iter().map(|(name, id)| (name, id.to_string())).collect())
+    Ok(rows
+        .into_iter()
+        .map(|(name, id)| (name, id.to_string()))
+        .collect())
 }
 
 /// `family.tags.alphabetically.pluck(:name, :id)`.
 pub async fn tags(db: &Db, family_id: Uuid) -> sqlx::Result<Vec<(String, String)>> {
-    let rows: Vec<(Option<String>, Uuid)> = sqlx::query_as(
-        "SELECT name, id FROM tags WHERE family_id = $1 ORDER BY LOWER(name), id",
-    )
-    .bind(family_id)
-    .fetch_all(db)
-    .await?;
+    let rows: Vec<(Option<String>, Uuid)> =
+        sqlx::query_as("SELECT name, id FROM tags WHERE family_id = $1 ORDER BY LOWER(name), id")
+            .bind(family_id)
+            .fetch_all(db)
+            .await?;
     Ok(rows
         .into_iter()
         .map(|(name, id)| (name.unwrap_or_default(), id.to_string()))
@@ -373,7 +390,8 @@ fn push_comparison(
             } else {
                 format!("%{like}")
             };
-            qb.push(format!("{normalized_field} ILIKE ")).push_bind(like);
+            qb.push(format!("{normalized_field} ILIKE "))
+                .push_bind(like);
         }
         "like" | "not_like" => {
             let like = format!("%{}%", sanitize_like(&normalized));
@@ -422,7 +440,11 @@ pub fn push_condition(
     subs: &[Condition],
 ) -> Result<(), ConditionError> {
     if condition.compound() {
-        let joiner = if condition.operator == "or" { " OR " } else { " AND " };
+        let joiner = if condition.operator == "or" {
+            " OR "
+        } else {
+            " AND "
+        };
         if subs.is_empty() {
             qb.push("TRUE");
             return Ok(());
@@ -460,15 +482,33 @@ fn push_leaf(qb: &mut QueryBuilder<Postgres>, condition: &Condition) -> Result<(
     qb.push("(");
     match key {
         "transaction_name" => push_name(qb, operator, value),
-        "transaction_amount" => push_comparison(qb, "ABS(entries.amount)", operator, value, FilterType::Number),
+        "transaction_amount" => push_comparison(
+            qb,
+            "ABS(entries.amount)",
+            operator,
+            value,
+            FilterType::Number,
+        ),
         "transaction_type" => push_type(qb, value),
-        "transaction_merchant" => push_comparison(qb, "merchants.id", operator, value, FilterType::Select),
-        "transaction_category" => push_comparison(qb, "categories.id", operator, value, FilterType::Select),
+        "transaction_merchant" => {
+            push_comparison(qb, "merchants.id", operator, value, FilterType::Select)
+        }
+        "transaction_category" => {
+            push_comparison(qb, "categories.id", operator, value, FilterType::Select)
+        }
         "transaction_tag" => push_tag(qb, operator, value),
         "transaction_details" => push_details(qb, operator, value),
         "transaction_additional_detail" => push_additional_detail(qb, operator, value),
-        "transaction_notes" => push_comparison(qb, "entries.notes", operator, value, FilterType::Text),
-        "transaction_account" => push_comparison(qb, "entries.account_id", operator, value, FilterType::Select),
+        "transaction_notes" => {
+            push_comparison(qb, "entries.notes", operator, value, FilterType::Text)
+        }
+        "transaction_account" => push_comparison(
+            qb,
+            "entries.account_id",
+            operator,
+            value,
+            FilterType::Select,
+        ),
         _ => {
             qb.push("FALSE");
         }
@@ -493,7 +533,8 @@ fn push_name(qb: &mut QueryBuilder<Postgres>, operator: &str, value: &str) {
     if operator == "!=" {
         qb.push("NOT ");
     }
-    qb.push(format!("COALESCE({field} = ")).push_bind(normalized.clone());
+    qb.push(format!("COALESCE({field} = "))
+        .push_bind(normalized.clone());
     qb.push(" OR (entries.source = ")
         .push_bind(PLAID_SOURCE.to_string())
         .push(format!(" AND {field} = "));
@@ -510,10 +551,14 @@ fn push_type(qb: &mut QueryBuilder<Postgres>, value: &str) {
     let kinds = TRANSFER_KINDS.map(|kind| format!("'{kind}'")).join(", ");
     match value {
         "income" => {
-            qb.push(format!("entries.amount < 0 AND transactions.kind NOT IN ({kinds})"));
+            qb.push(format!(
+                "entries.amount < 0 AND transactions.kind NOT IN ({kinds})"
+            ));
         }
         "expense" => {
-            qb.push(format!("entries.amount >= 0 AND transactions.kind NOT IN ({kinds})"));
+            qb.push(format!(
+                "entries.amount >= 0 AND transactions.kind NOT IN ({kinds})"
+            ));
         }
         "transfer" => {
             qb.push(format!("transactions.kind IN ({kinds})"));

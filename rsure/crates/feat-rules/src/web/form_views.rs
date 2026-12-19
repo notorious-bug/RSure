@@ -262,11 +262,17 @@ impl FormContext {
             }
         }
         for key in &offered {
-            lookups.load_action(db, family_id, &probe(key, None)).await?;
+            lookups
+                .load_action(db, family_id, &probe(key, None))
+                .await?;
         }
         for action in &rule.actions {
             lookups
-                .load_action(db, family_id, &probe(&action.action_type, action.value.clone()))
+                .load_action(
+                    db,
+                    family_id,
+                    &probe(&action.action_type, action.value.clone()),
+                )
                 .await?;
         }
         let tags = feat_taxonomy::models::tag::list(db, family_id)
@@ -312,7 +318,8 @@ impl FormContext {
                 })
             })
             .collect();
-        let registry_json = serde_json::json!({ "filters": filters, "executors": executors }).to_string();
+        let registry_json =
+            serde_json::json!({ "filters": filters, "executors": executors }).to_string();
         let filters_json = serde_json::Value::Array(filters).to_string();
         Ok(FormContext {
             lookups,
@@ -358,7 +365,10 @@ fn rails_ids(html: Html) -> Html {
     let mut rest = html.0.as_str();
     while let Some(start) = ["id=\"", "for=\""]
         .iter()
-        .filter_map(|needle| rest.find(&format!(" {needle}")).map(|at| (at, needle.len() + 1)))
+        .filter_map(|needle| {
+            rest.find(&format!(" {needle}"))
+                .map(|at| (at, needle.len() + 1))
+        })
         .min()
     {
         let (at, len) = start;
@@ -400,20 +410,12 @@ fn icon_button(action: &str, destroy_param: Option<(&str, bool)>) -> Html {
         .as_button(true)
         .attrs(Attrs::new().data("action", action));
     if let Some((key, value)) = destroy_param {
-        icon = icon.attrs(
-            Attrs::new()
-                .data("action", action)
-                .data(key, value),
-        );
+        icon = icon.attrs(Attrs::new().data("action", action).data(key, value));
     }
     icon.render()
 }
 
-fn condition_value_field(
-    form: &FormBuilder,
-    condition: &FormCondition,
-    ctx: &FormContext,
-) -> Html {
+fn condition_value_field(form: &FormBuilder, condition: &FormCondition, ctx: &FormContext) -> Html {
     let filter = filter_for(&condition.condition_type);
     let value = condition.value.as_deref().unwrap_or_default();
     let html = match filter.kind() {
@@ -427,7 +429,10 @@ fn condition_value_field(
         }
         FilterType::Number => form.number_field(
             "value",
-            &Field::new().placeholder("10").attr("step", "0.01").value(value),
+            &Field::new()
+                .placeholder("10")
+                .attr("step", "0.01")
+                .value(value),
         ),
         FilterType::Text => form.text_field(
             "value",
@@ -440,14 +445,22 @@ fn condition_value_field(
 }
 
 /// `rule/conditions/_condition`.
-fn condition_row(prefix: &str, condition: &FormCondition, ctx: &FormContext, show_prefix: bool) -> Html {
+fn condition_row(
+    prefix: &str,
+    condition: &FormCondition,
+    ctx: &FormContext,
+    show_prefix: bool,
+) -> Html {
     let form = FormBuilder::new(prefix);
     let filter = filter_for(&condition.condition_type);
     let types: Vec<(String, &str)> = FILTER_KEYS
         .iter()
         .map(|key| (filter_for(key).label(key), *key))
         .collect();
-    let types: Vec<(&str, &str)> = types.iter().map(|(label, key)| (label.as_str(), *key)).collect();
+    let types: Vec<(&str, &str)> = types
+        .iter()
+        .map(|(label, key)| (label.as_str(), *key))
+        .collect();
     let operators = filter.operators();
     let operators: Vec<(&str, &str)> = operators
         .iter()
@@ -458,30 +471,44 @@ fn condition_row(prefix: &str, condition: &FormCondition, ctx: &FormContext, sho
     } else {
         ""
     };
-    let type_select = rails_ids(form.select(
-        "condition_type",
-        &types,
-        &Field::new()
-            .selected(&condition.condition_type)
-            .data("action", "rule--conditions#handleConditionTypeChange"),
-    ));
-    let operator_select = rails_ids(form.select(
-        "operator",
-        &operators,
-        &Field::new()
-            .container_class("w-full")
-            .selected(&condition.operator)
-            .data("rule__conditions_target", "operatorSelect")
-            .data("action", "rule--conditions#handleOperatorChange"),
-    ));
+    let type_select = rails_ids(
+        form.select(
+            "condition_type",
+            &types,
+            &Field::new()
+                .selected(&condition.condition_type)
+                .data("action", "rule--conditions#handleConditionTypeChange"),
+        ),
+    );
+    let operator_select = rails_ids(
+        form.select(
+            "operator",
+            &operators,
+            &Field::new()
+                .container_class("w-full")
+                .selected(&condition.operator)
+                .data("rule__conditions_target", "operatorSelect")
+                .data("action", "rule--conditions#handleOperatorChange"),
+        ),
+    );
     let valueless = serde_json::to_string(&VALUELESS_OPERATORS).unwrap_or_default();
     Html(format!(
         "<li data-controller=\"rule--conditions\" data-rule--conditions-condition-filters-value=\"{filters}\" data-rule--conditions-valueless-operators-value=\"{valueless}\" class=\"flex items-center gap-3\">{prefix_html}<div class=\"grid grid-cols-2 gap-2 items-center h-full\">{destroy}<div class=\"w-full\">{type_select}</div>{operator_select}<div data-rule--conditions-target=\"filterValue\" class=\"col-span-2 w-full\">{value}</div></div>{trash}</li>{id}",
         filters = escape(&ctx.filters_json),
         valueless = escape(&valueless),
-        destroy = hidden(&form, "_destroy", "false", Some(("rule__conditions_target", "destroyField"))).0,
+        destroy = hidden(
+            &form,
+            "_destroy",
+            "false",
+            Some(("rule__conditions_target", "destroyField"))
+        )
+        .0,
         value = condition_value_field(&form, condition, ctx).0,
-        trash = icon_button("rule--conditions#remove", Some(("rule__conditions_destroy_param", condition.persisted()))).0,
+        trash = icon_button(
+            "rule--conditions#remove",
+            Some(("rule__conditions_destroy_param", condition.persisted()))
+        )
+        .0,
         id = persisted_id(&form, condition.id),
     ))
 }
@@ -510,20 +537,33 @@ fn condition_group(prefix: &str, condition: &FormCondition, ctx: &FormContext) -
         condition_row(&sub_prefix, &blank, ctx, false)
     };
     let mut subs = String::new();
-    for (index, sub) in condition.subs.iter().filter(|sub| sub.persisted()).enumerate() {
+    for (index, sub) in condition
+        .subs
+        .iter()
+        .filter(|sub| sub.persisted())
+        .enumerate()
+    {
         let sub_prefix = format!("{prefix}[sub_conditions_attributes][{index}]");
         subs.push_str(&condition_row(&sub_prefix, sub, ctx, false).0);
     }
-    let all_any = [(t("rule.conditions.condition_group.all"), "and"), (t("rule.conditions.condition_group.any"), "or")];
-    let all_any: Vec<(&str, &str)> = all_any.iter().map(|(label, value)| (label.as_str(), *value)).collect();
-    let operator = rails_ids(form.select(
-        "operator",
-        &all_any,
-        &Field::new()
-            .container_class("w-fit")
-            .selected(&condition.operator)
-            .data("rules_target", "operatorField"),
-    ));
+    let all_any = [
+        (t("rule.conditions.condition_group.all"), "and"),
+        (t("rule.conditions.condition_group.any"), "or"),
+    ];
+    let all_any: Vec<(&str, &str)> = all_any
+        .iter()
+        .map(|(label, value)| (label.as_str(), *value))
+        .collect();
+    let operator = rails_ids(
+        form.select(
+            "operator",
+            &all_any,
+            &Field::new()
+                .container_class("w-fit")
+                .selected(&condition.operator)
+                .data("rules_target", "operatorField"),
+        ),
+    );
     let add = Button::new()
         .text(&t("rule.conditions.condition_group.add_condition"))
         .icon("plus")
@@ -534,11 +574,23 @@ fn condition_group(prefix: &str, condition: &FormCondition, ctx: &FormContext) -
     Html(format!(
         "<li data-controller=\"rule--conditions\" class=\"border border-secondary rounded-md p-4 space-y-3\">{kind}{destroy}<div class=\"flex items-center justify-between gap-2\"><div class=\"flex items-center gap-2\"><div class=\"pl-2\" data-condition-prefix><span class=\"font-medium uppercase text-xs\">{and}</span></div><p class=\"text-sm text-secondary\">{match_text}</p>{operator}<p class=\"text-sm text-secondary\">{of}</p></div>{trash}</div><template data-rule--conditions-target=\"subConditionTemplate\">{sub_template}</template><ul data-rule--conditions-target=\"subConditionsList\" class=\"space-y-3\">{subs}</ul>{add}</li>{id}",
         kind = hidden(&form, "condition_type", "compound", None).0,
-        destroy = hidden(&form, "_destroy", "false", Some(("rule__conditions_target", "destroyField"))).0,
+        destroy = hidden(
+            &form,
+            "_destroy",
+            "false",
+            Some(("rule__conditions_target", "destroyField"))
+        )
+        .0,
         and = escape(&t("rule.conditions.condition_group.and_prefix")),
         match_text = escape(&t("rule.conditions.condition_group.match")),
-        of = escape(&t("rule.conditions.condition_group.of_the_following_conditions")),
-        trash = icon_button("rule--conditions#remove", Some(("rule__conditions_destroy_param", condition.persisted()))).0,
+        of = escape(&t(
+            "rule.conditions.condition_group.of_the_following_conditions"
+        )),
+        trash = icon_button(
+            "rule--conditions#remove",
+            Some(("rule__conditions_destroy_param", condition.persisted()))
+        )
+        .0,
         sub_template = sub_template.0,
         id = persisted_id(&form, condition.id),
         add = add.0,
@@ -556,14 +608,19 @@ fn action_row(prefix: &str, action: &FormAction, ctx: &FormContext) -> Html {
         .filter_map(|key| executor_for(key))
         .map(|executor| (executor.label(), executor.key()))
         .collect();
-    let labels: Vec<(&str, &str)> = labels.iter().map(|(label, key)| (label.as_str(), *key)).collect();
-    let type_select = rails_ids(form.select(
-        "action_type",
-        &labels,
-        &Field::new()
-            .selected(&action.action_type)
-            .data("action", "rule--actions#handleActionTypeChange"),
-    ));
+    let labels: Vec<(&str, &str)> = labels
+        .iter()
+        .map(|(label, key)| (label.as_str(), *key))
+        .collect();
+    let type_select = rails_ids(
+        form.select(
+            "action_type",
+            &labels,
+            &Field::new()
+                .selected(&action.action_type)
+                .data("action", "rule--actions#handleActionTypeChange"),
+        ),
+    );
     let to = format!(
         "<span class=\"font-medium text-primary uppercase text-xs\">{}</span>",
         escape(&t("rules.actions.to_label"))
@@ -585,7 +642,8 @@ fn action_row(prefix: &str, action: &FormAction, ctx: &FormContext) -> Html {
             let options = current_options.unwrap_or_default();
             format!(
                 "{to}{}",
-                rails_ids(form.select("value", &choices(&options), &Field::new().selected(&value))).0
+                rails_ids(form.select("value", &choices(&options), &Field::new().selected(&value)))
+                    .0
             )
         }
         ExecutorType::MultiSelect => {
@@ -597,12 +655,14 @@ fn action_row(prefix: &str, action: &FormAction, ctx: &FormContext) -> Html {
         }
         ExecutorType::Text => format!(
             "{to}{}",
-            rails_ids(form.text_field(
-                "value",
-                &Field::new()
-                    .placeholder(&t("rules.actions.value_placeholder"))
-                    .value(&value),
-            ))
+            rails_ids(
+                form.text_field(
+                    "value",
+                    &Field::new()
+                        .placeholder(&t("rules.actions.value_placeholder"))
+                        .value(&value),
+                )
+            )
             .0
         ),
         ExecutorType::Function | ExecutorType::Split => String::new(),
@@ -625,8 +685,18 @@ fn action_row(prefix: &str, action: &FormAction, ctx: &FormContext) -> Html {
     Html(format!(
         "<li data-controller=\"rule--actions\" data-rule--actions-action-executors-value=\"{executors}\" class=\"flex gap-3 items-center\">{destroy}<div class=\"grid grid-cols-1 gap-2 items-center h-full w-full\"><div class=\"grow\">{type_select}</div><div class=\"{value_class}\" data-rule--actions-target=\"actionValue\">{value_inner}</div></div>{trash}{templates}</li>{id}",
         executors = escape(&ctx.executors_json()),
-        destroy = hidden(&form, "_destroy", "false", Some(("rule__actions_target", "destroyField"))).0,
-        trash = icon_button("rule--actions#remove", Some(("rule__actions_destroy_param", action.id.is_some()))).0,
+        destroy = hidden(
+            &form,
+            "_destroy",
+            "false",
+            Some(("rule__actions_target", "destroyField"))
+        )
+        .0,
+        trash = icon_button(
+            "rule--actions#remove",
+            Some(("rule__actions_destroy_param", action.id.is_some()))
+        )
+        .0,
         id = persisted_id(&form, action.id),
     ))
 }
@@ -729,29 +799,31 @@ pub(super) fn form_body(rule: &FormRule, ctx: &FormContext) -> Html {
         .effective_date
         .map(|date| date.format("%Y-%m-%d").to_string())
         .unwrap_or_default();
-    let radio_all = rails_ids(form.radio_button(
-        "effective_date_enabled",
-        "false",
-        &{
-            let field = Field::new().data("action", "rules#clearEffectiveDate");
-            if date_enabled { field } else { field.flag("checked") }
-        },
-    ));
-    let radio_from = rails_ids(form.radio_button(
-        "effective_date_enabled",
-        "true",
-        &{
-            let field = Field::new();
-            if date_enabled { field.flag("checked") } else { field }
-        },
-    ));
-    let date_field = rails_ids(form.date_field(
-        "effective_date",
-        &Field::new()
-            .container_class("w-fit")
-            .data("rules_target", "effectiveDateInput")
-            .value(&date_value),
-    ));
+    let radio_all = rails_ids(form.radio_button("effective_date_enabled", "false", &{
+        let field = Field::new().data("action", "rules#clearEffectiveDate");
+        if date_enabled {
+            field
+        } else {
+            field.flag("checked")
+        }
+    }));
+    let radio_from = rails_ids(form.radio_button("effective_date_enabled", "true", &{
+        let field = Field::new();
+        if date_enabled {
+            field.flag("checked")
+        } else {
+            field
+        }
+    }));
+    let date_field = rails_ids(
+        form.date_field(
+            "effective_date",
+            &Field::new()
+                .container_class("w-fit")
+                .data("rules_target", "effectiveDateInput")
+                .value(&date_value),
+        ),
+    );
     let toggle_section = |label_key: &str, description_key: &str, method: &str, on: bool| {
         format!(
             "<section class=\"flex items-center gap-4 justify-between\"><div class=\"text-sm space-y-1\"><h3 class=\"font-medium text-primary\">{}</h3><p class=\"text-secondary\">{}</p></div>{}</section>",
@@ -760,7 +832,11 @@ pub(super) fn form_body(rule: &FormRule, ctx: &FormContext) -> Html {
             form.toggle(method, on).render().0
         )
     };
-    let submit_key = if rule.id.is_some() { "helpers.submit.update" } else { "helpers.submit.create" };
+    let submit_key = if rule.id.is_some() {
+        "helpers.submit.update"
+    } else {
+        "helpers.submit.create"
+    };
 
     let fields = format!(
         "{resource_type}{errors}<section class=\"space-y-4\"><div class=\"flex items-center gap-1 text-secondary\">{tag_icon}<h3 class=\"text-sm font-medium text-primary\">{name_label}</h3></div><div class=\"ml-6\">{name}</div></section><section class=\"space-y-4\"><div class=\"flex items-center gap-1 text-secondary\">{folder_icon}<h3 class=\"text-sm font-medium text-primary\">{group_label}</h3></div><div class=\"ml-6 grid grid-cols-1 sm:grid-cols-2 gap-2\">{group_select}{new_group}</div><p class=\"ml-6 text-xs text-secondary\">{group_hint}</p></section><section class=\"space-y-4\"><div class=\"flex items-center gap-1 text-secondary\"><h3 class=\"text-sm font-medium text-primary\">IF</h3></div><template data-rules-target=\"conditionGroupTemplate\">{group_template}</template><template data-rules-target=\"conditionTemplate\">{condition_template}</template><div class=\"ml-6 space-y-4\"><ul data-rules-target=\"conditionsList\" class=\"space-y-3\">{condition_rows}</ul><div class=\"flex items-center gap-2\">{add_condition}{add_group}</div></div></section><section class=\"space-y-4\">{then}<template data-rules-target=\"actionTemplate\">{action_template}</template><div class=\"ml-6 space-y-4\"><ul data-rules-target=\"actionsList\" class=\"space-y-3\">{action_rows}</ul>{add_action}</div></section><section class=\"space-y-4\"><div class=\"flex items-center gap-1 text-secondary\"><h3 class=\"text-sm font-medium text-primary\">FOR</h3></div><div class=\"ml-6 space-y-3\"><div class=\"flex items-center gap-2\">{radio_all}<label class=\"text-sm text-primary\" for=\"rule_effective_date_enabled_false\">{all_past}</label></div><div class=\"flex items-center gap-2\"><div class=\"flex items-center gap-2\">{radio_from}<label class=\"text-sm text-primary\" for=\"rule_effective_date_enabled_true\">{starting}</label></div>{date_field}</div></div></section>{stop}{immediately}{submit}",
@@ -784,11 +860,18 @@ pub(super) fn form_body(rule: &FormRule, ctx: &FormContext) -> Html {
         group_template = condition_group(&placeholder_prefix, &blank_group, ctx).0,
         condition_template = condition_row(&placeholder_prefix, &blank_condition, ctx, true).0,
         add_condition = button(t("rules.form.add_condition"), "plus", "rules#addCondition"),
-        add_group = button(t("rules.form.add_condition_group"), "copy-plus", "rules#addConditionGroup"),
+        add_group = button(
+            t("rules.form.add_condition_group"),
+            "copy-plus",
+            "rules#addConditionGroup"
+        ),
         then = section_heading(&t("rules.form.then")),
         action_template = action_row(&action_placeholder, &blank_action, ctx).0,
         add_action = button(t("rules.form.add_action"), "plus", "rules#addAction"),
-        all_past = escape(&t_with("rules.form.all_past_and_future", &[("resource", &resource)])),
+        all_past = escape(&t_with(
+            "rules.form.all_past_and_future",
+            &[("resource", &resource)]
+        )),
         starting = escape(&t("rules.form.starting_from")),
         stop = toggle_section(
             "rules.form.stop_processing_label",
@@ -802,9 +885,7 @@ pub(super) fn form_body(rule: &FormRule, ctx: &FormContext) -> Html {
             "apply_immediately",
             rule.apply_immediately,
         ),
-        submit = form
-            .submit(&t_with(submit_key, &[("model", &"Rule")]))
-            .0,
+        submit = form.submit(&t_with(submit_key, &[("model", &"Rule")])).0,
     );
     form.form_with(&url, method, &attrs, |_| Html(fields))
 }

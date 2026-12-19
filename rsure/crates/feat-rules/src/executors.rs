@@ -399,7 +399,11 @@ async fn unlocked_entries(
          WHERE e.entryable_type = 'Transaction' AND e.entryable_id = ANY($1) \
          AND NOT (e.locked_attributes ? $2) ORDER BY e.created_at, e.id"
     };
-    sqlx::query_as(sql).bind(ids).bind(attribute).fetch_all(db).await
+    sqlx::query_as(sql)
+        .bind(ids)
+        .bind(attribute)
+        .fetch_all(db)
+        .await
 }
 
 /// `DataEnrichment.find_or_create_by(...)` then set the value and an empty metadata.
@@ -481,11 +485,10 @@ async fn enrich_transaction(
     let sql = format!(
         "SELECT {name}::text, locked_attributes FROM transactions WHERE id = $1 FOR UPDATE"
     );
-    let row: Option<(Option<String>, Option<Value>)> =
-        sqlx::query_as(sqlx::AssertSqlSafe(sql))
-            .bind(transaction_id)
-            .fetch_optional(&mut *tx)
-            .await?;
+    let row: Option<(Option<String>, Option<Value>)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(transaction_id)
+        .fetch_optional(&mut *tx)
+        .await?;
     let Some((current, locks)) = row else {
         return Ok(false);
     };
@@ -509,7 +512,15 @@ async fn enrich_transaction(
     .bind(ctx.now)
     .execute(&mut *tx)
     .await?;
-    log_enrichment(&mut tx, "Transaction", transaction_id, name, column.json(), ctx.now).await?;
+    log_enrichment(
+        &mut tx,
+        "Transaction",
+        transaction_id,
+        name,
+        column.json(),
+        ctx.now,
+    )
+    .await?;
     touch_entry(&mut tx, transaction_id, ctx.now).await?;
     after_transaction_change(&mut tx, ctx, transaction_id, column).await?;
     tx.commit().await?;
@@ -622,13 +633,12 @@ async fn set_tags(
         .iter()
         .filter_map(|value| Uuid::parse_str(value).ok())
         .collect();
-    let selected: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM tags WHERE family_id = $1 AND id = ANY($2) ORDER BY id",
-    )
-    .bind(ctx.family_id)
-    .bind(&wanted)
-    .fetch_all(ctx.db)
-    .await?;
+    let selected: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM tags WHERE family_id = $1 AND id = ANY($2) ORDER BY id")
+            .bind(ctx.family_id)
+            .bind(&wanted)
+            .fetch_all(ctx.db)
+            .await?;
     if selected.is_empty() {
         return Ok(0);
     }
@@ -636,11 +646,12 @@ async fn set_tags(
     let mut modified = 0;
     for id in unlocked_transactions(ctx.db, ids, "tag_ids", ignore_locks).await? {
         let mut tx = ctx.db.begin().await?;
-        let row: Option<Option<Value>> =
-            sqlx::query_scalar("SELECT locked_attributes FROM transactions WHERE id = $1 FOR UPDATE")
-                .bind(id)
-                .fetch_optional(&mut *tx)
-                .await?;
+        let row: Option<Option<Value>> = sqlx::query_scalar(
+            "SELECT locked_attributes FROM transactions WHERE id = $1 FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
         let Some(locks) = row else { continue };
         if locked(&locks, "tag_ids") && !ignore_locks {
             continue;
@@ -677,7 +688,15 @@ async fn set_tags(
             .collect();
         merged.sort();
         merged.dedup();
-        log_enrichment(&mut tx, "Transaction", id, "tag_ids", json!(merged), ctx.now).await?;
+        log_enrichment(
+            &mut tx,
+            "Transaction",
+            id,
+            "tag_ids",
+            json!(merged),
+            ctx.now,
+        )
+        .await?;
         touch_entry(&mut tx, id, ctx.now).await?;
         tx.commit().await?;
         modified += 1;
@@ -779,7 +798,15 @@ async fn enrich_entry(
             (true, json!(true))
         }
     };
-    log_enrichment(&mut *tx, "Entry", entry_id, attribute.name(), value, ctx.now).await?;
+    log_enrichment(
+        &mut *tx,
+        "Entry",
+        entry_id,
+        attribute.name(),
+        value,
+        ctx.now,
+    )
+    .await?;
     Ok(changed)
 }
 
@@ -794,7 +821,16 @@ async fn set_entry_attribute(
         unlocked_entries(ctx.db, ids, attribute.name(), ignore_locks).await?
     {
         let mut tx = ctx.db.begin().await?;
-        if enrich_entry(&mut tx, ctx, entry_id, transaction_id, &attribute, ignore_locks).await? {
+        if enrich_entry(
+            &mut tx,
+            ctx,
+            entry_id,
+            transaction_id,
+            &attribute,
+            ignore_locks,
+        )
+        .await?
+        {
             tx.commit().await?;
             modified += 1;
         }
@@ -802,19 +838,41 @@ async fn set_entry_attribute(
     Ok(modified)
 }
 
-async fn set_name(ctx: Ctx<'_>, ids: &[Uuid], value: &str, ignore_locks: bool) -> sqlx::Result<i32> {
+async fn set_name(
+    ctx: Ctx<'_>,
+    ids: &[Uuid],
+    value: &str,
+    ignore_locks: bool,
+) -> sqlx::Result<i32> {
     if value.is_empty() {
         return Ok(0);
     }
-    set_entry_attribute(ctx, ids, EntryAttribute::Name(value.to_string()), ignore_locks).await
+    set_entry_attribute(
+        ctx,
+        ids,
+        EntryAttribute::Name(value.to_string()),
+        ignore_locks,
+    )
+    .await
 }
 
-async fn set_notes(ctx: Ctx<'_>, ids: &[Uuid], value: &str, ignore_locks: bool) -> sqlx::Result<i32> {
+async fn set_notes(
+    ctx: Ctx<'_>,
+    ids: &[Uuid],
+    value: &str,
+    ignore_locks: bool,
+) -> sqlx::Result<i32> {
     let text = value.trim();
     if text.is_empty() {
         return Ok(0);
     }
-    set_entry_attribute(ctx, ids, EntryAttribute::Notes(text.to_string()), ignore_locks).await
+    set_entry_attribute(
+        ctx,
+        ids,
+        EntryAttribute::Notes(text.to_string()),
+        ignore_locks,
+    )
+    .await
 }
 
 async fn exclude(ctx: Ctx<'_>, ids: &[Uuid], ignore_locks: bool) -> sqlx::Result<i32> {
@@ -841,9 +899,7 @@ async fn append_notes(
     }
 
     let mut modified = 0;
-    for (entry_id, transaction_id) in
-        unlocked_entries(ctx.db, ids, "notes", ignore_locks).await?
-    {
+    for (entry_id, transaction_id) in unlocked_entries(ctx.db, ids, "notes", ignore_locks).await? {
         let mut tx = ctx.db.begin().await?;
         // The new notes are built from the current ones, so read, compare and save under a row
         // lock: an edit committed in between is seen instead of overwritten.
@@ -873,7 +929,16 @@ async fn append_notes(
             format!("{}\n{text}", notes.trim_end())
         };
         let attribute = EntryAttribute::Notes(combined);
-        if enrich_entry(&mut tx, ctx, entry_id, transaction_id, &attribute, ignore_locks).await? {
+        if enrich_entry(
+            &mut tx,
+            ctx,
+            entry_id,
+            transaction_id,
+            &attribute,
+            ignore_locks,
+        )
+        .await?
+        {
             tx.commit().await?;
             modified += 1;
         }
@@ -887,12 +952,11 @@ async fn set_transfer(ctx: Ctx<'_>, ids: &[Uuid], value: &str) -> sqlx::Result<i
     let Some(target_id) = find_account(ctx, value).await? else {
         return Ok(0);
     };
-    let (target_name, liability): (String, bool) = sqlx::query_as(
-        "SELECT name, classification = 'liability' FROM accounts WHERE id = $1",
-    )
-    .bind(target_id)
-    .fetch_one(ctx.db)
-    .await?;
+    let (target_name, liability): (String, bool) =
+        sqlx::query_as("SELECT name, classification = 'liability' FROM accounts WHERE id = $1")
+            .bind(target_id)
+            .fetch_one(ctx.db)
+            .await?;
 
     let rows: Vec<EntryRow> = sqlx::query_as(
         "SELECT e.id AS entry_id, e.entryable_id AS transaction_id, e.amount, e.currency, e.date, \

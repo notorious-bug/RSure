@@ -89,7 +89,10 @@ fn runs_paging(query: &HashMap<String, String>) -> (u32, u32) {
         .and_then(|value| value.parse::<i64>().ok())
         .filter(|page| *page >= 1)
         .map_or(1, |page| u32::try_from(page).unwrap_or(1));
-    let per_page = match query.get("per_page").and_then(|value| value.parse::<i64>().ok()) {
+    let per_page = match query
+        .get("per_page")
+        .and_then(|value| value.parse::<i64>().ok())
+    {
         Some(requested) if requested > 0 => OPTIONS
             .into_iter()
             .min_by_key(|allowed| (allowed - requested).abs())
@@ -109,18 +112,29 @@ async fn index(
     let family = current.family.id;
     let rules = {
         let mut conn = state.db.acquire().await.map_err(app_error)?;
-        model::ordered_rules(&mut conn, family).await.map_err(app_error)?
+        model::ordered_rules(&mut conn, family)
+            .await
+            .map_err(app_error)?
     };
-    let groups = model::groups_by_position(&state.db, family).await.map_err(app_error)?;
+    let groups = model::groups_by_position(&state.db, family)
+        .await
+        .map_err(app_error)?;
     let group_names: Vec<(Uuid, String)> = {
         let mut sorted = groups.clone();
         sorted.sort_by_key(|group| group.position);
-        sorted.into_iter().map(|group| (group.id, group.name)).collect()
+        sorted
+            .into_iter()
+            .map(|group| (group.id, group.name))
+            .collect()
     };
     let items = layout::arrange(groups, rules.clone());
     let rules_count = rules.len();
-    let defs = model::load_defs(&state.db, rules).await.map_err(app_error)?;
-    let lookups = Lookups::load(&state.db, family, &defs).await.map_err(app_error)?;
+    let defs = model::load_defs(&state.db, rules)
+        .await
+        .map_err(app_error)?;
+    let lookups = Lookups::load(&state.db, family, &defs)
+        .await
+        .map_err(app_error)?;
     let defs: HashMap<Uuid, RuleDef> = defs.into_iter().map(|def| (def.rule.id, def)).collect();
 
     let (page, per_page) = runs_paging(&query);
@@ -184,7 +198,16 @@ async fn index(
         page_actions: Some(index_views::index_actions(rules_count > 0, guest(&current))),
         ..Page::new(index_views::index_body(&view)).title(&title)
     };
-    Ok(http::page(&state, &current, &headers, "/rules", Shell::Settings, page, StatusCode::OK).await)
+    Ok(http::page(
+        &state,
+        &current,
+        &headers,
+        "/rules",
+        Shell::Settings,
+        page,
+        StatusCode::OK,
+    )
+    .await)
 }
 
 fn dialog(title: &str, body: Html, reload_on_close: bool) -> Html {
@@ -218,12 +241,25 @@ async fn form_page(
     rule: &FormRule,
     status: StatusCode,
 ) -> Result<Response, kernel::AppError> {
-    let currency = current.family.currency.clone().unwrap_or_else(|| "USD".to_string());
+    let currency = current
+        .family
+        .currency
+        .clone()
+        .unwrap_or_else(|| "USD".to_string());
     let ctx = FormContext::load(&state.db, current.family.id, &currency, rule)
         .await
         .map_err(app_error)?;
     let page = Page::new(form_dialog(verb, rule, &ctx));
-    Ok(http::page(state, current, headers, path, Shell::Application, page, status).await)
+    Ok(http::page(
+        state,
+        current,
+        headers,
+        path,
+        Shell::Application,
+        page,
+        status,
+    )
+    .await)
 }
 
 /// `RulesController#new`: the form, prefilled from the query (a merchant or name, an action).
@@ -282,7 +318,16 @@ async fn new(
             value: Some(value.clone()),
         });
     }
-    form_page(&state, &current, &headers, "/rules/new", "New", &rule, StatusCode::OK).await
+    form_page(
+        &state,
+        &current,
+        &headers,
+        "/rules/new",
+        "New",
+        &rule,
+        StatusCode::OK,
+    )
+    .await
 }
 
 /// Whether a refused save names a field a native select cannot show again (Sure answers with
@@ -297,6 +342,7 @@ fn invalid_selector(errors: &[String]) -> bool {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn render_invalid(
     state: &AppState,
     current: &CurrentUser,
@@ -315,7 +361,16 @@ async fn render_invalid(
             .into_response());
     }
     let rule = FormRule::from_input(stored, input, errors);
-    form_page(state, current, headers, path, verb, &rule, StatusCode::UNPROCESSABLE_ENTITY).await
+    form_page(
+        state,
+        current,
+        headers,
+        path,
+        verb,
+        &rule,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await
 }
 
 /// `RulesController#create`: a new rule starts off, and the confirmation dialog offers to run it.
@@ -329,11 +384,19 @@ async fn create(
         return Ok(bad_request());
     };
     let input = RuleInput::from_param(&param);
-    let options = SaveOptions { check_merchants: true };
+    let options = SaveOptions {
+        check_merchants: true,
+    };
     match save::save_rule(&state.db, current.family.id, None, &input, options).await {
-        Ok(rule) => Ok(redirect(&format!("/rules/{}/confirm?reload_on_close=true", rule.id))),
+        Ok(rule) => Ok(redirect(&format!(
+            "/rules/{}/confirm?reload_on_close=true",
+            rule.id
+        ))),
         Err(SaveError::Invalid(errors)) => {
-            render_invalid(&state, &current, &headers, "/rules", "New", None, &input, errors).await
+            render_invalid(
+                &state, &current, &headers, "/rules", "New", None, &input, errors,
+            )
+            .await
         }
         Err(SaveError::NotFound) => Ok(not_found()),
         Err(SaveError::Db(error)) => Err(app_error(error)),
@@ -351,7 +414,9 @@ async fn find_def(
     else {
         return Ok(None);
     };
-    Ok(Some(model::load_def(&state.db, rule).await.map_err(app_error)?))
+    Ok(Some(
+        model::load_def(&state.db, rule).await.map_err(app_error)?,
+    ))
 }
 
 /// `RulesController#edit`.
@@ -365,7 +430,16 @@ async fn edit(
         return Ok(not_found());
     };
     let rule = FormRule::from_def(&def);
-    form_page(&state, &current, &headers, &format!("/rules/{id}/edit"), "Edit", &rule, StatusCode::OK).await
+    form_page(
+        &state,
+        &current,
+        &headers,
+        &format!("/rules/{id}/edit"),
+        "Edit",
+        &rule,
+        StatusCode::OK,
+    )
+    .await
 }
 
 /// `RulesController#update`.
@@ -383,7 +457,9 @@ async fn update(
         return Ok(bad_request());
     };
     let input = RuleInput::from_param(&param);
-    let options = SaveOptions { check_merchants: true };
+    let options = SaveOptions {
+        check_merchants: true,
+    };
     match save::save_rule(&state.db, current.family.id, Some(id), &input, options).await {
         Ok(_) => {
             let flash = Flash::notice(t("rules.update.success"));
@@ -405,7 +481,17 @@ async fn update(
             Ok(redirect_with(&headers, &state, &back, &flash))
         }
         Err(SaveError::Invalid(errors)) => {
-            render_invalid(&state, &current, &headers, &format!("/rules/{id}"), "Edit", Some(&stored), &input, errors).await
+            render_invalid(
+                &state,
+                &current,
+                &headers,
+                &format!("/rules/{id}"),
+                "Edit",
+                Some(&stored),
+                &input,
+                errors,
+            )
+            .await
         }
         Err(SaveError::NotFound) => Ok(not_found()),
         Err(SaveError::Db(error)) => Err(app_error(error)),
@@ -420,7 +506,12 @@ async fn destroy(
     Path(id): Path<Uuid>,
 ) -> Result<Response, kernel::AppError> {
     match save::destroy_rule(&state.db, current.family.id, id).await {
-        Ok(()) => Ok(redirect_with(&headers, &state, "/rules", &Flash::notice(t("rules.destroy.success")))),
+        Ok(()) => Ok(redirect_with(
+            &headers,
+            &state,
+            "/rules",
+            &Flash::notice(t("rules.destroy.success")),
+        )),
         Err(SaveError::NotFound) => Ok(not_found()),
         Err(error) => Err(app_error(error)),
     }
@@ -432,8 +523,15 @@ async fn destroy_all(
     current: CurrentUser,
     headers: HeaderMap,
 ) -> Result<Response, kernel::AppError> {
-    save::destroy_all(&state.db, current.family.id).await.map_err(app_error)?;
-    Ok(redirect_with(&headers, &state, "/rules", &Flash::notice(t("rules.destroy_all.success"))))
+    save::destroy_all(&state.db, current.family.id)
+        .await
+        .map_err(app_error)?;
+    Ok(redirect_with(
+        &headers,
+        &state,
+        "/rules",
+        &Flash::notice(t("rules.destroy_all.success")),
+    ))
 }
 
 /// `RulesController#reorder`: the order of the top-level items (`items`).
@@ -442,8 +540,14 @@ async fn reorder(
     current: CurrentUser,
     Body(fields): Body,
 ) -> Result<Response, kernel::AppError> {
-    let keys: Vec<String> = values(&fields, "items[]").into_iter().map(str::to_string).collect();
-    if keys.is_empty() && field(&fields, "items").is_none() && !fields.iter().any(|(key, _)| key == "items[]") {
+    let keys: Vec<String> = values(&fields, "items[]")
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    if keys.is_empty()
+        && field(&fields, "items").is_none()
+        && !fields.iter().any(|(key, _)| key == "items[]")
+    {
         return Ok(bad_request());
     }
     match layout::reorder(&state.db, current.family.id, &keys).await {
@@ -460,20 +564,33 @@ async fn apply(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Response, kernel::AppError> {
-    let Some(rule) = model::find_rule(&state.db, current.family.id, id).await.map_err(app_error)? else {
+    let Some(rule) = model::find_rule(&state.db, current.family.id, id)
+        .await
+        .map_err(app_error)?
+    else {
         return Ok(not_found());
     };
     let resource = rule.resource_type.clone();
-    if !save::set_active(&state.db, rule, true).await.map_err(app_error)? {
+    if !save::set_active(&state.db, rule, true)
+        .await
+        .map_err(app_error)?
+    {
         return Ok(unprocessable());
     }
-    jobs::enqueue_rule(&state.db, id, true).await.map_err(app_error)?;
+    jobs::enqueue_rule(&state.db, id, true)
+        .await
+        .map_err(app_error)?;
     let mut label = resource.replace('_', " ");
     if let Some(first) = label.get(..1) {
         label = format!("{}{}", first.to_uppercase(), &label[1..]);
     }
     let back = http::back_or(&headers, "/rules");
-    Ok(redirect_with(&headers, &state, &back, &Flash::notice(format!("{label} rule activated"))))
+    Ok(redirect_with(
+        &headers,
+        &state,
+        &back,
+        &Flash::notice(format!("{label} rule activated")),
+    ))
 }
 
 /// `RulesController#confirm`: how many transactions the rule applies to, with the rules above.
@@ -490,7 +607,9 @@ async fn confirm(
     let family = current.family.id;
     let ordered = {
         let mut conn = state.db.acquire().await.map_err(app_error)?;
-        model::ordered_rules(&mut conn, family).await.map_err(app_error)?
+        model::ordered_rules(&mut conn, family)
+            .await
+            .map_err(app_error)?
     };
     let above = ordered
         .iter()
@@ -516,7 +635,10 @@ async fn confirm(
     if above > 0 {
         body.push_str(&format!(
             "<p class=\"text-secondary text-sm mb-4\">{}</p>",
-            escape(&t_with("rules.confirm.rules_above_notice", &[("count", &above)]))
+            escape(&t_with(
+                "rules.confirm.rules_above_notice",
+                &[("count", &above)]
+            ))
         ));
     }
     body.push_str(
@@ -529,9 +651,24 @@ async fn confirm(
             .render()
             .0,
     );
-    let reload = query.get("reload_on_close").is_some_and(|value| !value.is_empty());
-    let page = Page::new(Html(format!("{}{}", back_link(), dialog(&title, Html(body), reload).0)));
-    Ok(http::page(&state, &current, &headers, &format!("/rules/{id}/confirm"), Shell::Application, page, StatusCode::OK).await)
+    let reload = query
+        .get("reload_on_close")
+        .is_some_and(|value| !value.is_empty());
+    let page = Page::new(Html(format!(
+        "{}{}",
+        back_link(),
+        dialog(&title, Html(body), reload).0
+    )));
+    Ok(http::page(
+        &state,
+        &current,
+        &headers,
+        &format!("/rules/{id}/confirm"),
+        Shell::Application,
+        page,
+        StatusCode::OK,
+    )
+    .await)
 }
 
 /// `RulesController#confirm_all`.
@@ -543,10 +680,14 @@ async fn confirm_all(
     let family = current.family.id;
     let rules = {
         let mut conn = state.db.acquire().await.map_err(app_error)?;
-        model::ordered_rules(&mut conn, family).await.map_err(app_error)?
+        model::ordered_rules(&mut conn, family)
+            .await
+            .map_err(app_error)?
     };
     let count = rules.len();
-    let defs = model::load_defs(&state.db, rules).await.map_err(app_error)?;
+    let defs = model::load_defs(&state.db, rules)
+        .await
+        .map_err(app_error)?;
     let total = matching::total_affected_resource_count(&state.db, &defs)
         .await
         .map_err(|error| app_error(anyhow::anyhow!(error.to_string())))?;
@@ -565,8 +706,21 @@ async fn confirm_all(
             .render()
             .0
     );
-    let page = Page::new(dialog(&t("rules.apply_all.confirm_title"), Html(body), false));
-    Ok(http::page(&state, &current, &headers, "/rules/confirm_all", Shell::Application, page, StatusCode::OK).await)
+    let page = Page::new(dialog(
+        &t("rules.apply_all.confirm_title"),
+        Html(body),
+        false,
+    ));
+    Ok(http::page(
+        &state,
+        &current,
+        &headers,
+        "/rules/confirm_all",
+        Shell::Application,
+        page,
+        StatusCode::OK,
+    )
+    .await)
 }
 
 /// `RulesController#apply_all`.
@@ -575,15 +729,24 @@ async fn apply_all(
     current: CurrentUser,
     headers: HeaderMap,
 ) -> Result<Response, kernel::AppError> {
-    jobs::enqueue_apply_all(&state.db, current.family.id).await.map_err(app_error)?;
+    jobs::enqueue_apply_all(&state.db, current.family.id)
+        .await
+        .map_err(app_error)?;
     let back = http::back_or(&headers, "/rules");
-    Ok(redirect_with(&headers, &state, &back, &Flash::notice(t("rules.apply_all.success"))))
+    Ok(redirect_with(
+        &headers,
+        &state,
+        &back,
+        &Flash::notice(t("rules.apply_all.success")),
+    ))
 }
 
 // ---------------------------------------------------------------- rule groups
 
 fn group_name(fields: &Fields) -> String {
-    field(fields, "rule_group[name]").unwrap_or_default().to_string()
+    field(fields, "rule_group[name]")
+        .unwrap_or_default()
+        .to_string()
 }
 
 fn group_dialog(title: &str, group_id: Option<Uuid>, name: &str) -> Html {
@@ -595,7 +758,11 @@ fn group_dialog(title: &str, group_id: Option<Uuid>, name: &str) -> Html {
     let attrs = ui::html::Attrs::new()
         .set("class", "space-y-4")
         .data("turbo_frame", "_top");
-    let submit_key = if group_id.is_some() { "helpers.submit.update" } else { "helpers.submit.create" };
+    let submit_key = if group_id.is_some() {
+        "helpers.submit.update"
+    } else {
+        "helpers.submit.create"
+    };
     let body = form.form_with(&url, method, &attrs, |form| {
         let input = form.text_field(
             "name",
@@ -610,15 +777,29 @@ fn group_dialog(title: &str, group_id: Option<Uuid>, name: &str) -> Html {
             "{}<p class=\"text-xs text-secondary\">{}</p>{}",
             input.0,
             escape(&t("rule_groups.form.hint")),
-            form.submit(&t_with(submit_key, &[("model", &"Rule group")])).0
+            form.submit(&t_with(submit_key, &[("model", &"Rule group")]))
+                .0
         ))
     });
     Html(format!("{}{}", back_link(), dialog(title, body, false).0))
 }
 
-async fn group_new(State(state): State<AppState>, current: CurrentUser, headers: HeaderMap) -> Response {
+async fn group_new(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    headers: HeaderMap,
+) -> Response {
     let page = Page::new(group_dialog(&t("rule_groups.new.title"), None, ""));
-    http::page(&state, &current, &headers, "/rule_groups/new", Shell::Application, page, StatusCode::OK).await
+    http::page(
+        &state,
+        &current,
+        &headers,
+        "/rule_groups/new",
+        Shell::Application,
+        page,
+        StatusCode::OK,
+    )
+    .await
 }
 
 async fn group_edit(
@@ -627,17 +808,34 @@ async fn group_edit(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Response, kernel::AppError> {
-    let Some(group) = model::find_group(&state.db, current.family.id, id).await.map_err(app_error)? else {
+    let Some(group) = model::find_group(&state.db, current.family.id, id)
+        .await
+        .map_err(app_error)?
+    else {
         return Ok(not_found());
     };
     let title = t_with("rule_groups.edit.title", &[("name", &group.name)]);
     let page = Page::new(group_dialog(&title, Some(id), &group.name));
-    Ok(http::page(&state, &current, &headers, &format!("/rule_groups/{id}/edit"), Shell::Application, page, StatusCode::OK).await)
+    Ok(http::page(
+        &state,
+        &current,
+        &headers,
+        &format!("/rule_groups/{id}/edit"),
+        Shell::Application,
+        page,
+        StatusCode::OK,
+    )
+    .await)
 }
 
 /// The form targets the whole page, so a refusal goes back to the list with the messages.
 fn group_refused(headers: &HeaderMap, state: &AppState, errors: &[String]) -> Response {
-    redirect_with(headers, state, "/rules", &Flash::alert(ui::partials::to_sentence(errors)))
+    redirect_with(
+        headers,
+        state,
+        "/rules",
+        &Flash::alert(ui::partials::to_sentence(errors)),
+    )
 }
 
 async fn group_create(
@@ -650,7 +848,12 @@ async fn group_create(
         return Ok(bad_request());
     }
     match groups::create(&state.db, current.family.id, &group_name(&fields)).await {
-        Ok(_) => Ok(redirect_with(&headers, &state, "/rules", &Flash::notice(t("rule_groups.create.success")))),
+        Ok(_) => Ok(redirect_with(
+            &headers,
+            &state,
+            "/rules",
+            &Flash::notice(t("rule_groups.create.success")),
+        )),
         Err(GroupError::Invalid(errors)) => Ok(group_refused(&headers, &state, &errors)),
         Err(error) => Err(app_error(error)),
     }
@@ -667,7 +870,12 @@ async fn group_update(
         return Ok(bad_request());
     }
     match groups::rename(&state.db, current.family.id, id, &group_name(&fields)).await {
-        Ok(_) => Ok(redirect_with(&headers, &state, "/rules", &Flash::notice(t("rule_groups.update.success")))),
+        Ok(_) => Ok(redirect_with(
+            &headers,
+            &state,
+            "/rules",
+            &Flash::notice(t("rule_groups.update.success")),
+        )),
         Err(GroupError::Invalid(errors)) => Ok(group_refused(&headers, &state, &errors)),
         Err(GroupError::NotFound) => Ok(not_found()),
         Err(error) => Err(app_error(error)),
@@ -681,7 +889,12 @@ async fn group_destroy(
     Path(id): Path<Uuid>,
 ) -> Result<Response, kernel::AppError> {
     match groups::destroy(&state.db, current.family.id, id).await {
-        Ok(()) => Ok(redirect_with(&headers, &state, "/rules", &Flash::notice(t("rule_groups.destroy.success")))),
+        Ok(()) => Ok(redirect_with(
+            &headers,
+            &state,
+            "/rules",
+            &Flash::notice(t("rule_groups.destroy.success")),
+        )),
         Err(GroupError::NotFound) => Ok(not_found()),
         Err(error) => Err(app_error(error)),
     }
@@ -695,10 +908,17 @@ async fn group_reorder(
     Body(fields): Body,
 ) -> Result<Response, kernel::AppError> {
     let family = current.family.id;
-    if model::find_group(&state.db, family, id).await.map_err(app_error)?.is_none() {
+    if model::find_group(&state.db, family, id)
+        .await
+        .map_err(app_error)?
+        .is_none()
+    {
         return Ok(not_found());
     }
-    if !fields.iter().any(|(key, _)| key == "rule_ids[]" || key == "rule_ids") {
+    if !fields
+        .iter()
+        .any(|(key, _)| key == "rule_ids[]" || key == "rule_ids")
+    {
         return Ok(bad_request());
     }
     let ids: Result<Vec<Uuid>, _> = values(&fields, "rule_ids[]")
@@ -725,16 +945,25 @@ async fn group_activation(
     Body(fields): Body,
 ) -> Result<Response, kernel::AppError> {
     let family = current.family.id;
-    let Some(group) = model::find_group(&state.db, family, id).await.map_err(app_error)? else {
+    let Some(group) = model::find_group(&state.db, family, id)
+        .await
+        .map_err(app_error)?
+    else {
         return Ok(not_found());
     };
     let Some(active) = field(&fields, "active").or(query.get("active").map(String::as_str)) else {
         return Ok(bad_request());
     };
     let active = params::boolean(active);
-    let unchanged = groups::switch_rules(&state.db, family, id, active).await.map_err(app_error)?;
+    let unchanged = groups::switch_rules(&state.db, family, id, active)
+        .await
+        .map_err(app_error)?;
     let flash = if unchanged.is_empty() {
-        let key = if active { "rule_groups.activation.activated" } else { "rule_groups.activation.deactivated" };
+        let key = if active {
+            "rule_groups.activation.activated"
+        } else {
+            "rule_groups.activation.deactivated"
+        };
         Flash::notice(t_with(key, &[("name", &group.name)]))
     } else {
         Flash::alert(t_with(

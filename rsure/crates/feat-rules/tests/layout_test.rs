@@ -43,12 +43,19 @@ async fn lists_groups_and_rules_without_a_group_by_position() {
 
     assert_eq!(
         keys(&db, family).await,
-        vec![rule_key(&loose), format!("group:{}", group.id), rule_key(&later)]
+        vec![
+            rule_key(&loose),
+            format!("group:{}", group.id),
+            rule_key(&later)
+        ]
     );
     let items = layout::items(&db, family).await.expect("items");
     match &items[1] {
         layout::Item::Group { rules, .. } => {
-            assert_eq!(rules.iter().map(|r| r.id).collect::<Vec<_>>(), vec![grouped.id]);
+            assert_eq!(
+                rules.iter().map(|r| r.id).collect::<Vec<_>>(),
+                vec![grouped.id]
+            );
         }
         layout::Item::Rule(_) => panic!("a group is second"),
     }
@@ -84,7 +91,11 @@ async fn a_rule_leaving_a_group_stays_right_below_it() {
 
     assert_eq!(
         keys(&db, family).await,
-        vec![format!("group:{}", group.id), rule_key(&leaving), rule_key(&loose)]
+        vec![
+            format!("group:{}", group.id),
+            rule_key(&leaving),
+            rule_key(&loose)
+        ]
     );
     assert_eq!(
         ordered_names(&db, family).await,
@@ -124,9 +135,14 @@ async fn reorder_moves_a_group_together_with_its_rules() {
     let _second = simple_rule(&db, family, "Second", Some(group.id)).await;
 
     let order = vec![format!("group:{}", group.id), rule_key(&loose)];
-    layout::reorder(&db, family, &order).await.expect("reordered");
+    layout::reorder(&db, family, &order)
+        .await
+        .expect("reordered");
 
-    assert_eq!(ordered_names(&db, family).await, vec!["First", "Second", "Loose"]);
+    assert_eq!(
+        ordered_names(&db, family).await,
+        vec!["First", "Second", "Loose"]
+    );
     assert_eq!(keys(&db, family).await, order);
 }
 
@@ -208,18 +224,26 @@ async fn deleting_a_group_keeps_its_rules_in_place_without_a_group() {
     simple_rule(&db, family, "Second", Some(group.id)).await;
     simple_rule(&db, family, "After", None).await;
 
-    groups::destroy(&db, family, group.id).await.expect("destroyed");
+    groups::destroy(&db, family, group.id)
+        .await
+        .expect("destroyed");
 
     assert_eq!(
         ordered_names(&db, family).await,
         vec!["Before", "First", "Second", "After"]
     );
-    assert!(keys(&db, family).await.iter().all(|key| key.starts_with("rule:")));
-    let group_id: Option<Uuid> = sqlx::query_scalar("SELECT rule_group_id FROM rules WHERE id = $1")
-        .bind(first.id)
-        .fetch_one(&*db)
-        .await
-        .expect("group id");
+    assert!(
+        keys(&db, family)
+            .await
+            .iter()
+            .all(|key| key.starts_with("rule:"))
+    );
+    let group_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT rule_group_id FROM rules WHERE id = $1")
+            .bind(first.id)
+            .fetch_one(&*db)
+            .await
+            .expect("group id");
     assert_eq!(group_id, None);
 }
 
@@ -231,8 +255,14 @@ async fn an_empty_group_keeps_its_place() {
     let group = groups::create(&db, family, "Empty").await.expect("group");
     let last = simple_rule(&db, family, "Last", None).await;
 
-    let order = vec![rule_key(&last), format!("group:{}", group.id), rule_key(&first)];
-    layout::reorder(&db, family, &order).await.expect("reordered");
+    let order = vec![
+        rule_key(&last),
+        format!("group:{}", group.id),
+        rule_key(&first),
+    ];
+    layout::reorder(&db, family, &order)
+        .await
+        .expect("reordered");
 
     assert_eq!(keys(&db, family).await, order);
 }

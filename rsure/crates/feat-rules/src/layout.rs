@@ -42,10 +42,11 @@ pub async fn lock_positions(conn: &mut PgConnection, family_id: Uuid) -> sqlx::R
 /// lock, so call it inside the transaction that writes the position.
 pub async fn next_position(conn: &mut PgConnection, family_id: Uuid) -> sqlx::Result<i32> {
     lock_positions(conn, family_id).await?;
-    let rules: Option<i32> = sqlx::query_scalar("SELECT MAX(position) FROM rules WHERE family_id = $1")
-        .bind(family_id)
-        .fetch_one(&mut *conn)
-        .await?;
+    let rules: Option<i32> =
+        sqlx::query_scalar("SELECT MAX(position) FROM rules WHERE family_id = $1")
+            .bind(family_id)
+            .fetch_one(&mut *conn)
+            .await?;
     let groups: Option<i32> =
         sqlx::query_scalar("SELECT MAX(position) FROM rule_groups WHERE family_id = $1")
             .bind(family_id)
@@ -82,10 +83,19 @@ pub fn arrange(groups: Vec<RuleGroup>, rules: Vec<Rule>) -> Vec<Item> {
             .filter(|rule| rule.rule_group_id == Some(group.id))
             .cloned()
             .collect();
-        keyed.push(((group.position, 0, index), Item::Group { group, rules: members }));
+        keyed.push((
+            (group.position, 0, index),
+            Item::Group {
+                group,
+                rules: members,
+            },
+        ));
         index += 1;
     }
-    for rule in rules.into_iter().filter(|rule| rule.rule_group_id.is_none()) {
+    for rule in rules
+        .into_iter()
+        .filter(|rule| rule.rule_group_id.is_none())
+    {
         keyed.push(((rule.position, 1, index), Item::Rule(rule)));
         index += 1;
     }
@@ -134,11 +144,13 @@ async fn place_after_position(
     .bind(anchor)
     .execute(&mut *conn)
     .await?;
-    sqlx::query("UPDATE rule_groups SET position = position + 1 WHERE family_id = $1 AND position > $2")
-        .bind(family_id)
-        .bind(anchor)
-        .execute(&mut *conn)
-        .await?;
+    sqlx::query(
+        "UPDATE rule_groups SET position = position + 1 WHERE family_id = $1 AND position > $2",
+    )
+    .bind(family_id)
+    .bind(anchor)
+    .execute(&mut *conn)
+    .await?;
     sqlx::query("UPDATE rules SET position = $2 WHERE id = $1")
         .bind(rule_id)
         .bind(anchor + 1)

@@ -23,7 +23,11 @@ async fn matching(db: &kernel::db::Db, account: Uuid, operator: &str, value: &st
         db,
         empty_family(),
         account,
-        vec![condition("transaction_additional_detail", operator, Some(value))],
+        vec![condition(
+            "transaction_additional_detail",
+            operator,
+            Some(value),
+        )],
     )
     .await
 }
@@ -31,17 +35,36 @@ async fn matching(db: &kernel::db::Db, account: Uuid, operator: &str, value: &st
 #[tokio::test]
 async fn matches_a_transaction_whose_named_field_equals_the_value() {
     let (db, account) = setup().await;
-    with_extra(&db, account, "Hit", json!({ "plaid": { "check_number": "1042" } })).await;
+    with_extra(
+        &db,
+        account,
+        "Hit",
+        json!({ "plaid": { "check_number": "1042" } }),
+    )
+    .await;
 
-    assert_eq!(matching(&db, account, "=", "check_number=1042").await, vec!["Hit"]);
+    assert_eq!(
+        matching(&db, account, "=", "check_number=1042").await,
+        vec!["Hit"]
+    );
 }
 
 #[tokio::test]
 async fn does_not_match_the_value_appearing_in_a_different_field() {
     let (db, account) = setup().await;
-    with_extra(&db, account, "Miss", json!({ "plaid": { "reference": "1042" } })).await;
+    with_extra(
+        &db,
+        account,
+        "Miss",
+        json!({ "plaid": { "reference": "1042" } }),
+    )
+    .await;
 
-    assert!(matching(&db, account, "=", "check_number=1042").await.is_empty());
+    assert!(
+        matching(&db, account, "=", "check_number=1042")
+            .await
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -49,48 +72,104 @@ async fn does_not_match_a_transaction_lacking_the_field_entirely() {
     let (db, account) = setup().await;
     with_extra(&db, account, "Bare", json!({})).await;
 
-    assert!(matching(&db, account, "=", "check_number=1042").await.is_empty());
+    assert!(
+        matching(&db, account, "=", "check_number=1042")
+            .await
+            .is_empty()
+    );
 }
 
 #[tokio::test]
 async fn finds_the_field_whatever_provider_namespace_it_sits_under() {
     let (db, account) = setup().await;
-    with_extra(&db, account, "Other provider", json!({ "simplefin": { "check_number": "1042" } })).await;
+    with_extra(
+        &db,
+        account,
+        "Other provider",
+        json!({ "simplefin": { "check_number": "1042" } }),
+    )
+    .await;
 
-    assert_eq!(matching(&db, account, "=", "check_number=1042").await, vec!["Other provider"]);
+    assert_eq!(
+        matching(&db, account, "=", "check_number=1042").await,
+        vec!["Other provider"]
+    );
 }
 
 #[tokio::test]
 async fn matches_on_field_presence_when_no_value_is_given() {
     let (db, account) = setup().await;
-    with_extra(&db, account, "Has it", json!({ "plaid": { "check_number": "1042" } })).await;
-    with_extra(&db, account, "Lacks it", json!({ "plaid": { "reference": "x" } })).await;
+    with_extra(
+        &db,
+        account,
+        "Has it",
+        json!({ "plaid": { "check_number": "1042" } }),
+    )
+    .await;
+    with_extra(
+        &db,
+        account,
+        "Lacks it",
+        json!({ "plaid": { "reference": "x" } }),
+    )
+    .await;
 
-    assert_eq!(matching(&db, account, "=", "check_number").await, vec!["Has it"]);
+    assert_eq!(
+        matching(&db, account, "=", "check_number").await,
+        vec!["Has it"]
+    );
 }
 
 #[tokio::test]
 async fn equality_does_not_match_a_value_that_merely_contains_the_target() {
     let (db, account) = setup().await;
-    with_extra(&db, account, "Longer", json!({ "plaid": { "check_number": "10420" } })).await;
+    with_extra(
+        &db,
+        account,
+        "Longer",
+        json!({ "plaid": { "check_number": "10420" } }),
+    )
+    .await;
 
-    assert!(matching(&db, account, "=", "check_number=1042").await.is_empty());
+    assert!(
+        matching(&db, account, "=", "check_number=1042")
+            .await
+            .is_empty()
+    );
 }
 
 #[tokio::test]
 async fn the_contains_operator_matches_a_partial_value() {
     let (db, account) = setup().await;
-    with_extra(&db, account, "Longer", json!({ "plaid": { "check_number": "10420" } })).await;
+    with_extra(
+        &db,
+        account,
+        "Longer",
+        json!({ "plaid": { "check_number": "10420" } }),
+    )
+    .await;
 
-    assert_eq!(matching(&db, account, "like", "check_number=1042").await, vec!["Longer"]);
+    assert_eq!(
+        matching(&db, account, "like", "check_number=1042").await,
+        vec!["Longer"]
+    );
 }
 
 #[tokio::test]
 async fn a_value_containing_the_separator_is_kept_whole() {
     let (db, account) = setup().await;
-    with_extra(&db, account, "Equation", json!({ "plaid": { "memo": "a=b" } })).await;
+    with_extra(
+        &db,
+        account,
+        "Equation",
+        json!({ "plaid": { "memo": "a=b" } }),
+    )
+    .await;
 
-    assert_eq!(matching(&db, account, "=", "memo=a=b").await, vec!["Equation"]);
+    assert_eq!(
+        matching(&db, account, "=", "memo=a=b").await,
+        vec!["Equation"]
+    );
 }
 
 #[tokio::test]

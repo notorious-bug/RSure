@@ -73,7 +73,12 @@ fn condition_input(param: &Param) -> ConditionInput {
         destroy: param.scalar("_destroy").is_some_and(params::boolean),
         subs: param
             .get("sub_conditions_attributes")
-            .map(|subs| subs.entries().iter().map(|(_, sub)| condition_input(sub)).collect())
+            .map(|subs| {
+                subs.entries()
+                    .iter()
+                    .map(|(_, sub)| condition_input(sub))
+                    .collect()
+            })
             .unwrap_or_default(),
     }
 }
@@ -106,23 +111,36 @@ impl RuleInput {
         let group = rule.scalar("rule_group_id");
         RuleInput {
             resource_type: rule.scalar("resource_type").map(str::to_string),
-            effective_date: rule.scalar("effective_date").map(|text| {
-                NaiveDate::parse_from_str(text.trim(), "%Y-%m-%d").ok()
-            }),
+            effective_date: rule
+                .scalar("effective_date")
+                .map(|text| NaiveDate::parse_from_str(text.trim(), "%Y-%m-%d").ok()),
             active: rule.scalar("active").map(params::boolean),
             name: rule.scalar("name").map(str::to_string),
             stop_processing: rule.scalar("stop_processing").map(params::boolean),
             apply_immediately: rule.scalar("apply_immediately").map(params::boolean),
             rule_group_id: group.map(|text| uuid_of(Some(text))),
-            malformed_group_id: group.is_some_and(|text| !text.trim().is_empty() && uuid_of(Some(text)).is_none()),
+            malformed_group_id: group
+                .is_some_and(|text| !text.trim().is_empty() && uuid_of(Some(text)).is_none()),
             new_rule_group_name: rule.scalar("new_rule_group_name").map(str::to_string),
             conditions: rule
                 .get("conditions_attributes")
-                .map(|items| items.entries().iter().map(|(_, item)| condition_input(item)).collect())
+                .map(|items| {
+                    items
+                        .entries()
+                        .iter()
+                        .map(|(_, item)| condition_input(item))
+                        .collect()
+                })
                 .unwrap_or_default(),
             actions: rule
                 .get("actions_attributes")
-                .map(|items| items.entries().iter().map(|(_, item)| action_input(item)).collect())
+                .map(|items| {
+                    items
+                        .entries()
+                        .iter()
+                        .map(|(_, item)| action_input(item))
+                        .collect()
+                })
                 .unwrap_or_default(),
         }
     }
@@ -171,7 +189,10 @@ fn map_legacy(condition_type: &str) -> String {
     LEGACY_CONDITION_TYPE_ALIASES
         .iter()
         .find(|(legacy, _)| *legacy == condition_type)
-        .map_or_else(|| condition_type.to_string(), |(_, current)| (*current).to_string())
+        .map_or_else(
+            || condition_type.to_string(),
+            |(_, current)| (*current).to_string(),
+        )
 }
 
 /// The conditions as they stand after applying the inputs over the stored ones.
@@ -236,7 +257,10 @@ fn merged_conditions(
     Ok(result)
 }
 
-fn merged_subs(stored: &[CondState], inputs: &[ConditionInput]) -> Result<Vec<CondState>, SaveError> {
+fn merged_subs(
+    stored: &[CondState],
+    inputs: &[ConditionInput],
+) -> Result<Vec<CondState>, SaveError> {
     let mut result: Vec<CondState> = stored.to_vec();
     for input in inputs {
         match input.id {
@@ -353,7 +377,7 @@ async fn condition_errors(
     let operator = state.operator.as_str();
     let text_ok = acceptable(&state.condition_type)
         && acceptable(&state.operator)
-        && state.value.as_deref().map_or(true, acceptable);
+        && state.value.as_deref().is_none_or(acceptable);
     if !text_ok {
         if !acceptable(&state.condition_type) {
             errors.push(format!("{prefix} condition type is invalid"));
@@ -361,15 +385,19 @@ async fn condition_errors(
         if !acceptable(&state.operator) {
             errors.push(format!("{prefix} operator is invalid"));
         }
-        if !state.value.as_deref().map_or(true, acceptable) {
+        if !state.value.as_deref().is_none_or(acceptable) {
             errors.push(format!("{prefix} value is invalid"));
         }
         return Ok(());
     }
     if state.condition_type.is_empty() {
         errors.push(format!("{prefix} condition type can't be blank"));
-    } else if state.condition_type != "compound" && !FILTER_KEYS.contains(&state.condition_type.as_str()) {
-        errors.push(format!("{prefix} condition type is not included in the list"));
+    } else if state.condition_type != "compound"
+        && !FILTER_KEYS.contains(&state.condition_type.as_str())
+    {
+        errors.push(format!(
+            "{prefix} condition type is not included in the list"
+        ));
     }
     if operator.is_empty() {
         errors.push(format!("{prefix} operator can't be blank"));
@@ -378,16 +406,21 @@ async fn condition_errors(
     if !compound && !VALUELESS_OPERATORS.contains(&operator) && value.trim().is_empty() {
         errors.push(format!("{prefix} value can't be blank"));
     }
-    if operator == "matches_regex" && state.probe_regex && !value.trim().is_empty() {
-        if let Some(error) = safe_regex::error_for(db, value).await? {
-            errors.push(format!("{prefix} value {}", regex_message(error)));
-        }
+    if operator == "matches_regex"
+        && state.probe_regex
+        && !value.trim().is_empty()
+        && let Some(error) = safe_regex::error_for(db, value).await?
+    {
+        errors.push(format!("{prefix} value {}", regex_message(error)));
     }
     Ok(())
 }
 
 fn regex_message(error: PatternError) -> String {
-    let key = format!("activerecord.errors.models.rule/condition.attributes.value.regex_{}", error.locale_key());
+    let key = format!(
+        "activerecord.errors.models.rule/condition.attributes.value.regex_{}",
+        error.locale_key()
+    );
     if error == PatternError::TooLong {
         kernel::i18n::t_with(&key, &[("count", &safe_regex::MAX_LENGTH)])
     } else {
@@ -441,10 +474,10 @@ async fn validate(
     group_errors: Vec<String>,
 ) -> sqlx::Result<Vec<String>> {
     let mut errors = group_errors;
-    if let Some(name) = &merged.name {
-        if !acceptable(name) {
-            errors.push("Name is invalid".to_string());
-        }
+    if let Some(name) = &merged.name
+        && !acceptable(name)
+    {
+        errors.push("Name is invalid".to_string());
     }
     if !acceptable(&merged.resource_type) {
         errors.push("Resource type is invalid".to_string());
@@ -481,7 +514,11 @@ async fn validate(
         } else if !ACTION_KEYS.contains(&action.action_type.as_str()) {
             errors.push("Actions action type is not included in the list".to_string());
         }
-        if action.value.as_deref().is_some_and(|value| !acceptable(value)) {
+        if action
+            .value
+            .as_deref()
+            .is_some_and(|value| !acceptable(value))
+        {
             errors.push("Actions value is invalid".to_string());
         }
         if options.check_merchants
@@ -493,7 +530,11 @@ async fn validate(
             errors.push("Actions value is invalid".to_string());
         }
     }
-    let types: Vec<&str> = merged.actions.iter().map(|action| action.action_type.as_str()).collect();
+    let types: Vec<&str> = merged
+        .actions
+        .iter()
+        .map(|action| action.action_type.as_str())
+        .collect();
     let mut unique = types.clone();
     unique.sort_unstable();
     unique.dedup();
@@ -629,12 +670,14 @@ pub async fn save_rule(
         GroupChoice::Unchanged => previous_group,
         GroupChoice::Ungrouped => None,
         GroupChoice::Existing(id) => Some(*id),
-        GroupChoice::New(name) => match groups::find_or_create_named(&mut tx, family_id, name).await {
-            Ok(group) => Some(group.id),
-            Err(GroupError::Invalid(messages)) => return Err(SaveError::Invalid(messages)),
-            Err(GroupError::NotFound) => return Err(SaveError::NotFound),
-            Err(GroupError::Db(error)) => return Err(error.into()),
-        },
+        GroupChoice::New(name) => {
+            match groups::find_or_create_named(&mut tx, family_id, name).await {
+                Ok(group) => Some(group.id),
+                Err(GroupError::Invalid(messages)) => return Err(SaveError::Invalid(messages)),
+                Err(GroupError::NotFound) => return Err(SaveError::NotFound),
+                Err(GroupError::Db(error)) => return Err(error.into()),
+            }
+        }
     };
     let group_changed = group_id != previous_group;
     // The family's position lock is taken before the rule's row is written, in the order every
@@ -893,7 +936,14 @@ pub async fn set_active(db: &Db, rule: Rule, active: bool) -> sqlx::Result<bool>
             })
             .collect(),
     };
-    let errors = validate(db, def.rule.family_id, &merged, SaveOptions::default(), Vec::new()).await?;
+    let errors = validate(
+        db,
+        def.rule.family_id,
+        &merged,
+        SaveOptions::default(),
+        Vec::new(),
+    )
+    .await?;
     if !errors.is_empty() {
         return Ok(false);
     }

@@ -85,7 +85,9 @@ fn base_query(
         qb.push(" AND entries.date >= ").push_bind(date);
     }
     if let Some(ids) = within {
-        qb.push(" AND transactions.id = ANY(").push_bind(ids.to_vec()).push(")");
+        qb.push(" AND transactions.id = ANY(")
+            .push_bind(ids.to_vec())
+            .push(")");
     }
     qb
 }

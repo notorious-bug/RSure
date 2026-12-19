@@ -17,7 +17,10 @@ pub async fn replace_merchant_references(
     if from.is_empty() {
         return Ok(());
     }
-    let from: Vec<String> = from.iter().map(|id| id.to_string().to_lowercase()).collect();
+    let from: Vec<String> = from
+        .iter()
+        .map(|id| id.to_string().to_lowercase())
+        .collect();
     let now = Utc::now().naive_utc();
     sqlx::query(
         "UPDATE rule_conditions SET value = $3, updated_at = $4 \

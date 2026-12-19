@@ -197,11 +197,8 @@ impl SignedIn {
         let cookie = set_cookie.split(';').next().unwrap_or_default().to_string();
         let token = csrf::token(&state.config.secret_key_base, session.id);
         SignedIn {
-            router: kernel::auth::protect(
-                ui::context::layer(feat_rules::routes(), &state),
-                &state,
-            )
-            .with_state(state.clone()),
+            router: kernel::auth::protect(ui::context::layer(feat_rules::routes(), &state), &state)
+                .with_state(state.clone()),
             db,
             state,
             cookie,
@@ -573,19 +570,23 @@ pub async fn create_tag(db: &Db, family_id: Uuid, name: &str) -> Uuid {
 }
 
 pub async fn entry_name(db: &Db, transaction_id: Uuid) -> String {
-    sqlx::query_scalar("SELECT name FROM entries WHERE entryable_type = 'Transaction' AND entryable_id = $1")
-        .bind(transaction_id)
-        .fetch_one(db)
-        .await
-        .expect("entry found")
+    sqlx::query_scalar(
+        "SELECT name FROM entries WHERE entryable_type = 'Transaction' AND entryable_id = $1",
+    )
+    .bind(transaction_id)
+    .fetch_one(db)
+    .await
+    .expect("entry found")
 }
 
 pub async fn entry_notes(db: &Db, transaction_id: Uuid) -> Option<String> {
-    sqlx::query_scalar("SELECT notes FROM entries WHERE entryable_type = 'Transaction' AND entryable_id = $1")
-        .bind(transaction_id)
-        .fetch_one(db)
-        .await
-        .expect("entry found")
+    sqlx::query_scalar(
+        "SELECT notes FROM entries WHERE entryable_type = 'Transaction' AND entryable_id = $1",
+    )
+    .bind(transaction_id)
+    .fetch_one(db)
+    .await
+    .expect("entry found")
 }
 
 pub async fn tag_ids(db: &Db, transaction_id: Uuid) -> Vec<Uuid> {
@@ -641,7 +642,9 @@ pub async fn matching_names(
         ..Default::default()
     };
     let rule = save_rule(db, family_id, &input).await;
-    let def = feat_rules::model::load_def(db, rule).await.expect("rule loaded");
+    let def = feat_rules::model::load_def(db, rule)
+        .await
+        .expect("rule loaded");
     let ids = feat_rules::matching::matching_ids(db, &def, None)
         .await
         .expect("conditions match");
@@ -682,7 +685,10 @@ pub async fn create_rule(
 ) -> feat_rules::model::Rule {
     let mut actions = Vec::new();
     if let Some(category) = spec.category {
-        actions.push(action("set_transaction_category", Some(&category.to_string())));
+        actions.push(action(
+            "set_transaction_category",
+            Some(&category.to_string()),
+        ));
     }
     if !spec.tags.is_empty() {
         let ids: Vec<String> = spec.tags.iter().map(Uuid::to_string).collect();

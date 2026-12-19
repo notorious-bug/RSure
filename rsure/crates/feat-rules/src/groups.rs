@@ -44,7 +44,9 @@ pub fn name_errors(name: &str, taken: &[String]) -> Vec<String> {
     if name.is_empty() {
         errors.push("Name can't be blank".to_string());
     } else if name.chars().count() > NAME_MAX {
-        errors.push(format!("Name is too long (maximum is {NAME_MAX} characters)"));
+        errors.push(format!(
+            "Name is too long (maximum is {NAME_MAX} characters)"
+        ));
     }
     if taken.iter().any(|other| other == name) {
         errors.push("Name has already been taken".to_string());
@@ -124,12 +126,13 @@ pub async fn rename(
     name: &str,
 ) -> Result<RuleGroup, GroupError> {
     let mut tx = db.begin().await?;
-    let exists: Option<Uuid> =
-        sqlx::query_scalar("SELECT id FROM rule_groups WHERE id = $1 AND family_id = $2 FOR UPDATE")
-            .bind(id)
-            .bind(family_id)
-            .fetch_optional(&mut *tx)
-            .await?;
+    let exists: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM rule_groups WHERE id = $1 AND family_id = $2 FOR UPDATE",
+    )
+    .bind(id)
+    .bind(family_id)
+    .fetch_optional(&mut *tx)
+    .await?;
     if exists.is_none() {
         return Err(GroupError::NotFound);
     }
@@ -153,11 +156,13 @@ pub async fn rename(
 /// The rules stay where they are, now without a group (`has_many :rules, dependent: :nullify`).
 pub async fn destroy(db: &Db, family_id: Uuid, id: Uuid) -> Result<(), GroupError> {
     let mut tx = db.begin().await?;
-    sqlx::query("UPDATE rules SET rule_group_id = NULL WHERE rule_group_id = $1 AND family_id = $2")
-        .bind(id)
-        .bind(family_id)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "UPDATE rules SET rule_group_id = NULL WHERE rule_group_id = $1 AND family_id = $2",
+    )
+    .bind(id)
+    .bind(family_id)
+    .execute(&mut *tx)
+    .await?;
     let deleted = sqlx::query("DELETE FROM rule_groups WHERE id = $1 AND family_id = $2")
         .bind(id)
         .bind(family_id)

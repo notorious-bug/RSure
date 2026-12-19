@@ -23,9 +23,10 @@ pub fn register(registry: &mut jobs::Registry) {
     registry.register(APPLY_RULES_JOB, |state: AppState, args: Value| async move {
         apply_rules(&state, &args).await
     });
-    registry.register(APPLY_ALL_RULES_JOB, |state: AppState, args: Value| async move {
-        apply_all_rules(&state, &args).await
-    });
+    registry.register(
+        APPLY_ALL_RULES_JOB,
+        |state: AppState, args: Value| async move { apply_all_rules(&state, &args).await },
+    );
     registry.register(RULE_JOB, |state: AppState, args: Value| async move {
         apply_rule(&state, &args).await
     });
@@ -68,7 +69,11 @@ async fn apply_rules(state: &AppState, args: &Value) -> anyhow::Result<()> {
             .bind(family_id)
             .fetch_all(&state.db)
             .await?;
-    let mut runner = Runner::new(family_id, ids, execution_type(args, ExecutionType::Scheduled));
+    let mut runner = Runner::new(
+        family_id,
+        ids,
+        execution_type(args, ExecutionType::Scheduled),
+    );
     finish(runner.run(&state.db).await.map(|_| ())).await
 }
 
@@ -96,7 +101,11 @@ async fn apply_rule(state: &AppState, args: &Value) -> anyhow::Result<()> {
     else {
         return Ok(());
     };
-    let mut runner = Runner::new(family_id, [rule_id], execution_type(args, ExecutionType::Manual));
+    let mut runner = Runner::new(
+        family_id,
+        [rule_id],
+        execution_type(args, ExecutionType::Manual),
+    );
     if args
         .get("ignore_attribute_locks")
         .and_then(Value::as_bool)
@@ -134,8 +143,8 @@ async fn apply_immediate_rules(state: &AppState, args: &Value) -> anyhow::Result
     if rule_ids.is_empty() {
         return Ok(());
     }
-    let mut runner =
-        Runner::new(family_id, rule_ids, ExecutionType::Immediate).for_transactions(transaction_ids);
+    let mut runner = Runner::new(family_id, rule_ids, ExecutionType::Immediate)
+        .for_transactions(transaction_ids);
     finish(runner.run(&state.db).await.map(|_| ())).await
 }
 
@@ -162,7 +171,11 @@ pub async fn enqueue_apply_all(db: &Db, family_id: Uuid) -> sqlx::Result<()> {
 }
 
 /// `rule.apply_later(ignore_attribute_locks:)` ("Apply rule").
-pub async fn enqueue_rule(db: &Db, rule_id: Uuid, ignore_attribute_locks: bool) -> sqlx::Result<()> {
+pub async fn enqueue_rule(
+    db: &Db,
+    rule_id: Uuid,
+    ignore_attribute_locks: bool,
+) -> sqlx::Result<()> {
     jobs::enqueue(
         db,
         RULE_JOB,
