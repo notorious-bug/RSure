@@ -147,15 +147,107 @@ impl ExchangeRateProvider for FakeRates {
     }
 }
 
-/// A securities provider that knows no securities: prices and details are never found. Used where a
-/// test needs a configured provider, not its answers.
+/// One call to a securities provider, with the window of a price call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecurityCall {
+    pub method: &'static str,
+    pub symbol: String,
+    pub exchange_operating_mic: Option<String>,
+    pub start: Option<NaiveDate>,
+    pub end: Option<NaiveDate>,
+}
+
+/// A securities provider with canned prices and names per symbol. Symbols it has no answer for are
+/// not found, and every call is recorded, so a test asserts what the import asked for the way Sure's
+/// Mocha expectations do.
 pub struct FakeSecurities {
     pub max_history: Option<i64>,
+    prices: Mutex<HashMap<String, Vec<Price>>>,
+    price_errors: Mutex<HashMap<String, ProviderError>>,
+    names: Mutex<HashMap<String, String>>,
+    calls: Mutex<Vec<SecurityCall>>,
 }
 
 impl FakeSecurities {
     pub fn new(max_history: Option<i64>) -> Arc<Self> {
-        Arc::new(Self { max_history })
+        Arc::new(Self {
+            max_history,
+            prices: Mutex::new(HashMap::new()),
+            price_errors: Mutex::new(HashMap::new()),
+            names: Mutex::new(HashMap::new()),
+            calls: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// Canned USD closing prices for a symbol, answered for dates in the requested range.
+    pub fn answer_prices(&self, symbol: &str, prices: &[(NaiveDate, Decimal)]) {
+        let prices = prices
+            .iter()
+            .map(|(date, price)| Price {
+                symbol: symbol.to_string(),
+                date: *date,
+                price: *price,
+                currency: "USD".to_string(),
+                exchange_operating_mic: None,
+            })
+            .collect();
+        self.prices
+            .lock()
+            .unwrap()
+            .insert(symbol.to_string(), prices);
+    }
+
+    /// The price calls for a symbol fail with `kind` and `message`.
+    pub fn fail_prices(&self, symbol: &str, kind: ErrorKind, message: &str) {
+        self.price_errors.lock().unwrap().insert(
+            symbol.to_string(),
+            ProviderError::new("yahoo_finance", kind, message),
+        );
+    }
+
+    /// The details of a symbol: its name, as `fetch_security_info` returns it.
+    pub fn answer_name(&self, symbol: &str, name: &str) {
+        self.names
+            .lock()
+            .unwrap()
+            .insert(symbol.to_string(), name.to_string());
+    }
+
+    pub fn calls(&self) -> Vec<SecurityCall> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    /// The `fetch_security_prices` calls, in order.
+    pub fn price_calls(&self) -> Vec<SecurityCall> {
+        self.calls()
+            .into_iter()
+            .filter(|call| call.method == "fetch_security_prices")
+            .collect()
+    }
+
+    /// The `fetch_security_info` calls, in order.
+    pub fn info_calls(&self) -> Vec<SecurityCall> {
+        self.calls()
+            .into_iter()
+            .filter(|call| call.method == "fetch_security_info")
+            .collect()
+    }
+
+    fn record(
+        &self,
+        method: &'static str,
+        symbol: &str,
+        mic: Option<&str>,
+        start: Option<NaiveDate>,
+        end: Option<NaiveDate>,
+    ) {
+        self.calls.lock().unwrap().push(SecurityCall {
+            method,
+            symbol: symbol.to_string(),
+            exchange_operating_mic: mic.map(str::to_string),
+            start,
+            end,
+        });
     }
 }
 
@@ -177,40 +269,81 @@ impl SecurityProvider for FakeSecurities {
     async fn fetch_security_info(
         &self,
         symbol: &str,
-        _exchange_operating_mic: Option<&str>,
+        exchange_operating_mic: Option<&str>,
     ) -> ProviderResult<SecurityInfo> {
-        Err(ProviderError::new(
-            self.name(),
-            ErrorKind::NotFound,
-            format!("no info for {symbol}"),
-        ))
+        self.record(
+            "fetch_security_info",
+            symbol,
+            exchange_operating_mic,
+            None,
+            None,
+        );
+        let name = self.names.lock().unwrap().get(symbol).cloned();
+        match name {
+            Some(name) => Ok(SecurityInfo {
+                symbol: symbol.to_string(),
+                name: Some(name),
+                exchange_operating_mic: exchange_operating_mic.map(str::to_string),
+                ..Default::default()
+            }),
+            None => Err(ProviderError::new(
+                self.name(),
+                ErrorKind::NotFound,
+                format!("no info for {symbol}"),
+            )),
+        }
     }
 
     async fn fetch_security_price(
         &self,
         symbol: &str,
-        _exchange_operating_mic: Option<&str>,
-        _date: NaiveDate,
+        exchange_operating_mic: Option<&str>,
+        date: NaiveDate,
     ) -> ProviderResult<Price> {
-        Err(ProviderError::new(
-            self.name(),
-            ErrorKind::NotFound,
-            format!("no price for {symbol}"),
-        ))
+        self.record(
+            "fetch_security_price",
+            symbol,
+            exchange_operating_mic,
+            Some(date),
+            Some(date),
+        );
+        self.fetch_security_prices(symbol, exchange_operating_mic, date, date)
+            .await?
+            .into_iter()
+            .next()
+            .ok_or_else(|| ProviderError::new(self.name(), ErrorKind::NotFound, "no price"))
     }
 
     async fn fetch_security_prices(
         &self,
         symbol: &str,
-        _exchange_operating_mic: Option<&str>,
-        _start_date: NaiveDate,
-        _end_date: NaiveDate,
+        exchange_operating_mic: Option<&str>,
+        start_date: NaiveDate,
+        end_date: NaiveDate,
     ) -> ProviderResult<Vec<Price>> {
-        Err(ProviderError::new(
-            self.name(),
-            ErrorKind::NotFound,
-            format!("no prices for {symbol}"),
-        ))
+        self.record(
+            "fetch_security_prices",
+            symbol,
+            exchange_operating_mic,
+            Some(start_date),
+            Some(end_date),
+        );
+        if let Some(error) = self.price_errors.lock().unwrap().get(symbol) {
+            return Err(error.clone());
+        }
+        Ok(self
+            .prices
+            .lock()
+            .unwrap()
+            .get(symbol)
+            .map(|prices| {
+                prices
+                    .iter()
+                    .filter(|price| price.date >= start_date && price.date <= end_date)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default())
     }
 
     fn max_history_days(&self) -> Option<i64> {

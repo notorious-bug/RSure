@@ -421,12 +421,15 @@ async fn passes_only_the_rates_it_newly_stored_to_the_balance_refresh() {
 
 /// Sure: test/models/exchange_rate/importer_test.rb: "a refresh that cannot be queued is logged and the import completes"
 ///
-/// Partial port: the balance refresh is a stub in this crate, so only the import's half is
-/// asserted here: the rates are stored and the import returns. The logging of a failed queue
-/// belongs to `ExchangeRate::BalanceRefresh`.
+/// The queue is made unavailable by renaming its table in this test's own database, so the
+/// balance refresh's enqueue fails and is logged; the rates are still stored.
 #[tokio::test]
 async fn a_refresh_that_cannot_be_queued_is_logged_and_the_import_completes() {
     let db = test_db().await;
+    sqlx::query("ALTER TABLE rsure_jobs RENAME TO rsure_jobs_unavailable")
+        .execute(&*db)
+        .await
+        .unwrap();
     let fake = FakeRates::new("frankfurter");
     fake.answer(
         "USD",
@@ -434,7 +437,9 @@ async fn a_refresh_that_cannot_be_queued_is_logged_and_the_import_completes() {
         ok(vec![rate(today(), "USD", "EUR", dec!(1.4))]),
     );
 
+    let before = count_debug_entries(&db, "exchange_rates").await;
     import(&db, &fake, "USD", "EUR", today(), today(), true).await;
+    assert_eq!(count_debug_entries(&db, "exchange_rates").await - before, 1);
 
     let exists: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM exchange_rates
@@ -445,6 +450,14 @@ async fn a_refresh_that_cannot_be_queued_is_logged_and_the_import_completes() {
     .await
     .unwrap();
     assert!(exists);
+}
+
+async fn count_debug_entries(db: &Db, category: &str) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM debug_log_entries WHERE category = $1")
+        .bind(category)
+        .fetch_one(db)
+        .await
+        .unwrap()
 }
 
 /// Sure: test/models/exchange_rate/importer_test.rb: "no provider calls when all rates exist"

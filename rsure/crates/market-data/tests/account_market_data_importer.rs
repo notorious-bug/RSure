@@ -1,20 +1,38 @@
 //! `Account::MarketDataImporter`, ported from `test/models/account/market_data_importer_test.rb`.
 //!
-//! Providers are fakes. Security assertions check the windows the importer requests, since
-//! `prices::provided` is still a stub. Each test imports its own currency pairs: the import lock and
-//! the miss cache are process-wide.
+//! Providers are fakes (`support::FakeSecurities` records the calls). Each test imports its own
+//! currency pairs: the import lock and the miss cache are process-wide.
 
 #[path = "market_data_support/mod.rs"]
 mod support;
 
-use chrono::Duration;
+use chrono::{Duration, NaiveDate};
 use kernel::test_support::test_db;
 use market_data::importer::{AccountMarketDataImporter, end_date, today};
 use market_data::prices::import_windows::Window;
+use market_data::prices::importer::PROVISIONAL_LOOKBACK_DAYS;
 use market_data::provider::ErrorKind;
 use rust_decimal_macros::dec;
-use support::{FakeRates, FakeSecurities, days_ago, providers, rate, stored_rates};
+use support::{
+    FakeRates, FakeSecurities, SecurityCall, count, days_ago, price, providers, rate, stored_rates,
+};
 use uuid::Uuid;
+
+/// One `fetch_security_prices` call for `symbol` on XNAS with the given window.
+fn price_call(symbol: &str, start: NaiveDate, end: NaiveDate) -> SecurityCall {
+    SecurityCall {
+        method: "fetch_security_prices",
+        symbol: symbol.to_string(),
+        exchange_operating_mic: Some("XNAS".to_string()),
+        start: Some(start),
+        end: Some(end),
+    }
+}
+
+/// The buffer `Security::Price::Importer` adds before the first day a security needs.
+fn price_buffer() -> Duration {
+    Duration::days(PROVISIONAL_LOOKBACK_DAYS)
+}
 
 async fn importer(db: &kernel::db::Db, account_id: Uuid) -> AccountMarketDataImporter {
     AccountMarketDataImporter::load(db, account_id)
@@ -207,8 +225,6 @@ async fn does_not_fetch_exchange_rates_for_security_prices_in_the_account_curren
 }
 
 /// Sure: test/models/account/market_data_importer_test.rb: "syncs security prices for securities traded by the account"
-///
-/// Asserts the window; the fetch itself (from seven days before the trade) is asserted once `prices::provided` lands.
 #[tokio::test]
 async fn syncs_security_prices_for_securities_traded_by_the_account() {
     let db = test_db().await;
@@ -227,12 +243,31 @@ async fn syncs_security_prices_for_securities_traded_by_the_account() {
     )
     .await;
 
+    let fake = FakeSecurities::new(None);
+    fake.answer_prices("AAPL", &[(trade_date, dec!(100))]);
+    fake.answer_name("AAPL", "Apple");
+    importer(&db, account)
+        .await
+        .import_all(&db, &providers(None, vec![fake.clone()]))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        fake.price_calls(),
+        vec![price_call("AAPL", trade_date - price_buffer(), end_date())]
+    );
+    let stored: i64 = count(
+        &db,
+        &format!("SELECT count(*) FROM security_prices WHERE security_id = '{security}' AND date = '{trade_date}'"),
+    )
+    .await;
+    assert_eq!(stored, 1);
+    // A trade with no holding row is open: its window runs to today.
     let windows = importer(&db, account)
         .await
         .price_windows(&db)
         .await
         .unwrap();
-    // A trade with no holding row is open: its window runs to today.
     assert_eq!(
         windows.get(&security),
         Some(&Window {
@@ -320,8 +355,8 @@ async fn caps_a_sold_security_at_its_closing_trade_despite_later_zero_holdings()
 
 /// Sure: test/models/account/market_data_importer_test.rb: "a closed account stays quiet after another account extends the shared prices"
 ///
-/// Asserts the closed account's window, which ends at the sale. That no price is fetched for it is
-/// asserted once `prices::provided` lands.
+/// The closed account's window ends at the sale. The shared prices already cover it, so no price
+/// is fetched for it.
 #[tokio::test]
 async fn a_closed_account_stays_quiet_after_another_account_extends_the_shared_prices() {
     let db = test_db().await;
@@ -355,6 +390,23 @@ async fn a_closed_account_stays_quiet_after_another_account_extends_the_shared_p
     .await;
     support::holding(&db, closed, security, today(), dec!(0), dec!(0), "USD").await;
     support::holding(&db, open, security, today(), dec!(1), dec!(120), "USD").await;
+
+    // The open account's last sync carried the shared prices past the sale, up to yesterday.
+    // Today's price is still missing: only the open account needs it.
+    let mut date = buy_date - price_buffer();
+    while date < today() {
+        price(&db, security, date, dec!(100), "USD").await;
+        date += Duration::days(1);
+    }
+
+    let fake = FakeSecurities::new(None);
+    fake.answer_name("SHARED", "Shared");
+    importer(&db, closed)
+        .await
+        .import_all(&db, &providers(None, vec![fake.clone()]))
+        .await
+        .unwrap();
+    assert!(fake.price_calls().is_empty());
 
     let windows = importer(&db, closed)
         .await
@@ -434,12 +486,24 @@ async fn fetches_prices_through_today_when_a_sold_security_is_repurchased_before
             end_date: today()
         })
     );
+
+    let fake = FakeSecurities::new(None);
+    fake.answer_name("AAPL", "Apple");
+    importer(&db, account)
+        .await
+        .import_all(&db, &providers(None, vec![fake.clone()]))
+        .await
+        .unwrap();
+    assert_eq!(
+        fake.price_calls(),
+        vec![price_call("AAPL", original_buy - price_buffer(), today())]
+    );
 }
 
 /// Sure: test/models/account/market_data_importer_test.rb: "skips price fetching for offline securities"
 ///
-/// Asserts that both securities have windows, the offline one included (windows do not depend on
-/// `offline`). That the offline one is not fetched is asserted once `prices::provided` lands.
+/// Both securities have windows, the offline one included: windows do not depend on `offline`.
+/// Only the online one is fetched.
 #[tokio::test]
 async fn skips_price_fetching_for_offline_securities() {
     let db = test_db().await;
@@ -447,26 +511,24 @@ async fn skips_price_fetching_for_offline_securities() {
     let account = support::account(&db, family, "Brokerage", "USD", "Investment").await;
     let online = support::security(&db, "ONLN", "XNAS", false).await;
     let offline = support::security(&db, "OFF", "XNAS", true).await;
-    support::trade(
-        &db,
-        account,
-        online,
-        days_ago(10),
-        dec!(1),
-        dec!(100),
-        "USD",
-    )
-    .await;
-    support::trade(
-        &db,
-        account,
-        offline,
-        days_ago(10),
-        dec!(1),
-        dec!(100),
-        "USD",
-    )
-    .await;
+    let trade_date = days_ago(10);
+    support::trade(&db, account, online, trade_date, dec!(1), dec!(100), "USD").await;
+    support::trade(&db, account, offline, trade_date, dec!(1), dec!(100), "USD").await;
+
+    let fake = FakeSecurities::new(None);
+    fake.answer_prices("ONLN", &[(trade_date, dec!(100))]);
+    fake.answer_prices("OFF", &[(trade_date, dec!(100))]);
+    fake.answer_name("ONLN", "Online");
+    fake.answer_name("OFF", "Offline");
+    importer(&db, account)
+        .await
+        .import_all(&db, &providers(None, vec![fake.clone()]))
+        .await
+        .unwrap();
+
+    let calls = fake.price_calls();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].symbol, "ONLN");
 
     let windows = importer(&db, account)
         .await
@@ -479,8 +541,8 @@ async fn skips_price_fetching_for_offline_securities() {
 
 /// Sure: test/models/account/market_data_importer_test.rb: "handles provider error response gracefully for security prices"
 ///
-/// The import completes without raising. Stays meaningful once `prices::provided` lands: a
-/// provider error must still leave no price rows.
+/// The import completes without raising, the provider is asked for the window once, and a
+/// provider error leaves no price rows.
 #[tokio::test]
 async fn handles_provider_error_response_gracefully_for_security_prices() {
     let db = test_db().await;
@@ -498,15 +560,25 @@ async fn handles_provider_error_response_gracefully_for_security_prices() {
         "USD",
     )
     .await;
-    let providers = providers(None, vec![FakeSecurities::new(None)]);
 
+    let fake = FakeSecurities::new(None);
+    fake.fail_prices("INVALID", ErrorKind::NotFound, "Invalid symbol");
+    fake.answer_name("INVALID", "Invalid Co");
     importer(&db, account)
         .await
-        .import_all(&db, &providers)
+        .import_all(&db, &providers(None, vec![fake.clone()]))
         .await
         .unwrap();
 
-    let rows: i64 = support::count(&db, "SELECT count(*) FROM security_prices").await;
+    assert_eq!(
+        fake.price_calls(),
+        vec![price_call(
+            "INVALID",
+            trade_date - price_buffer(),
+            end_date()
+        )]
+    );
+    let rows: i64 = count(&db, "SELECT count(*) FROM security_prices").await;
     assert_eq!(rows, 0);
 }
 

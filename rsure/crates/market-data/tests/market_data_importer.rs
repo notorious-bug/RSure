@@ -1,8 +1,6 @@
 //! `MarketDataImporter`, ported from `test/models/market_data_importer_test.rb`.
 //!
-//! Providers are fakes (`support::FakeRates`, `support::FakeSecurities`). Security price tests assert
-//! the windows the importer requests: the price importer itself is still a stub, so no price rows
-//! or provider price calls can be asserted yet.
+//! Providers are fakes (`support::FakeRates`, `support::FakeSecurities`), which record their calls.
 
 #[path = "market_data_support/mod.rs"]
 mod support;
@@ -13,8 +11,13 @@ use market_data::importer::{
     MarketDataImporter, Mode, SNAPSHOT_DAYS, default_start_date, end_date,
 };
 use market_data::prices::import_windows::Window;
+use market_data::prices::importer::PROVISIONAL_LOOKBACK_DAYS;
+use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
-use support::{FakeRates, FakeSecurities, days_ago, providers, rate, stored_rates};
+use support::{
+    FakeRates, FakeSecurities, SecurityCall, count, days_ago, price, providers, rate, stored_rates,
+};
+use uuid::Uuid;
 
 // Each test imports its own currency pairs: the import lock and the miss cache are process-wide, so
 // two tests importing one pair from the same start date would skip each other.
@@ -103,9 +106,39 @@ async fn syncs_foreign_entry_currencies_against_the_family_currency_as_well_as_t
     assert_eq!(fake.calls_for("AUD", "USD").len(), 1);
 }
 
+/// The buffer `Security::Price::Importer` adds before the first day a security needs.
+fn price_buffer() -> Duration {
+    Duration::days(PROVISIONAL_LOOKBACK_DAYS)
+}
+
+/// One `fetch_security_prices` call for `symbol` on XNAS with the given window.
+fn price_call(symbol: &str, start: chrono::NaiveDate, end: chrono::NaiveDate) -> SecurityCall {
+    SecurityCall {
+        method: "fetch_security_prices",
+        symbol: symbol.to_string(),
+        exchange_operating_mic: Some("XNAS".to_string()),
+        start: Some(start),
+        end: Some(end),
+    }
+}
+
+async fn security_id(db: &kernel::db::Db, ticker: &str) -> Uuid {
+    sqlx::query_scalar("SELECT id FROM securities WHERE ticker = $1")
+        .bind(ticker)
+        .fetch_one(db)
+        .await
+        .unwrap()
+}
+
+async fn security_name(db: &kernel::db::Db, ticker: &str) -> Option<String> {
+    sqlx::query_scalar("SELECT name FROM securities WHERE ticker = $1")
+        .bind(ticker)
+        .fetch_one(db)
+        .await
+        .unwrap()
+}
+
 /// Sure: test/models/market_data_importer_test.rb: "syncs security prices"
-///
-/// Asserts the window requested for the security; the fetch itself is asserted once `prices::provided` lands.
 #[tokio::test]
 async fn syncs_security_prices() {
     let db = test_db().await;
@@ -133,38 +166,64 @@ async fn syncs_security_prices() {
     )
     .await;
 
-    let windows = MarketDataImporter::new(Mode::Snapshot, false)
-        .required_security_price_windows(&db)
+    let fake = FakeSecurities::new(None);
+    fake.answer_prices("AAPL", &[(default_start_date(), dec!(100))]);
+    fake.answer_name("AAPL", "Apple");
+    let providers = providers(None, vec![fake.clone()]);
+
+    MarketDataImporter::new(Mode::Snapshot, false)
+        .import_security_prices(&db, &providers)
         .await
         .unwrap();
+
     assert_eq!(
-        windows.get(&security),
-        Some(&Window {
-            start_date: days_ago(40),
-            end_date: end_date()
-        })
+        fake.price_calls(),
+        vec![price_call(
+            "AAPL",
+            default_start_date() - price_buffer(),
+            end_date()
+        )]
     );
+    assert_eq!(
+        count(
+            &db,
+            &format!(
+                "SELECT count(*) FROM security_prices WHERE security_id = '{security}' AND date = '{}'",
+                default_start_date()
+            )
+        )
+        .await,
+        1
+    );
+    assert_eq!(security_name(&db, "AAPL").await.as_deref(), Some("Apple"));
 }
 
 /// Sure: test/models/market_data_importer_test.rb: "fetches no prices for online securities without holdings or trades"
-///
-/// Asserts that no window is requested for the unused security. The details call and the absence of a
-/// price fetch are asserted once `prices::provided` lands.
 #[tokio::test]
 async fn fetches_no_prices_for_online_securities_without_holdings_or_trades() {
     let db = test_db().await;
-    let security = support::security(&db, "UNUSED", "XNAS", false).await;
-    let providers = providers(None, vec![FakeSecurities::new(None)]);
+    support::security(&db, "UNUSED", "XNAS", false).await;
+    let fake = FakeSecurities::new(None);
+    fake.answer_name("UNUSED", "Unused");
+    let providers = providers(None, vec![fake.clone()]);
 
     MarketDataImporter::new(Mode::Full, false)
         .import_security_prices(&db, &providers)
         .await
         .unwrap();
+
+    assert!(fake.price_calls().is_empty());
+    assert_eq!(fake.info_calls().len(), 1);
+    assert_eq!(fake.info_calls()[0].symbol, "UNUSED");
+    assert_eq!(
+        security_name(&db, "UNUSED").await.as_deref(),
+        Some("Unused")
+    );
     let windows = MarketDataImporter::new(Mode::Full, false)
         .required_security_price_windows(&db)
         .await
         .unwrap();
-    assert!(!windows.contains_key(&security));
+    assert!(!windows.contains_key(&security_id(&db, "UNUSED").await));
 }
 
 /// Sure: test/models/market_data_importer_test.rb: "stops the global price range at a sale despite zero holdings through today"
@@ -209,6 +268,18 @@ async fn stops_the_global_price_range_at_a_sale_despite_zero_holdings_through_to
     )
     .await;
 
+    let fake = FakeSecurities::new(None);
+    fake.answer_name("HIST", "Historic");
+    let providers = providers(None, vec![fake.clone()]);
+    MarketDataImporter::new(Mode::Full, false)
+        .import_security_prices(&db, &providers)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        fake.price_calls(),
+        vec![price_call("HIST", buy_date - price_buffer(), sell_date)]
+    );
     let windows = MarketDataImporter::new(Mode::Full, false)
         .required_security_price_windows(&db)
         .await
@@ -223,9 +294,6 @@ async fn stops_the_global_price_range_at_a_sale_despite_zero_holdings_through_to
 }
 
 /// Sure: test/models/market_data_importer_test.rb: "does not refetch a complete sold position on later daily imports"
-///
-/// Asserts the window of the sold position. That the prices already stored are not fetched again is the
-/// price importer's behaviour, which is ported and tested with it.
 #[tokio::test]
 async fn does_not_refetch_a_complete_sold_position_on_later_daily_imports() {
     let db = test_db().await;
@@ -265,24 +333,26 @@ async fn does_not_refetch_a_complete_sold_position_on_later_daily_imports() {
         "USD",
     )
     .await;
+    let mut date = buy_date;
+    while date <= sell_date {
+        price(&db, security, date, dec!(100), "USD").await;
+        date += Duration::days(1);
+    }
 
-    let windows = MarketDataImporter::new(Mode::Full, false)
-        .required_security_price_windows(&db)
-        .await
-        .unwrap();
-    assert_eq!(
-        windows.get(&security),
-        Some(&Window {
-            start_date: buy_date,
-            end_date: sell_date
-        })
-    );
+    let fake = FakeSecurities::new(None);
+    fake.answer_name("CLOSED", "Closed");
+    let providers = providers(None, vec![fake.clone()]);
+    for _ in 0..2 {
+        MarketDataImporter::new(Mode::Full, false)
+            .import_security_prices(&db, &providers)
+            .await
+            .unwrap();
+    }
+
+    assert!(fake.price_calls().is_empty());
 }
 
 /// Sure: test/models/market_data_importer_test.rb: "snapshot cache clearing skips a position closed before the snapshot"
-///
-/// Asserts that the closed position ends before the snapshot range, which is the condition the snapshot
-/// import skips it on. The skip itself is observable through provider calls once `prices::provided` lands.
 #[tokio::test]
 async fn snapshot_cache_clearing_skips_a_position_closed_before_the_snapshot() {
     let db = test_db().await;
@@ -321,6 +391,15 @@ async fn snapshot_cache_clearing_skips_a_position_closed_before_the_snapshot() {
     )
     .await;
 
+    let fake = FakeSecurities::new(None);
+    fake.answer_name("OLD", "Old");
+    let providers = providers(None, vec![fake.clone()]);
+    MarketDataImporter::new(Mode::Snapshot, true)
+        .import_security_prices(&db, &providers)
+        .await
+        .unwrap();
+
+    assert!(fake.price_calls().is_empty());
     let windows = MarketDataImporter::new(Mode::Snapshot, true)
         .required_security_price_windows(&db)
         .await
@@ -346,23 +425,23 @@ async fn keeps_a_shared_security_current_while_another_account_holds_it() {
     support::holding(&db, sold, security, end_date(), dec!(0), dec!(110), "USD").await;
     support::holding(&db, open, security, end_date(), dec!(1), dec!(120), "USD").await;
 
-    let windows = MarketDataImporter::new(Mode::Full, false)
-        .required_security_price_windows(&db)
+    let fake = FakeSecurities::new(None);
+    fake.answer_name("SHARED", "Shared");
+    let providers = providers(None, vec![fake.clone()]);
+    MarketDataImporter::new(Mode::Full, false)
+        .import_security_prices(&db, &providers)
         .await
         .unwrap();
+
     assert_eq!(
-        windows.get(&security),
-        Some(&Window {
-            start_date: first_buy,
-            end_date: end_date()
-        })
+        fake.price_calls(),
+        vec![price_call("SHARED", first_buy - price_buffer(), end_date())]
     );
 }
 
 /// Sure: test/models/market_data_importer_test.rb: "imports security prices under the keyless fallback"
 ///
-/// Only the configured keyless provider is given; asserts the window and that the import completes.
-/// The provider calls are asserted once `prices::provided` lands.
+/// Only the configured keyless provider is given, so it stands in for the unconfigured one.
 #[tokio::test]
 async fn imports_security_prices_under_the_keyless_fallback() {
     let db = test_db().await;
@@ -389,15 +468,32 @@ async fn imports_security_prices_under_the_keyless_fallback() {
         "USD",
     )
     .await;
-    let providers = providers(None, vec![FakeSecurities::new(None)]);
 
+    let fake = FakeSecurities::new(None);
+    fake.answer_prices("AAPL", &[(default_start_date(), dec!(100))]);
+    fake.answer_name("AAPL", "Apple");
+    let providers = providers(None, vec![fake.clone()]);
     MarketDataImporter::new(Mode::Snapshot, false)
         .import_security_prices(&db, &providers)
         .await
         .unwrap();
-    let windows = MarketDataImporter::new(Mode::Snapshot, false)
-        .required_security_price_windows(&db)
-        .await
-        .unwrap();
-    assert!(windows.contains_key(&security));
+
+    assert_eq!(
+        fake.price_calls(),
+        vec![price_call(
+            "AAPL",
+            default_start_date() - price_buffer(),
+            end_date()
+        )]
+    );
+    let stored: Vec<(chrono::NaiveDate, Decimal)> = sqlx::query_as(
+        "SELECT date, price FROM security_prices WHERE security_id = $1 ORDER BY date",
+    )
+    .bind(security)
+    .fetch_all(&*db)
+    .await
+    .unwrap();
+    // The provider priced the first day; the importer carries it forward over the rest of the range.
+    assert_eq!(stored.first(), Some(&(default_start_date(), dec!(100))));
+    assert_eq!(stored.last().map(|(date, _)| *date), Some(end_date()));
 }

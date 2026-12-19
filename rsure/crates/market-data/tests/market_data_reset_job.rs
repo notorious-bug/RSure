@@ -208,7 +208,7 @@ async fn keeps_offline_securities_balances_and_holdings() {
 /// Sure: test/jobs/market_data_reset_job_test.rb: "still imports exchange rates and syncs every account when the price import fails"
 ///
 /// The exchange-rate import fails here, through a trigger on the rate insert. The price step is
-/// failed the same way once `prices::provided` stores prices; see the ignored test below.
+/// failed the same way in the test below.
 #[tokio::test]
 async fn still_syncs_every_account_when_an_import_fails() {
     let db = test_db().await;
@@ -250,9 +250,60 @@ async fn still_syncs_every_account_when_an_import_fails() {
 }
 
 /// Sure: test/jobs/market_data_reset_job_test.rb: "still imports exchange rates and syncs every account when the price import fails"
+///
+/// The price import fails on its first stored price, through a trigger on the price insert for the
+/// scenario's security. The exchange rates still import and the account is still synced.
 #[tokio::test]
-#[ignore = "needs prices::provided (task F): a price import failure can only be produced once prices are stored"]
-async fn still_imports_exchange_rates_and_syncs_every_account_when_the_price_import_fails() {}
+async fn still_imports_exchange_rates_and_syncs_every_account_when_the_price_import_fails() {
+    let db = test_db().await;
+    let scenario = scenario(&db, "ISK").await;
+    sqlx::query(
+        "CREATE FUNCTION rsure_test_fail_prices() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN RAISE EXCEPTION 'provider down'; END $$",
+    )
+    .execute(&*db)
+    .await
+    .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE TRIGGER rsure_test_fail_prices BEFORE INSERT ON security_prices \
+         FOR EACH ROW WHEN (NEW.security_id = '{}') EXECUTE FUNCTION rsure_test_fail_prices()",
+        scenario.security
+    )))
+    .execute(&*db)
+    .await
+    .unwrap();
+
+    let rates = FakeRates::new();
+    rates.answer("ISK", "USD", vec![(days_ago(20), dec!(0.007))]);
+    let securities = FakeSecurities::new(None);
+    securities.answer_prices(
+        "AAPL",
+        &[(days_ago(20), dec!(200)), (days_ago(730), dec!(150))],
+    );
+    securities.answer_name("AAPL", "Apple");
+    let providers = providers(Some(rates.clone()), vec![securities]);
+
+    let before = support::count(
+        &db,
+        "SELECT count(*) FROM debug_log_entries WHERE source = 'MarketDataResetJob' AND level = 'error'",
+    )
+    .await;
+    perform_reset(&db, &providers).await.unwrap();
+
+    assert_eq!(
+        support::count(
+            &db,
+            "SELECT count(*) FROM debug_log_entries WHERE source = 'MarketDataResetJob' AND level = 'error'",
+        )
+        .await,
+        before + 1
+    );
+    assert!(
+        !rates.calls_for("ISK", "USD").is_empty(),
+        "the rates still import"
+    );
+    assert_eq!(sync_jobs(&db).await, 1);
+}
 
 /// Sure: test/jobs/market_data_reset_job_test.rb: "enqueue_once queues one reset until it has run"
 #[tokio::test]

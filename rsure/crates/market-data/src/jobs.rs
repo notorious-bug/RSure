@@ -22,7 +22,9 @@ use crate::importer::{
 };
 use crate::prices::import_windows::Window;
 use crate::provider::Providers;
+use crate::resolver::PLACEHOLDER_SETTLEMENT_JOB;
 use crate::scheduler;
+use crate::securities_merger;
 
 /// `MarketDataResetJob`'s job name.
 pub const RESET_JOB: &str = "market_data_reset";
@@ -61,6 +63,9 @@ pub fn register(registry: &mut Registry) {
         |state, _args| async move { reset_job(&state).await },
     );
     register_security_health_check(registry);
+    registry.register(PLACEHOLDER_SETTLEMENT_JOB, |state, args| async move {
+        securities_merger::settle_placeholder(&state.db, &args).await
+    });
 
     registry.cron(
         CronEntry::new(

@@ -1,19 +1,51 @@
 //! Port of `test/controllers/securities_controller_test.rb` (WS-24, WS-30). Each test names the Sure
-//! test it follows. The combobox searches the securities providers, which these tests do not reach:
-//! a blank query is answered before any provider is asked, so no test here touches a provider host.
+//! test it follows. The combobox searches the securities provider, which is the binary's fake
+//! (`trade_web_support::keyed`); a blank query is answered before any provider is asked.
 
 mod trade_web_support;
 
 use axum::http::{StatusCode, header};
+use market_data::provider::SecurityMatch;
+use trade_web_support::keyed::{install, shared};
 use trade_web_support::{SignedIn, body, status};
 
 /// Sure: test/controllers/securities_controller_test.rb: "index shows the ISIN of a search result when the provider returns one"
-/// Needs a provider's search result with an ISIN, and the web layer builds its providers from the
-/// settings, so no test can stand a fake in for the provider here. The ISIN markup is the
-/// `_combobox_security` partial's; `search_provider`'s ISIN handling is covered in market-data.
-#[ignore = "the provider search cannot be faked through the web layer, which builds its providers from the settings"]
+///
 #[tokio::test]
-async fn index_shows_the_isin_of_a_search_result_when_the_provider_returns_one() {}
+async fn index_shows_the_isin_of_a_search_result_when_the_provider_returns_one() {
+    install();
+    shared().answer_search(
+        "gold",
+        vec![
+            SecurityMatch {
+                symbol: "SGLD".to_string(),
+                name: Some("Invesco Physical Gold".to_string()),
+                logo_url: None,
+                exchange_operating_mic: Some("XLON".to_string()),
+                country_code: Some("GB".to_string()),
+                currency: None,
+                isin: Some("IE00B579F325".to_string()),
+            },
+            SecurityMatch {
+                symbol: "PHYM".to_string(),
+                name: Some("Another fund".to_string()),
+                logo_url: None,
+                exchange_operating_mic: Some("XLON".to_string()),
+                country_code: Some("GB".to_string()),
+                currency: None,
+                isin: None,
+            },
+        ],
+    );
+    let app = SignedIn::admin().await;
+
+    let response = app.get("/securities?q=gold&for_id=combo").await;
+
+    assert_eq!(status(&response), StatusCode::OK);
+    let html = body(response).await;
+    assert_eq!(html.matches("IE00B579F325").count(), 1, "{html}");
+    assert!(html.contains("Another fund"), "{html}");
+}
 
 /// Sure: test/controllers/securities_controller_test.rb (the search without a query): a blank search
 /// streams the combobox's empty listbox, as `Security.search_provider` returns nothing for a blank

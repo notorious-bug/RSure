@@ -497,3 +497,16 @@ pub fn override_providers(providers: Providers) {
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(providers);
 }
+
+/// Like [`override_providers`], but leaves an override that is already set in place. Test support
+/// modules use it, so a test binary that installs its own fakes first is not overwritten by the
+/// default.
+#[doc(hidden)]
+pub fn override_providers_if_unset(providers: Providers) {
+    let mut slot = override_slot()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if slot.is_none() {
+        *slot = Some(providers);
+    }
+}

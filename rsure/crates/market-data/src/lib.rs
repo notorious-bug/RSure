@@ -24,6 +24,7 @@ pub mod providers;
 pub mod resolver;
 pub mod scheduler;
 pub mod search;
+pub mod securities_merger;
 pub mod web;
 
 use kernel::AppState;

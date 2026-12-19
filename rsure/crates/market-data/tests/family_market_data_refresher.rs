@@ -10,8 +10,9 @@ use kernel::db::Db;
 use kernel::test_support::test_db;
 use market_data::importer::{FamilyMarketDataRefresher, today};
 use market_data::prices::import_windows::Window;
+use market_data::provider::ErrorKind;
 use rust_decimal_macros::dec;
-use support::{FakeRates, providers, rate};
+use support::{FakeRates, FakeSecurities, providers, rate};
 use uuid::Uuid;
 
 async fn family_error_entries(db: &Db, family_id: Uuid) -> i64 {
@@ -87,8 +88,35 @@ async fn downloads_the_prices_of_a_security_held_in_several_accounts_once_overwr
 
 /// Sure: test/models/family/market_data_refresher_test.rb: "logs a price refresh the provider reports as failed"
 #[tokio::test]
-#[ignore = "needs prices::provided (task F): the price importer's provider error is still a stub"]
-async fn logs_a_price_refresh_the_provider_reports_as_failed() {}
+async fn logs_a_price_refresh_the_provider_reports_as_failed() {
+    let db = test_db().await;
+    let family = support::family(&db, Some("USD")).await;
+    let security = support::security(&db, "RFSH", "XNAS", false).await;
+    let account = support::account(&db, family, "Brokerage", "USD", "Investment").await;
+    support::holding(&db, account, security, today(), dec!(1), dec!(100), "USD").await;
+
+    let fake = FakeSecurities::new(None);
+    fake.fail_prices("RFSH", ErrorKind::RateLimit, "Rate limit exceeded");
+    fake.answer_name("RFSH", "Refresh");
+    let providers = providers(None, vec![fake.clone()]);
+
+    let before = family_error_entries(&db, family).await;
+    FamilyMarketDataRefresher::new(family)
+        .refresh(&db, &providers)
+        .await
+        .unwrap();
+
+    assert_eq!(family_error_entries(&db, family).await, before + 1);
+    let message: String = sqlx::query_scalar(
+        "SELECT message FROM debug_log_entries WHERE family_id = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(family)
+    .fetch_one(&*db)
+    .await
+    .unwrap();
+    assert!(message.contains("Rate limit exceeded"), "{message}");
+    assert_eq!(fake.price_calls().len(), 1);
+}
 
 /// Sure: test/models/family/market_data_refresher_test.rb: "logs a pair that fails and goes on with the others"
 ///

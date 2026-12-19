@@ -2,6 +2,9 @@
 //! routes, and the `assert_select` checks as CSS queries over the response body.
 #![allow(dead_code)]
 
+#[path = "keyed.rs"]
+pub mod keyed;
+
 use std::sync::Mutex;
 
 use axum::Router;
@@ -65,8 +68,11 @@ impl App {
 
     fn over(db: TestDb, pool: Option<Db>) -> Self {
         kernel::i18n::ensure_loaded();
-        // Handlers build their providers from the settings; none may reach a real provider.
-        market_data::provider::override_providers(market_data::provider::Providers::default());
+        // Handlers build their providers from the settings; none may reach a real provider. A binary's
+        // own fake, installed before the app is built, is kept.
+        market_data::provider::override_providers_if_unset(
+            market_data::provider::Providers::default(),
+        );
         let state = test_support::app_state(pool.as_ref().unwrap_or(&db));
         let router = ui::context::layer(feat_investments::routes(), &state).layer(
             axum::middleware::from_fn_with_state(state.clone(), kernel::localize::localize),

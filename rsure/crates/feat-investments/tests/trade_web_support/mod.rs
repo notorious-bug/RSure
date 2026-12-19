@@ -1,6 +1,9 @@
 //! The signed-in test client and SQL helpers for the trade, investment and security page tests.
 #![allow(dead_code)]
 
+#[path = "../web_support/keyed.rs"]
+pub mod keyed;
+
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
@@ -115,8 +118,11 @@ impl SignedIn {
     /// Signed in as `family_admin`, the user of Sure's `TradesControllerTest`.
     pub async fn admin() -> Self {
         let db = fixture_db().await;
-        // Handlers build their providers from the settings; none may reach a real provider.
-        market_data::provider::override_providers(market_data::provider::Providers::default());
+        // Handlers build their providers from the settings; none may reach a real provider. A binary's
+        // own fake, installed before the app is built, is kept.
+        market_data::provider::override_providers_if_unset(
+            market_data::provider::Providers::default(),
+        );
         let state = test_support::app_state(&db);
         let session = Session::create(
             &db,
