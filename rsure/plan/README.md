@@ -25,7 +25,7 @@ Source of truth for behaviour: the Ruby app at the root of this repository, whic
 | Data entry | Manual only, one user, one household |
 | Migration | Start from a copy of your Sure database (dump and restore) so you can switch over and verify the numbers; go back to Sure at any time |
 
-Everything else (CSV import, rules, splits, attachments, goals, crypto, household members, mobile API, 2FA, SSO, AI, integrations) is in [BACKLOG.md](BACKLOG.md).
+Everything else is planned in [v2](v2/README.md) (accounts, security, planning, rules) and [v3](v3/README.md) (platform, integrations, import/export). The full list (CSV import, rules, splits, attachments, goals, crypto, household members, mobile API, 2FA, SSO, AI, integrations) is in [BACKLOG.md](BACKLOG.md).
 
 ## Fixed decisions
 
