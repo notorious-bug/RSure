@@ -37,6 +37,7 @@ feat-budgets.workspace = true
 feat-recurring.workspace = true
 feat-investments.workspace = true
 feat-loans.workspace = true
+feat-rules.workspace = true
 market-data.workspace = true
 provider-core.workspace = true
 feat-ibkr.workspace = true

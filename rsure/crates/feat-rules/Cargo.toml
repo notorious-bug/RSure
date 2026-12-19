@@ -1,0 +1,32 @@
+[package]
+name = "feat-rules"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+kernel.workspace = true
+ui.workspace = true
+feat-taxonomy.workspace = true
+feat-transfers.workspace = true
+anyhow.workspace = true
+axum.workspace = true
+axum-extra.workspace = true
+chrono.workspace = true
+md-5.workspace = true
+rust_decimal.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+scraper.workspace = true
+tokio.workspace = true
+tower.workspace = true
+
+[lints]
+workspace = true
