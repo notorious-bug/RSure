@@ -489,3 +489,249 @@ pub async fn ordered_names(db: &Db, family_id: Uuid) -> Vec<String> {
     .await
     .expect("rules read")
 }
+
+/// What a test's transaction is made of.
+#[derive(Clone, Debug)]
+pub struct Tx<'a> {
+    pub name: &'a str,
+    pub amount: i64,
+    pub date: NaiveDate,
+    pub source: Option<&'a str>,
+    pub notes: Option<&'a str>,
+    pub extra: Option<serde_json::Value>,
+}
+
+impl<'a> Tx<'a> {
+    pub fn named(name: &'a str) -> Self {
+        Tx {
+            name,
+            amount: 10,
+            date: now().date(),
+            source: None,
+            notes: None,
+            extra: None,
+        }
+    }
+}
+
+/// Inserts a transaction with its entry; returns `(transaction_id, entry_id)`.
+pub async fn create_tx(db: &Db, account_id: Uuid, tx: Tx<'_>) -> (Uuid, Uuid) {
+    let transaction_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO transactions (extra, created_at, updated_at) \
+         VALUES (COALESCE($1, '{}'::jsonb), (now() AT TIME ZONE 'utc'), (now() AT TIME ZONE 'utc')) RETURNING id",
+    )
+    .bind(&tx.extra)
+    .fetch_one(db)
+    .await
+    .expect("transaction inserted");
+    let entry_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO entries (account_id, amount, currency, date, name, notes, source, entryable_type, \
+         entryable_id, created_at, updated_at) \
+         VALUES ($1, $2, 'USD', $3, $4, $5, $6, 'Transaction', $7, \
+         (now() AT TIME ZONE 'utc'), (now() AT TIME ZONE 'utc')) RETURNING id",
+    )
+    .bind(account_id)
+    .bind(Decimal::from(tx.amount))
+    .bind(tx.date)
+    .bind(tx.name)
+    .bind(tx.notes)
+    .bind(tx.source)
+    .bind(transaction_id)
+    .fetch_one(db)
+    .await
+    .expect("entry inserted");
+    (transaction_id, entry_id)
+}
+
+/// A plain transaction named `name`.
+pub async fn create_transaction(db: &Db, account_id: Uuid, name: &str) -> Uuid {
+    create_tx(db, account_id, Tx::named(name)).await.0
+}
+
+pub async fn create_category(db: &Db, family_id: Uuid, name: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO categories (family_id, name, created_at, updated_at) \
+         VALUES ($1, $2, (now() AT TIME ZONE 'utc'), (now() AT TIME ZONE 'utc')) RETURNING id",
+    )
+    .bind(family_id)
+    .bind(name)
+    .fetch_one(db)
+    .await
+    .expect("category inserted")
+}
+
+pub async fn create_tag(db: &Db, family_id: Uuid, name: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO tags (family_id, name, created_at, updated_at) \
+         VALUES ($1, $2, (now() AT TIME ZONE 'utc'), (now() AT TIME ZONE 'utc')) RETURNING id",
+    )
+    .bind(family_id)
+    .bind(name)
+    .fetch_one(db)
+    .await
+    .expect("tag inserted")
+}
+
+pub async fn entry_name(db: &Db, transaction_id: Uuid) -> String {
+    sqlx::query_scalar("SELECT name FROM entries WHERE entryable_type = 'Transaction' AND entryable_id = $1")
+        .bind(transaction_id)
+        .fetch_one(db)
+        .await
+        .expect("entry found")
+}
+
+pub async fn entry_notes(db: &Db, transaction_id: Uuid) -> Option<String> {
+    sqlx::query_scalar("SELECT notes FROM entries WHERE entryable_type = 'Transaction' AND entryable_id = $1")
+        .bind(transaction_id)
+        .fetch_one(db)
+        .await
+        .expect("entry found")
+}
+
+pub async fn tag_ids(db: &Db, transaction_id: Uuid) -> Vec<Uuid> {
+    let mut ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT tag_id FROM taggings WHERE taggable_type = 'Transaction' AND taggable_id = $1",
+    )
+    .bind(transaction_id)
+    .fetch_all(db)
+    .await
+    .expect("taggings read");
+    ids.sort();
+    ids
+}
+
+/// `transaction.lock_attr!(attribute)`.
+pub async fn lock_transaction_attribute(db: &Db, transaction_id: Uuid, attribute: &str) {
+    sqlx::query(
+        "UPDATE transactions SET locked_attributes = COALESCE(locked_attributes, '{}'::jsonb) \
+         || jsonb_build_object($2::text, to_char(now(), 'YYYY-MM-DD\"T\"HH24:MI:SS')) WHERE id = $1",
+    )
+    .bind(transaction_id)
+    .bind(attribute)
+    .execute(db)
+    .await
+    .expect("attribute locked");
+}
+
+/// `transaction.entry.lock_attr!(attribute)`.
+pub async fn lock_entry_attribute(db: &Db, transaction_id: Uuid, attribute: &str) {
+    sqlx::query(
+        "UPDATE entries SET locked_attributes = COALESCE(locked_attributes, '{}'::jsonb) \
+         || jsonb_build_object($2::text, to_char(now(), 'YYYY-MM-DD\"T\"HH24:MI:SS')) \
+         WHERE entryable_type = 'Transaction' AND entryable_id = $1",
+    )
+    .bind(transaction_id)
+    .bind(attribute)
+    .execute(db)
+    .await
+    .expect("attribute locked");
+}
+
+/// The names of the transactions of `account_id` that `conditions` match, sorted.
+pub async fn matching_names(
+    db: &Db,
+    family_id: Uuid,
+    account_id: Uuid,
+    conditions: Vec<feat_rules::save::ConditionInput>,
+) -> Vec<String> {
+    let input = feat_rules::save::RuleInput {
+        resource_type: Some("transaction".into()),
+        conditions,
+        actions: vec![action("exclude_transaction", None)],
+        ..Default::default()
+    };
+    let rule = save_rule(db, family_id, &input).await;
+    let def = feat_rules::model::load_def(db, rule).await.expect("rule loaded");
+    let ids = feat_rules::matching::matching_ids(db, &def, None)
+        .await
+        .expect("conditions match");
+    let mut names: Vec<String> = sqlx::query_scalar(
+        "SELECT e.name FROM entries e WHERE e.entryable_type = 'Transaction' \
+         AND e.entryable_id = ANY($1) AND e.account_id = $2",
+    )
+    .bind(&ids)
+    .bind(account_id)
+    .fetch_all(db)
+    .await
+    .expect("names read");
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// What `create_rule` of Sure's runner test builds, in one value.
+#[derive(Clone, Default)]
+pub struct RuleSpec {
+    pub category: Option<Uuid>,
+    pub tags: Vec<Uuid>,
+    pub name: Option<String>,
+    pub notes: Option<String>,
+    pub append_notes: Option<String>,
+    pub stop_processing: bool,
+    pub inactive: bool,
+    pub effective_date: Option<NaiveDate>,
+}
+
+/// A rule named `name` that matches transaction names containing `matching`.
+pub async fn create_rule(
+    db: &Db,
+    family_id: Uuid,
+    name: &str,
+    matching: &str,
+    spec: RuleSpec,
+) -> feat_rules::model::Rule {
+    let mut actions = Vec::new();
+    if let Some(category) = spec.category {
+        actions.push(action("set_transaction_category", Some(&category.to_string())));
+    }
+    if !spec.tags.is_empty() {
+        let ids: Vec<String> = spec.tags.iter().map(Uuid::to_string).collect();
+        actions.push(action("set_transaction_tags", Some(&ids.join(","))));
+    }
+    if let Some(value) = &spec.name {
+        actions.push(action("set_transaction_name", Some(value)));
+    }
+    if let Some(value) = &spec.notes {
+        actions.push(action("set_transaction_notes", Some(value)));
+    }
+    if let Some(value) = &spec.append_notes {
+        actions.push(action("append_transaction_notes", Some(value)));
+    }
+    let input = feat_rules::save::RuleInput {
+        name: Some(name.to_string()),
+        resource_type: Some("transaction".into()),
+        active: Some(!spec.inactive),
+        stop_processing: Some(spec.stop_processing),
+        effective_date: Some(spec.effective_date),
+        conditions: vec![condition("transaction_name", "like", Some(matching))],
+        actions,
+        ..Default::default()
+    };
+    save_rule(db, family_id, &input).await
+}
+
+/// The family's active rules in run order, run as the nightly sync runs them.
+pub async fn run_active_rules(db: &Db, family_id: Uuid) -> Vec<feat_rules::model::RuleRun> {
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM rules WHERE family_id = $1 AND active = TRUE ORDER BY position, created_at, id",
+    )
+    .bind(family_id)
+    .fetch_all(db)
+    .await
+    .expect("rule ids");
+    feat_rules::runner::Runner::new(family_id, ids, feat_rules::runner::ExecutionType::Scheduled)
+        .run(db)
+        .await
+        .expect("rules ran")
+}
+
+/// The category a transaction has, by name.
+pub async fn category_name(db: &Db, transaction_id: Uuid) -> Option<String> {
+    sqlx::query_scalar(
+        "SELECT c.name FROM transactions t LEFT JOIN categories c ON c.id = t.category_id WHERE t.id = $1",
+    )
+    .bind(transaction_id)
+    .fetch_one(db)
+    .await
+    .expect("transaction found")
+}
