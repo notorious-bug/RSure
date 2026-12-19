@@ -261,7 +261,7 @@ Every area of Sure, in or out of v1. Sure paths are relative to the repository r
 
 | Feature | Sure | RSure | Status |
 |---|---|---|---|
-| Rules, rule groups, conditions, actions, rule runs | `rules`, `rule_groups` | — | 📋 |
+| Rules, rule groups, conditions, actions, rule runs | `rules`, `rule_groups` | `feat-rules` | ✅ WS-48 (AI, split, email and notification actions stay inert; parity check `ws48` open) |
 | Weekly clean-up chats | `weekly_cleanup` | — | ⛔ AI |
 
 ### Integrations

@@ -33,6 +33,7 @@ macro_rules! for_each_crate {
         $m!(feat_recurring);
         $m!(feat_investments);
         $m!(feat_loans);
+        $m!(feat_rules);
         $m!(market_data);
         $m!(provider_core);
         $m!(feat_ibkr);

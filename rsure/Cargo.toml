@@ -26,6 +26,7 @@ feat-budgets = { path = "crates/feat-budgets" }
 feat-recurring = { path = "crates/feat-recurring" }
 feat-investments = { path = "crates/feat-investments" }
 feat-loans = { path = "crates/feat-loans" }
+feat-rules = { path = "crates/feat-rules" }
 market-data = { path = "crates/market-data" }
 provider-core = { path = "crates/provider-core" }
 feat-ibkr = { path = "crates/feat-ibkr" }
@@ -47,6 +48,7 @@ clap = { version = "4", features = ["derive", "env"] }
 flate2 = "1"
 futures = "0.3"
 hmac = "0.13"
+md-5 = "0.11"
 http-body-util = "0.1"
 lettre = { version = "0.11", default-features = false, features = ["builder", "hostname", "smtp-transport", "tokio1", "tokio1-rustls", "ring", "webpki-roots"] }
 insta = "1"
