@@ -20,15 +20,6 @@
       ],
       "trades": [
         {
-          "fee": "1.1000",
-          "date": "2026-05-05",
-          "price": "155.0000000000",
-          "amount": "-153.9000",
-          "ticker": "AAPL",
-          "currency": "USD",
-          "quantity": "-1.000000000000000000"
-        },
-        {
           "fee": "1.2500",
           "date": "2026-05-01",
           "price": "140.0000000000",
@@ -36,6 +27,15 @@
           "ticker": "AAPL",
           "currency": "USD",
           "quantity": "2.000000000000000000"
+        },
+        {
+          "fee": "1.1000",
+          "date": "2026-05-05",
+          "price": "155.0000000000",
+          "amount": "-153.9000",
+          "ticker": "AAPL",
+          "currency": "USD",
+          "quantity": "-1.000000000000000000"
         }
       ],
       "balance": "3351.0000",
@@ -120,6 +120,15 @@
       "holdings": [
         {
           "date": "2026-05-08",
+          "price": "98.5000",
+          "value": "9850.0000",
+          "ticker": "BOND:SURCO 3 1/2 06/15/30:900003",
+          "currency": "EUR",
+          "quantity": "100.000000000000000000",
+          "cost_basis": "97.2500"
+        },
+        {
+          "date": "2026-05-08",
           "price": "100.0000",
           "value": "2000.0000",
           "ticker": "SURETST",
@@ -135,15 +144,6 @@
           "currency": "EUR",
           "quantity": "12.500000000000000000",
           "cost_basis": "180.0000"
-        },
-        {
-          "date": "2026-05-08",
-          "price": "98.5000",
-          "value": "9850.0000",
-          "ticker": "BOND:SURCO 3 1/2 06/15/30:900003",
-          "currency": "EUR",
-          "quantity": "100.000000000000000000",
-          "cost_basis": "97.2500"
         }
       ],
       "cash_balance": "1000.0000",

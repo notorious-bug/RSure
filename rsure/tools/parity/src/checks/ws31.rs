@@ -1,5 +1,5 @@
 //! Compare the two independent imports of the bundled Flex statements.
-//! ws31.sql orders records by their complete contents and emits fixed-scale NUMERIC as text.
+//! ws31.sql orders records by typed columns and emits fixed-scale NUMERIC as text.
 use std::{collections::BTreeMap, path::Path};
 
 use anyhow::{Context, Result, ensure};
