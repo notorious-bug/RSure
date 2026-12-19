@@ -42,4 +42,5 @@ pub fn register_hooks(hooks: &mut kernel::hooks::Hooks) {
     hooks.add_balance_override(|state, request| async move {
         syncer::apply_balance_override(&state, request).await
     });
+    hooks.add_provider_cards(web::provider_cards);
 }

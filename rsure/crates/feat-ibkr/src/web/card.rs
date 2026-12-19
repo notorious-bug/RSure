@@ -1,8 +1,7 @@
 //! `ibkr_items/_ibkr_item`: one IBKR connection on the accounts page, with its sync state, the
 //! setup and delete actions, and the accounts it feeds.
 //!
-//! The accounts page does not yet reserve a slot for provider cards, so nothing in this crate mounts
-//! the card. `render_card` is ready for that slot.
+//! The accounts page shows the cards through the kernel's provider-card hook ([`provider_cards`]).
 
 use askama::Template;
 use chrono::NaiveDateTime;
@@ -165,4 +164,49 @@ fn time_ago(at: NaiveDateTime) -> String {
         60..=1439 => format!("{} hours", minutes / 60),
         _ => format!("{} days", minutes / 1440),
     }
+}
+
+/// The family's connection cards for the accounts page (the `@ibkr_items` block of
+/// `accounts/index`): every connection not flagged for deletion, each with the accounts it feeds.
+///
+/// # Errors
+///
+/// Returns the database error when a read fails.
+pub async fn provider_cards(
+    state: kernel::AppState,
+    context: kernel::hooks::FamilyContext,
+) -> anyhow::Result<Vec<kernel::hooks::ProviderCard>> {
+    let mut conn = state.db.acquire().await?;
+    let items = item::ordered(&mut conn, context.family_id).await?;
+    drop(conn);
+
+    let mut cards = Vec::new();
+    for item in items
+        .into_iter()
+        .filter(|item| item.scheduled_for_deletion != Some(true))
+    {
+        let mut conn = state.db.acquire().await?;
+        let account_ids = item::accounts(&mut conn, item.id)
+            .await?
+            .into_iter()
+            .map(|account| account.id)
+            .collect();
+        drop(conn);
+        let rendered = render_card(
+            &state.db,
+            context.family_id,
+            item.id,
+            kernel::hooks::PROVIDER_CARD_ACCOUNTS,
+        )
+        .await
+        .map_err(|error| error.0)?;
+        if let Some(html) = rendered {
+            cards.push(kernel::hooks::ProviderCard {
+                created_at: item.created_at,
+                account_ids,
+                html,
+            });
+        }
+    }
+    Ok(cards)
 }

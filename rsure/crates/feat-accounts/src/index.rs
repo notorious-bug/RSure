@@ -9,6 +9,7 @@ use axum::http::HeaderMap;
 use axum::response::{Html as HtmlResponse, IntoResponse, Response};
 use kernel::AppState;
 use kernel::auth::CurrentUser;
+use kernel::hooks::{FamilyContext, PROVIDER_CARD_ACCOUNTS, ProviderCard};
 use kernel::models::AccountableType;
 use kernel::money::Money;
 use ui::ds::controls::Tooltip;
@@ -98,8 +99,9 @@ pub async fn index(
         .unwrap_or(saved);
     let mut rows = accounts::listable_for_family(&state.db, current.family.id).await?;
     account_order::sort(&mut rows, order, &manual);
+    let cards = provider_cards(&state, current.family.id).await;
     let title = t("accounts.index.accounts");
-    let body = index_body(&rows, order);
+    let body = index_body(&rows, order, &cards);
     Ok(page(&state, &current, "/accounts", &title, body).await)
 }
 
@@ -126,12 +128,51 @@ fn order_bar(current: AccountOrder) -> String {
     )
 }
 
-fn index_body(rows: &[AccountSummary], order: AccountOrder) -> Html {
+/// The provider connections' cards, oldest first. A provider whose cards fail to render is logged
+/// and left out, so the page still lists the accounts.
+async fn provider_cards(state: &AppState, family_id: uuid::Uuid) -> Vec<ProviderCard> {
+    let mut cards = Vec::new();
+    for result in state
+        .hooks
+        .render_provider_cards(state, FamilyContext { family_id })
+        .await
+    {
+        match result {
+            Ok(rendered) => cards.extend(rendered),
+            Err(error) => tracing::error!("a provider card failed to render: {error:#}"),
+        }
+    }
+    cards.sort_by_key(|card| card.created_at);
+    cards
+}
+
+fn index_body(rows: &[AccountSummary], order: AccountOrder, cards: &[ProviderCard]) -> Html {
+    // An account a provider card lists is shown in that card, not among the others.
+    let in_cards: std::collections::HashSet<uuid::Uuid> = cards
+        .iter()
+        .flat_map(|card| card.account_ids.iter().copied())
+        .collect();
+    let card_html: String = cards
+        .iter()
+        .map(|card| {
+            let accounts: Vec<&AccountSummary> = card
+                .account_ids
+                .iter()
+                .filter_map(|id| rows.iter().find(|row| row.id == *id))
+                .collect();
+            card.html
+                .replace(PROVIDER_CARD_ACCOUNTS, &account_groups(&accounts))
+        })
+        .collect();
+    let rows: Vec<&AccountSummary> = rows
+        .iter()
+        .filter(|row| !in_cards.contains(&row.id))
+        .collect();
     let add = format!(
         "<a class=\"text-primary\" href=\"/accounts/new\">{}</a>",
         escape(&t("accounts.index.new_account"))
     );
-    if rows.is_empty() {
+    if rows.is_empty() && cards.is_empty() {
         return Html::raw(format!(
             "<div class=\"flex flex-col items-center gap-2 py-10\"><h2 class=\"text-primary\">{}</h2>\
              <p class=\"text-secondary\">{}</p>{add}</div>",
@@ -143,12 +184,21 @@ fn index_body(rows: &[AccountSummary], order: AccountOrder) -> Html {
         "<div class=\"flex justify-end\">{add}</div>{}",
         order_bar(order)
     );
+    html.push_str(&account_groups(&rows));
+    html.push_str(&card_html);
+    Html::raw(html)
+}
+
+/// Sure's `accounts/index/_account_groups`: assets, then debts.
+fn account_groups(rows: &[&AccountSummary]) -> String {
+    let mut html = String::new();
     for (classification, heading) in [
         ("asset", "accounts.sidebar.tabs.assets"),
         ("liability", "accounts.sidebar.tabs.debts"),
     ] {
         let group: Vec<&AccountSummary> = rows
             .iter()
+            .copied()
             .filter(|account| account.classification == classification)
             .collect();
         if group.is_empty() {
@@ -174,7 +224,7 @@ fn index_body(rows: &[AccountSummary], order: AccountOrder) -> Html {
         }
         html.push_str("</div></div>");
     }
-    Html::raw(html)
+    html
 }
 
 /// The group's balances summed per currency, each formatted and joined, as Sure's

@@ -22,7 +22,7 @@ use kernel::auth::CurrentUser;
 use kernel::auth::flash::Flash;
 use kernel::models::Role;
 
-pub use card::{ConnectionCard, render_card};
+pub use card::{ConnectionCard, provider_cards, render_card};
 
 /// The page the Providers panel lives on, and the page a deleted connection returns to.
 pub const PROVIDERS_PATH: &str = "/settings/providers";

@@ -308,6 +308,24 @@ pub struct BalanceOverrideRequest {
 
 type BalanceOverride = Handler<BalanceOverrideRequest>;
 
+/// Where a provider card wants the accounts page to put the accounts it feeds (Sure's
+/// `accounts/index/account_groups` inside the card).
+pub const PROVIDER_CARD_ACCOUNTS: &str = "<!--provider-card-accounts-->";
+
+/// One provider connection on the accounts page. The page lists `account_ids` inside the card, at
+/// [`PROVIDER_CARD_ACCOUNTS`] in `html`, rather than among the manual accounts.
+#[derive(Debug, Clone)]
+pub struct ProviderCard {
+    /// Cards are shown oldest connection first.
+    pub created_at: chrono::NaiveDateTime,
+    pub account_ids: Vec<Uuid>,
+    pub html: String,
+}
+
+type ProviderCardsRenderer = Arc<
+    dyn Fn(AppState, FamilyContext) -> BoxFuture<anyhow::Result<Vec<ProviderCard>>> + Send + Sync,
+>;
+
 /// Everything feature crates register through `register_hooks`.
 #[derive(Default)]
 pub struct Hooks {
@@ -324,6 +342,7 @@ pub struct Hooks {
     account_chart_bodies: HashMap<AccountableType, ChartBodyRenderer>,
     provider_items: Vec<ProviderItemSyncer>,
     balance_overrides: Vec<BalanceOverride>,
+    provider_cards: Vec<ProviderCardsRenderer>,
 }
 
 fn handler<E, F, Fut>(f: F) -> Handler<E>
@@ -642,6 +661,30 @@ impl Hooks {
         self.provider_items
             .iter()
             .find(|item| item.kind.syncable_type == syncable_type)
+    }
+
+    /// Adds a provider's connection cards to the accounts page.
+    pub fn add_provider_cards<F, Fut>(&mut self, render: F)
+    where
+        F: Fn(AppState, FamilyContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = anyhow::Result<Vec<ProviderCard>>> + Send + 'static,
+    {
+        self.provider_cards
+            .push(Arc::new(move |s, c| Box::pin(render(s, c))));
+    }
+
+    /// Every registered provider's cards for the family, in registration order; one result per
+    /// provider, so a failing one leaves the others.
+    pub async fn render_provider_cards(
+        &self,
+        state: &AppState,
+        context: FamilyContext,
+    ) -> Vec<anyhow::Result<Vec<ProviderCard>>> {
+        let mut rendered = Vec::new();
+        for render in &self.provider_cards {
+            rendered.push(render(state.clone(), context.clone()).await);
+        }
+        rendered
     }
 
     /// Adds a provider's balance override, run after an account's balances are materialized.
