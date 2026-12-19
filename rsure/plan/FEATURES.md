@@ -24,8 +24,8 @@ The gaps below come from reading the code on `main` (routes, module notes and th
 | [WS-00](workstreams/WS-00-kernel.md) | Kernel, schema, auth, jobs, events | 0 | ✅ Done | 2026-12-07 | `kernel`, `app` | Sure's schema at `6cc5d94`, jobs table, SSE live updates, Rails-compatible sessions and encryption, i18n, fixtures |
 | [WS-01](workstreams/WS-01-design-system.md) | Design system, layout, assets, i18n plumbing | 0 | ✅ Done | 2026-12-07 | `ui` | Layouts, DS components, form macros, icons, `/design` gallery, CSP |
 | [WS-02](workstreams/WS-02-sure-import-parity.md) | Copy from Sure and parity checker | 1 | ✅ Done | 2026-12-15 | `tools/sure-copy`, `tools/parity` | `sure-copy` (with `--anonymise`), parity checks for WS-12, 15, 20, 21, 22, 23, 24 |
-| [WS-10](workstreams/WS-10-accounts.md) | Accounts and simple account types | 1 | 🟠 Gaps | 2026-12-10 | `feat-accounts` | No account delete route |
-| [WS-11](workstreams/WS-11-transactions.md) | Transactions, valuations, activity feed | 1 | 🟠 Gaps | 2026-12-08 | `feat-entries` | Tags, pickers, several filter routes and valuation edits missing |
+| [WS-10](workstreams/WS-10-accounts.md) | Accounts and simple account types | 1 | 🟠 Gaps | 2026-12-10 | `feat-accounts` | Account delete route added (#12) |
+| [WS-11](workstreams/WS-11-transactions.md) | Transactions, valuations, activity feed | 1 | 🟠 Gaps | 2026-12-08 | `feat-entries` | Tags, filter routes, name suggestions, bulk update and valuation edits added (#12) |
 | [WS-12](workstreams/WS-12-balance-engine.md) | Balance engine and account sync | 1 | ✅ Done | 2026-12-10 | `engine-balances` | |
 | [WS-13](workstreams/WS-13-taxonomy.md) | Categories, tags, merchants | 1 | ✅ Done | 2026-12-09 | `feat-taxonomy` | |
 | [WS-14](workstreams/WS-14-transfers.md) | Transfers and transfer matching | 1 | ✅ Done | 2026-12-10 | `feat-transfers` | |
@@ -320,6 +320,17 @@ Each built workstream's "Done when" list was walked against `main` (`8e3cfe8a`) 
 | WS-24 | 1 of 3 | `ws24` not reachable from the CLI; `sync_prices` route is live instead of hidden |
 | WS-25 | 0 of 3 | Sure-data comparison; no simulator parity |
 | WS-31 | 4 of 8 | No `ws31` parity check; no IBKR cron entry registered; two Sure tests not fully ported; real account needed |
+
+### Gaps closed since the verification pass
+
+- Done in #12: `DELETE /accounts/:id`, the transactions routes and valuation edits.
+- IBKR: the daily sync is in the cron list (`sync_ibkr_items`, 06:00 UTC), with tests.
+- Settings: the profile page has "Reset account" (admin only, queued as `family_reset`, deletes the family's financial data and keeps its users). The settings navigation already links Categories, Tags and Merchants. Sure's "reset and preload sample data" is not ported (demo data).
+- WS-13: `utils/category_create` resolves in the import map; a test now pins it.
+- Parity: `ws12` was already wired; `ws24` is now selectable (`--check ws24`). `ws22` still checks only the rollover chain, and there is still no `ws31` check (it needs a Rails export of the two Flex fixtures).
+- WS-23: the 17 stub tests are ported in `recurring_transaction_identifier_test.rs` and `cleaner_test.rs`, plus the name-based `matching_transactions` test.
+- WS-20: 12 more `pages_controller_test` ports (hidden sections, section hide and re-add, malformed layout, spending trend months and comparisons). About 90 of Sure's 101 still need porting where the feature exists.
+- `.gitignore`: `rsure/data/` and `*.dump`.
 
 ### Gaps found that were not already listed
 
