@@ -1,15 +1,26 @@
 #!/bin/bash
 # Exercise the packaged image with a disposable DB, no published ports or checkout.
+# RSURE_IMAGE picks the image (default localhost/rsure:local); RSURE_VARIANT is alpine (default)
+# or distroless. Nothing here runs a shell inside the image under test, so one script covers both.
 set -euo pipefail
 cd "$(dirname "$0")"
+image=${RSURE_IMAGE:-localhost/rsure:local}
+variant=${RSURE_VARIANT:-alpine}
+case $variant in
+    alpine|distroless) ;;
+    *) echo "RSURE_VARIANT must be alpine or distroless" >&2; exit 1 ;;
+esac
 pod=$(podman pod create --network none)
-trap 'podman pod rm -f "$pod" >/dev/null' EXIT
+volume=$(podman volume create)
+trap 'podman pod rm -f "$pod" >/dev/null; podman volume rm -f "$volume" >/dev/null' EXIT
 random_hex() { od -An -N32 -tx1 /dev/urandom | tr -d ' \n'; }
 export POSTGRES_PASSWORD RSURE_DB_PASSWORD SECRET_KEY_BASE
 POSTGRES_PASSWORD=$(random_hex)
 RSURE_DB_PASSWORD=$(random_hex)
 export DATABASE_URL="postgres://rsure:$RSURE_DB_PASSWORD@127.0.0.1/rsure"
 SECRET_KEY_BASE=$(random_hex)
+# The application as a one-off container of the image under test, on the data volume.
+rsure() { podman run --rm -i --pod "$pod" -v "$volume:/var/lib/rsure" -e DATABASE_URL -e SECRET_KEY_BASE "$image" "$@"; }
 db=$(podman run -d --pod "$pod" -e POSTGRES_PASSWORD -e RSURE_DB_PASSWORD \
     --tmpfs /var/lib/postgresql -v "$PWD/init.sql:/docker-entrypoint-initdb.d/rsure.sql:ro,Z" \
     docker.io/library/postgres:18 postgres -c shared_buffers=32MB -c max_connections=20 -c work_mem=2MB -c max_locks_per_transaction=128)
@@ -22,13 +33,28 @@ wait_ready() {
     return 1
 }
 wait_ready podman exec "$db" pg_isready -h 127.0.0.1 -U postgres
-app=$(podman run -d --pod "$pod" -e DATABASE_URL -e SECRET_KEY_BASE localhost/rsure:local)
-wait_ready podman exec "$app" wget -qO- http://127.0.0.1:3000/up
-podman exec "$app" sh -ec '
-    test "$(id -u)" != 0
-    test -w "$RSURE_DATA_DIR"
-    pg_dump --version | grep "PostgreSQL) 18\."
-    pg_restore --version | grep "PostgreSQL) 18\."
+app=$(podman run -d --pod "$pod" -v "$volume:/var/lib/rsure" -e DATABASE_URL -e SECRET_KEY_BASE "$image")
+wait_ready podman exec "$app" /usr/local/bin/rsure healthcheck
+
+# The image's user is not root, and the tools are PostgreSQL 18.
+user=$(podman image inspect -f '{{.Config.User}}' "$image")
+case $user in
+    ''|0|0:*|root|root:*) echo "image runs as root ($user)" >&2; exit 1 ;;
+esac
+for tool in pg_dump pg_restore; do
+    podman run --rm --entrypoint "$tool" "$image" --version | grep -q 'PostgreSQL) 18\.'
+done
+if [[ $variant == distroless ]]; then
+    for shell in /bin/sh /busybox/sh sh; do
+        if podman run --rm --entrypoint "$shell" "$image" -c true >/dev/null 2>&1; then
+            echo "the distroless image has a shell ($shell)" >&2
+            exit 1
+        fi
+    done
+fi
+
+# The pages, fetched by a throwaway container that shares the pod's network.
+podman run --rm --pod "$pod" docker.io/library/alpine:3.23 sh -ec '
     wget -qO /tmp/login http://127.0.0.1:3000/sessions/new
     grep -q "Email address" /tmp/login
     css=$(grep -oE "/assets/[^\" ]+\.css" /tmp/login | head -1)
@@ -36,15 +62,19 @@ podman exec "$app" sh -ec '
     wget -qO /tmp/style "http://127.0.0.1:3000$css"
     test -s /tmp/style
 '
+
 # Backups: take one, restore it over the live data, and keep the user it held.
-podman run --rm --pod "$pod" -e DATABASE_URL -e SECRET_KEY_BASE --entrypoint sh localhost/rsure:local -ec '
-    echo "smoke-password-1A" | rsure user create --email smoke@example.com
-    rsure backup now
-    rsure user create --email extra@example.com --password smoke-password-1A
-    rsure restore --replace /var/lib/rsure/backups/*-manual.dump
-    test "$(psql "$DATABASE_URL" -tAc "select count(*) from users")" = 1
-    ! rsure restore /var/lib/rsure/backups/*-manual.dump
-'
+echo "smoke-password-1A" | rsure user create --email smoke@example.com >/dev/null
+rsure backup now
+rsure user create --email extra@example.com --password smoke-password-1A >/dev/null
+dump=$(rsure backup list | awk '/-manual\.dump$/ { print $NF; exit }')
+test -n "$dump"
+rsure restore --replace "$dump"
+test "$(podman exec "$db" psql -U postgres -d rsure -tAc 'select count(*) from users')" = 1
+if rsure restore "$dump" 2>/dev/null; then
+    echo "restore into a database with data should be refused" >&2
+    exit 1
+fi
 podman stop "$app" >/dev/null
 test "$(podman inspect -f '{{.State.ExitCode}}' "$app")" = 0
 echo 'Package smoke test passed'

@@ -1,7 +1,9 @@
-//! The `rsure` command line: `serve`, `user create` and `user reset-password`.
+//! The `rsure` command line: `serve`, `backup`, `restore`, `healthcheck` and `user`.
 
 use std::io::BufRead;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
@@ -9,6 +11,7 @@ use kernel::auth::users::{self, CreateUserError, NewUser};
 use kernel::backup::{self, Reason, RestoreMode};
 use kernel::config::Config;
 use kernel::db::Db;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[derive(Debug, Parser)]
 #[command(name = "rsure", about = "RSure, a Rust rewrite of Sure", version)]
@@ -29,6 +32,8 @@ pub enum Command {
         #[command(subcommand)]
         command: BackupCommand,
     },
+    /// Exits 0 when the server answers `GET /up` with 200, 1 otherwise. Needs no database settings.
+    Healthcheck,
     /// Loads a backup file into the database. Stop `rsure serve` first.
     Restore {
         file: PathBuf,
@@ -47,6 +52,8 @@ pub enum Command {
 pub enum BackupCommand {
     /// Takes a backup now and deletes the ones past the retention period.
     Now,
+    /// Lists the backups in the data directory, newest first.
+    List,
 }
 
 #[derive(Debug, Subcommand)]
@@ -75,6 +82,9 @@ pub enum UserCommand {
 
 /// Runs a parsed command line.
 pub async fn run(cli: Cli) -> anyhow::Result<()> {
+    if matches!(cli.command, Command::Healthcheck) {
+        return healthcheck(cli.config.as_deref()).await;
+    }
     let config = Config::load(cli.config.as_deref(), &|name| std::env::var(name).ok())?;
     match cli.command {
         Command::Serve => crate::server::serve(config).await,
@@ -90,6 +100,19 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
             );
             Ok(())
         }
+        Command::Backup {
+            command: BackupCommand::List,
+        } => {
+            let files = backup::list(&config).await?;
+            if files.is_empty() {
+                println!("No backups in {}", backup::backups_dir(&config).display());
+            }
+            for file in files {
+                println!("{}", describe_backup(&file));
+            }
+            Ok(())
+        }
+        Command::Healthcheck => unreachable!("handled before the configuration is loaded"),
         Command::Restore { file, replace } => restore_backup(&config, &file, replace).await,
         Command::User { command } => {
             let state = crate::server::prepare_runtime(config).await?;
@@ -119,6 +142,71 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
             Ok(())
         }
     }
+}
+
+/// One line of `rsure backup list`: modification time (UTC), size in bytes, path.
+fn describe_backup(file: &backup::BackupFile) -> String {
+    let modified: chrono::DateTime<chrono::Utc> = file.modified.into();
+    format!(
+        "{}  {:>12}  {}",
+        modified.format("%Y-%m-%d %H:%M:%S"),
+        file.size,
+        file.path.display()
+    )
+}
+
+const HEALTHCHECK_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// `rsure healthcheck`: asks the server configured by `RSURE_BIND` or the file's `bind` for `/up`.
+async fn healthcheck(config: Option<&std::path::Path>) -> anyhow::Result<()> {
+    let bind = kernel::config::bind_address(config, &|name| std::env::var(name).ok())?;
+    probe(probe_address(bind)).await
+}
+
+/// The address to connect to for a server bound to `bind`: a wildcard becomes the loopback
+/// address of the same family.
+pub fn probe_address(bind: SocketAddr) -> SocketAddr {
+    let ip = match bind.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ip => ip,
+    };
+    SocketAddr::new(ip, bind.port())
+}
+
+/// Sends `GET /up` over plain HTTP/1.1 and succeeds only on a `200` answer within two seconds.
+///
+/// # Errors
+/// If the server cannot be reached, is too slow, or answers with another status.
+pub async fn probe(address: SocketAddr) -> anyhow::Result<()> {
+    tokio::time::timeout(HEALTHCHECK_TIMEOUT, async {
+        let mut stream = tokio::net::TcpStream::connect(address)
+            .await
+            .with_context(|| format!("connecting to {address}"))?;
+        let request = format!("GET /up HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
+        stream.write_all(request.as_bytes()).await?;
+        // The status line is all that matters, and a server that keeps the connection open
+        // after answering must not make the check wait.
+        let mut head = Vec::new();
+        let mut buffer = [0; 256];
+        while !head.contains(&b'\n') && head.len() < 1024 {
+            let read = stream.read(&mut buffer).await?;
+            if read == 0 {
+                break;
+            }
+            head.extend_from_slice(&buffer[..read]);
+        }
+        let line = String::from_utf8_lossy(head.split(|&byte| byte == b'\n').next().unwrap_or(&[]))
+            .trim()
+            .to_string();
+        if line.split(' ').nth(1) == Some("200") {
+            Ok(())
+        } else {
+            bail!("{address}/up answered {line:?}")
+        }
+    })
+    .await
+    .unwrap_or_else(|_| bail!("{address}/up did not answer within 2 seconds"))
 }
 
 /// `rsure restore`: refuses to touch a database that has data unless `replace` is set.

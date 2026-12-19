@@ -48,6 +48,44 @@ async fn prune_deletes_only_old_backups() {
 }
 
 #[tokio::test]
+async fn list_returns_dumps_newest_first_and_skips_other_files() {
+    let dir = scratch_dir();
+    let backups = dir.join("backups");
+    touch(&backups.join("rsure-20260101-030000-nightly.dump"), 20);
+    touch(&backups.join("rsure-20261215-030000-manual.dump"), 3);
+    touch(
+        &backups.join("rsure-20261216-030000-nightly.dump.partial"),
+        0,
+    );
+    touch(&backups.join("notes.txt"), 1);
+    let config = config_in(&dir, "postgres://x@localhost/x");
+
+    let files = backup::list(&config).await.unwrap();
+
+    let names: Vec<_> = files
+        .iter()
+        .map(|file| file.path.file_name().unwrap().to_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "rsure-20261215-030000-manual.dump",
+            "rsure-20260101-030000-nightly.dump"
+        ]
+    );
+    assert_eq!(files[0].size, 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn list_without_a_backups_directory_is_empty() {
+    let dir = std::env::temp_dir().join(format!("rsure-backup-{}", uuid::Uuid::new_v4()));
+    let config = config_in(&dir, "postgres://x@localhost/x");
+
+    assert!(backup::list(&config).await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn prune_with_zero_days_keeps_everything() {
     let dir = scratch_dir();
     touch(&dir.join("backups/rsure-20200101-030000-nightly.dump"), 900);

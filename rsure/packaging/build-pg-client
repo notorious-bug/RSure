@@ -1,0 +1,85 @@
+#!/bin/bash
+# Build static pg_dump and pg_restore for the distroless image.
+# Run on Linux with git, musl-tools, make, bison, flex and perl.
+# PG_SRC and ZLIB_SRC may point at local source trees instead of cloning.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+# Bump these by hand for each PostgreSQL 18 minor release and each zlib release.
+PG_TAG=REL_18_7
+PG_COMMIT=f5c41f6681c910b3f69951bf6fb97c6d74605d25
+ZLIB_TAG=v1.3.1
+ZLIB_COMMIT=51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf
+
+case $(uname -m) in
+    x86_64|aarch64) target="$(uname -m)-unknown-linux-musl" ;;
+    *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;;
+esac
+out=$(realpath -m "${CARGO_TARGET_DIR:-target}")
+jobs=$(nproc)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# fetch <url> <tag> <commit> <local tree or empty> <destination>
+fetch() {
+    local url=$1 tag=$2 commit=$3 local_tree=$4 dest=$5
+    if [[ -n $local_tree ]]; then
+        cp -a "$local_tree/." "$dest"
+        return
+    fi
+    git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$tag" "$url" "$dest"
+    if [[ $(git -C "$dest" rev-parse HEAD) != "$commit" ]]; then
+        echo "$url $tag is not commit $commit" >&2
+        exit 1
+    fi
+}
+
+fetch https://github.com/madler/zlib.git "$ZLIB_TAG" "$ZLIB_COMMIT" "${ZLIB_SRC:-}" "$work/zlib"
+fetch https://github.com/postgres/postgres.git "$PG_TAG" "$PG_COMMIT" "${PG_SRC:-}" "$work/postgres"
+
+prefix=$work/prefix
+(
+    cd "$work/zlib"
+    CC=musl-gcc CFLAGS=-O2 ./configure --static --prefix="$prefix" >/dev/null
+    make -j"$jobs" >/dev/null
+    make install >/dev/null
+)
+
+(
+    cd "$work/postgres"
+    # SSL is off unless --with-ssl is given (PostgreSQL 18 has no --without-ssl).
+    CC=musl-gcc CFLAGS=-O2 CPPFLAGS="-I$prefix/include" LDFLAGS="-L$prefix/lib" \
+        ./configure --without-readline --without-icu --without-zstd \
+        --without-lz4 --without-gssapi --without-ldap --with-zlib >/dev/null
+    # Only what pg_dump links: generated headers, then the client libraries, then the tools.
+    make -j"$jobs" -C src/backend generated-headers >/dev/null
+    for dir in src/port src/common src/interfaces/libpq src/fe_utils; do
+        make -j"$jobs" -C "$dir" >/dev/null
+    done
+    # A static libpq.a leaves the encoding functions that libpq.so exports unresolved; libpgcommon
+    # has them under a _private suffix, so alias them at link time.
+    aliases=
+    for name in pg_char_to_encoding pg_encoding_to_char pg_valid_server_encoding \
+        pg_valid_server_encoding_id pg_utf_mblen; do
+        aliases+=" -Wl,--defsym=$name=${name}_private"
+    done
+    make -j"$jobs" -C src/bin/pg_dump LDFLAGS_EX="-static$aliases" pg_dump pg_restore >/dev/null
+)
+
+stage=$work/stage
+mkdir "$stage"
+for tool in pg_dump pg_restore; do
+    binary=$work/postgres/src/bin/pg_dump/$tool
+    strip --strip-unneeded "$binary"
+    if [[ $(readelf -lW "$binary") == *INTERP* ]]; then
+        echo "Expected a static $tool" >&2
+        exit 1
+    fi
+    if [[ $("$binary" --version) != *"PostgreSQL) 18."* ]]; then
+        echo "Expected $tool from PostgreSQL 18" >&2
+        exit 1
+    fi
+    install -m 755 "$binary" "$stage/$tool"
+done
+mkdir -p "$out"
+tar -C "$stage" -czf "$out/rsure-pg-client-$target.tar.gz" pg_dump pg_restore
