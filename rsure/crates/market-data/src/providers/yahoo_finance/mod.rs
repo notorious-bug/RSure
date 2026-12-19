@@ -2,12 +2,12 @@
 //!
 //! - [`client`]: the HTTP clients, retries, the process-wide pacing and the cookie and crumb
 //! - [`chart`]: rates, prices, the currency pair fallback and the date checks
+//! - [`search`]: security search, security info, dual-listing de-duplication
 //! - [`symbols`]: ticker, currency and exchange tables
-//!
-//! Security search and security info are not ported yet; they return "not ported yet" errors.
 
 pub mod chart;
 pub mod client;
+pub mod search;
 pub mod symbols;
 
 use std::time::Duration;
@@ -20,8 +20,7 @@ use kernel::fx::usd_cross::Rate;
 
 use self::client::Client;
 use crate::provider::{
-    ErrorKind, ExchangeRateProvider, Price, ProviderError, ProviderResult, SecurityInfo,
-    SecurityMatch, SecurityProvider,
+    ExchangeRateProvider, Price, ProviderResult, SecurityInfo, SecurityMatch, SecurityProvider,
 };
 
 /// The provider key stored in `exchange_rate_pairs.provider_name` and `securities.price_provider`.
@@ -146,14 +145,6 @@ impl Default for YahooFinance {
     }
 }
 
-fn not_ported<T>() -> ProviderResult<T> {
-    Err(ProviderError::new(
-        PROVIDER,
-        ErrorKind::InvalidRequest,
-        "not ported yet",
-    ))
-}
-
 #[async_trait]
 impl ExchangeRateProvider for YahooFinance {
     fn name(&self) -> &'static str {
@@ -192,19 +183,20 @@ impl SecurityProvider for YahooFinance {
 
     async fn search_securities(
         &self,
-        _symbol: &str,
-        _country_code: Option<&str>,
-        _exchange_operating_mic: Option<&str>,
+        symbol: &str,
+        country_code: Option<&str>,
+        exchange_operating_mic: Option<&str>,
     ) -> ProviderResult<Vec<SecurityMatch>> {
-        not_ported()
+        self.security_search(symbol, country_code, exchange_operating_mic)
+            .await
     }
 
     async fn fetch_security_info(
         &self,
-        _symbol: &str,
-        _exchange_operating_mic: Option<&str>,
+        symbol: &str,
+        exchange_operating_mic: Option<&str>,
     ) -> ProviderResult<SecurityInfo> {
-        not_ported()
+        self.security_info(symbol, exchange_operating_mic).await
     }
 
     async fn fetch_security_price(
