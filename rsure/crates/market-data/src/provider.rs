@@ -384,7 +384,9 @@ impl Providers {
     pub async fn from_settings(db: &Db) -> anyhow::Result<Self> {
         let configured = configured_exchange_rate_provider(db).await?;
         let rates: Arc<dyn ExchangeRateProvider> = match configured.as_str() {
-            "yahoo_finance" => Arc::new(crate::providers::yahoo_finance::YahooFinance::new()),
+            "yahoo_finance" => {
+                Arc::new(crate::providers::yahoo_finance::YahooFinance::new().with_db(db.clone()))
+            }
             _ => Arc::new(crate::providers::frankfurter::Frankfurter::new()),
         };
         // Sure builds every enabled provider it has a key for and puts Yahoo in first place when
@@ -394,7 +396,7 @@ impl Providers {
             exchange_rates: Some(Arc::new(ValidatedRates::new(rates, Some(db.clone())))),
             configured_exchange_rate_provider: configured,
             securities: vec![Arc::new(
-                crate::providers::yahoo_finance::YahooFinance::new(),
+                crate::providers::yahoo_finance::YahooFinance::new().with_db(db.clone()),
             )],
             enabled_security_providers: enabled,
         })
