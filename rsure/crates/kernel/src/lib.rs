@@ -17,6 +17,7 @@ pub mod jobs;
 pub mod localize;
 pub mod models;
 pub mod money;
+pub mod name_sort_key;
 pub mod period;
 pub mod periodable;
 pub mod policy;

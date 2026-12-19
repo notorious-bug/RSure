@@ -9,6 +9,7 @@ license = "AGPL-3.0-only"
 publish = false
 
 [workspace.dependencies]
+unicode-normalization = "0.1"
 # Workspace crates
 kernel = { path = "crates/kernel" }
 ui = { path = "crates/ui" }

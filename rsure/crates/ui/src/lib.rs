@@ -8,6 +8,7 @@ pub mod ds;
 pub mod exchange_rate_notes;
 pub mod forms;
 pub mod helpers;
+pub mod holding_value;
 pub mod html;
 pub mod i18n;
 pub mod icons;

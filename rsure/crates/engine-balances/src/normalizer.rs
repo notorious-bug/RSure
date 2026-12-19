@@ -127,7 +127,7 @@ pub async fn common_supported_history_start_date(
 /// manual one, or one whose provider sends only valuations), its first balance. Its balances are
 /// then its own history, not zeros before a broker's first snapshot, and trimming to a linked
 /// broker's start must not cut them out of a mixed series.
-async fn earliest_history_start_date(
+pub async fn earliest_history_start_date(
     db: &Db,
     account_ids: &[Uuid],
 ) -> sqlx::Result<Option<NaiveDate>> {

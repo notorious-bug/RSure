@@ -267,13 +267,19 @@ async fn renders_the_hub_with_its_holdings_and_accounts_sections() {
         "h1",
         &kernel::i18n::t("portfolios.show.title")
     ));
-    assert_eq!(section_keys(&html), vec!["holdings", "accounts"]);
-    assert!(count(&html, "header + div[role=list]") >= 1);
+    assert_eq!(
+        section_keys(&html),
+        vec!["kpis", "performance", "value_chart", "holdings", "accounts"]
+    );
+    assert_eq!(
+        count(&html, "turbo-frame#portfolio_sections[target=_top]"),
+        1
+    );
 }
 
-/// Sure: test/controllers/portfolios_controller_test.rb: "the page carries no period picker"
+/// Sure: test/controllers/portfolios_controller_test.rb: "the period picker reflects the requested period"
 #[tokio::test]
-async fn the_page_carries_no_period_picker() {
+async fn the_period_picker_reflects_the_requested_period() {
     let app = App::new().await;
     let client = signed_in(&app, "family_admin").await;
 
@@ -282,8 +288,87 @@ async fn the_page_carries_no_period_picker() {
     let html = body(response).await;
 
     let label = kernel::i18n::t_with("UI.period_picker.aria_label", &[("period", &"5Y")]);
-    assert_eq!(count(&html, &format!("button[aria-label=\"{label}\"]")), 0);
-    assert_eq!(count(&html, "a[href^=\"/portfolio?period=\"]"), 0);
+    assert_eq!(count(&html, &format!("button[aria-label=\"{label}\"]")), 1);
+    assert_eq!(
+        count(
+            &html,
+            "a[href=\"/portfolio?period=last_5_years\"][aria-checked=true]"
+        ),
+        1
+    );
+}
+
+/// Sure: test/controllers/portfolios_controller_test.rb: "the period picker shares the heading's row,
+/// directly above the sections"
+#[tokio::test]
+async fn the_period_picker_shares_the_headings_row_directly_above_the_sections() {
+    let app = App::new().await;
+    let client = signed_in(&app, "family_admin").await;
+
+    let html = body(client.get("/portfolio?period=last_5_years").await).await;
+
+    assert!(has_text(
+        &html,
+        "turbo-frame#portfolio_sections > div:first-child > header h1",
+        &kernel::i18n::t("portfolios.show.title")
+    ));
+    assert!(
+        count(
+            &html,
+            "turbo-frame#portfolio_sections > div:first-child > header + div [data-controller='DS--menu']"
+        ) >= 1
+    );
+    assert_eq!(
+        count(
+            &html,
+            "turbo-frame#portfolio_sections > div:first-child + div[role=list]"
+        ),
+        1
+    );
+}
+
+/// Sure: test/controllers/portfolios_controller_test.rb: "the picker links target the sections
+/// frame, and the frame breaks out for everything else"
+#[tokio::test]
+async fn the_picker_links_target_the_sections_frame_and_the_frame_breaks_out_for_everything_else() {
+    let app = App::new().await;
+    let client = signed_in(&app, "family_admin").await;
+
+    let html = body(client.get("/portfolio?period=last_5_years").await).await;
+
+    assert_eq!(
+        count(&html, "turbo-frame#portfolio_sections[target=_top]"),
+        1
+    );
+    assert_eq!(
+        count(
+            &html,
+            "a[href=\"/portfolio?period=last_30_days\"][data-turbo-frame=portfolio_sections]"
+        ),
+        1
+    );
+}
+
+/// Sure: test/controllers/portfolios_controller_test.rb: "the picker links carry the holdings sort"
+#[tokio::test]
+async fn the_picker_links_carry_the_holdings_sort() {
+    let app = App::new().await;
+    let client = signed_in(&app, "family_admin").await;
+
+    let html = body(
+        client
+            .get("/portfolio?period=last_5_years&sort=name&dir=asc")
+            .await,
+    )
+    .await;
+
+    assert_eq!(
+        count(
+            &html,
+            "a[href=\"/portfolio?dir=asc&period=last_30_days&sort=name\"][data-turbo-frame=portfolio_sections]"
+        ),
+        1
+    );
 }
 
 /// Sure: test/controllers/portfolios_controller_test.rb: "an unknown period falls back rather than erroring"
@@ -368,16 +453,19 @@ async fn drops_section_keys_the_registry_does_not_know_in_both_shapes() {
     let response = client
         .patch_json(
             "/portfolio/update_preferences",
-            r#"{"preferences":{"portfolio_section_order":["kpis","nonsense","accounts"],"portfolio_collapsed_sections":{"accounts":true,"kpis":true,"nonsense":true}}}"#,
+            r#"{"preferences":{"portfolio_section_order":["kpis","drivers","nonsense","value_chart","accounts"],"portfolio_collapsed_sections":{"kpis":true,"drivers":true,"nonsense":true}}}"#,
         )
         .await;
 
     assert_eq!(status(&response), StatusCode::OK);
     let prefs = preferences(app.db(), "family_admin").await;
-    assert_eq!(prefs["portfolio_section_order"], json!(["accounts"]));
+    assert_eq!(
+        prefs["portfolio_section_order"],
+        json!(["kpis", "value_chart", "accounts"])
+    );
     assert_eq!(
         prefs["portfolio_collapsed_sections"],
-        json!({ "accounts": true }),
+        json!({ "kpis": true }),
         "an unknown key must not be written into the user's preferences"
     );
 }
@@ -407,7 +495,10 @@ async fn stores_the_holdings_section_in_the_saved_order_and_collapsed_set() {
     );
 
     let html = body(client.get("/portfolio").await).await;
-    assert_eq!(section_keys(&html), vec!["accounts", "holdings"]);
+    assert_eq!(
+        section_keys(&html),
+        vec!["accounts", "holdings", "kpis", "performance", "value_chart"]
+    );
     assert!(
         count(
             &html,
@@ -599,7 +690,7 @@ async fn holdings_table_renders_one_row_per_security_with_its_per_account_positi
         ),
         1
     );
-    let value = ui::helpers::format_money(Some(&row.amount_money())).unwrap();
+    let value = ui::helpers::format_money(row.amount.as_ref()).unwrap();
     assert!(has_text(
         &html,
         "#portfolio-holdings tr[data-portfolio-holding='AAPL'] [data-portfolio-value]",
@@ -989,4 +1080,195 @@ async fn build_portfolio(
         }
     }
     accounts
+}
+
+/// Sure: test/controllers/portfolios_controller_test.rb: "the account filter narrows the page to one
+/// account and keeps it in the period and sort links"
+#[tokio::test]
+async fn the_account_filter_narrows_the_page_to_one_account_and_keeps_it_in_the_period_and_sort_links()
+ {
+    let app = App::new().await;
+    let client = signed_in(&app, "family_admin").await;
+    let investment = label("investment");
+    let crypto = label("crypto");
+
+    let html = body(
+        client
+            .get(&format!("/portfolio?account_id={investment}"))
+            .await,
+    )
+    .await;
+
+    assert_eq!(
+        count(
+            &html,
+            &format!("#portfolio-accounts a[href=\"/accounts/{investment}?tab=holdings\"]")
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &html,
+            &format!("#portfolio-accounts a[href=\"/accounts/{crypto}?tab=holdings\"]")
+        ),
+        0
+    );
+    let period_hrefs = attr_values(&html, "a[role=menuitemradio][href*='period=']", "href");
+    assert!(
+        !period_hrefs.is_empty(),
+        "the period picker links are missing"
+    );
+    for href in period_hrefs {
+        assert!(
+            href.contains(&format!("account_id={investment}")),
+            "{href} lost the account"
+        );
+    }
+    let value_hrefs = attr_values(&html, "a[href*='sort=value']", "href");
+    assert!(
+        value_hrefs
+            .first()
+            .is_some_and(|href| href.contains(&format!("account_id={investment}"))),
+        "the Value header link lost the account: {value_hrefs:?}"
+    );
+}
+
+/// Sure: test/controllers/portfolios_controller_test.rb: "the account filter lists every account and
+/// links back to all of them"
+#[tokio::test]
+async fn the_account_filter_lists_every_account_and_links_back_to_all_of_them() {
+    let app = App::new().await;
+    let client = signed_in(&app, "family_admin").await;
+
+    let html = body(
+        client
+            .get(&format!("/portfolio?account_id={}", label("investment")))
+            .await,
+    )
+    .await;
+
+    assert_eq!(
+        count(
+            &html,
+            &format!(
+                "a[role=menuitemradio][href=\"/portfolio?account_id={}\"]",
+                label("crypto")
+            )
+        ),
+        1
+    );
+    assert_eq!(
+        count(&html, "a[role=menuitemradio][href=\"/portfolio\"]"),
+        1
+    );
+}
+
+/// Sure: test/controllers/portfolios_controller_test.rb: "the account filter ignores an account the
+/// page does not show"
+#[tokio::test]
+async fn the_account_filter_ignores_an_account_the_page_does_not_show() {
+    let app = App::new().await;
+    let client = signed_in(&app, "family_admin").await;
+
+    for account_id in [label("depository").to_string(), "not-an-id".to_string()] {
+        let response = client
+            .get(&format!("/portfolio?account_id={account_id}"))
+            .await;
+        assert_eq!(status(&response), StatusCode::OK);
+        let html = body(response).await;
+        assert_eq!(
+            count(
+                &html,
+                &format!(
+                    "#portfolio-accounts a[href=\"/accounts/{}?tab=holdings\"]",
+                    label("crypto")
+                )
+            ),
+            1
+        );
+    }
+}
+
+/// Sure: test/controllers/portfolios_controller_test.rb: "the holdings Value header keeps a custom
+/// range and leaves a named period out"
+#[tokio::test]
+async fn the_holdings_value_header_keeps_a_custom_range_and_leaves_a_named_period_out() {
+    let app = App::new().await;
+    let client = signed_in(&app, "family_admin").await;
+
+    let html = body(
+        client
+            .get("/portfolio?start_date=2026-01-01&end_date=2026-06-30")
+            .await,
+    )
+    .await;
+    let hrefs = attr_values(&html, "a[href*='sort=value']", "href");
+    assert_eq!(
+        hrefs.first().map(String::as_str),
+        Some("/portfolio?dir=asc&end_date=2026-06-30&sort=value&start_date=2026-01-01")
+    );
+
+    let html = body(client.get("/portfolio?period=last_90_days").await).await;
+    let hrefs = attr_values(&html, "a[href*='sort=value']", "href");
+    let href = hrefs.first().expect("the Value header link is missing");
+    assert!(!href.contains("period="), "{href}");
+    assert!(!href.contains("start_date"), "{href}");
+}
+
+/// Sure: test/models/portfolio/section_registry_test.rb: "the KPI row carries the statement's current figures"
+#[tokio::test]
+async fn the_kpi_row_carries_the_statements_current_figures() {
+    use feat_investments::portfolio::page::Kpis;
+
+    let app = App::new().await;
+    let statement = admin_statement(app.db()).await;
+    let period = kernel::period::Period::from_key("last_30_days", today()).unwrap();
+
+    let kpis = Kpis::read(&statement, &period).await.unwrap();
+
+    assert_eq!(
+        kpis.value,
+        Some(statement.portfolio_value_money().await.unwrap())
+    );
+    assert_eq!(kpis.day_change, statement.day_change().await.unwrap());
+    assert_eq!(
+        kpis.unrealized,
+        statement.unrealized_gains_trend().await.unwrap()
+    );
+    assert_eq!(
+        kpis.period_return,
+        statement.period_return_trend(&period).await.unwrap()
+    );
+    assert_eq!(
+        kpis.net_contributions,
+        Some(statement.net_contributions(&period).await.unwrap())
+    );
+    assert_eq!(
+        kpis.income,
+        Some(statement.totals(&period).await.unwrap().total_income())
+    );
+}
+
+/// Sure: test/models/portfolio/section_registry_test.rb: "the index chart section hides when there is
+/// no line to draw"
+#[tokio::test]
+async fn the_index_chart_has_no_series_when_there_is_no_line_to_draw() {
+    use feat_investments::portfolio::page::index_chart_series;
+
+    let app = App::new().await;
+    let family = family_of(app.db(), "family_admin").await;
+    let period = kernel::period::Period::from_key("last_30_days", today()).unwrap();
+    let performance = analytics::portfolio::performance::Performance::compute(
+        app.db(),
+        family,
+        "USD",
+        &[],
+        period.clone(),
+        Default::default(),
+        today(),
+    )
+    .await
+    .unwrap();
+
+    assert!(index_chart_series(&performance, None, period.interval()).is_none());
 }

@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use kernel::db::Db;
+use kernel::name_sort_key::{accountable_group, name_sort_key};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -100,10 +101,10 @@ pub async fn load(db: &Db, user_id: Uuid) -> sqlx::Result<(AccountOrder, ManualO
 pub fn sort(accounts: &mut [AccountSummary], order: AccountOrder, manual: &ManualOrder) {
     match order {
         AccountOrder::NameAsc => {
-            accounts.sort_by_key(|account| (account.name.to_lowercase(), account.id))
+            accounts.sort_by_key(|account| (name_sort_key(Some(&account.name)), account.id))
         }
         AccountOrder::NameDesc => {
-            accounts.sort_by_key(|account| (account.name.to_lowercase(), account.id));
+            accounts.sort_by_key(|account| (name_sort_key(Some(&account.name)), account.id));
             accounts.reverse();
         }
         AccountOrder::BalanceAsc => accounts.sort_by_key(|account| (account.balance, account.id)),
@@ -114,9 +115,10 @@ pub fn sort(accounts: &mut [AccountSummary], order: AccountOrder, manual: &Manua
         AccountOrder::Manual => accounts.sort_by_key(|account| {
             let position = manual.position(account.id);
             (
+                accountable_group(&account.accountable_type),
                 position.is_none(),
                 position.unwrap_or(0),
-                account.name.to_lowercase(),
+                name_sort_key(Some(&account.name)),
                 account.id,
             )
         }),

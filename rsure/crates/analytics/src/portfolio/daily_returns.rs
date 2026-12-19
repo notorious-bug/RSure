@@ -23,7 +23,7 @@
 //! The query text is copied from the Ruby class (`templates.rs`) with its comments; the helpers it
 //! is built from are in `sql.rs`.
 
-mod sql;
+pub(crate) mod sql;
 mod templates;
 
 use std::collections::{BTreeMap, HashMap};

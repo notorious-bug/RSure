@@ -174,3 +174,17 @@ Deliberately skipped:
 - Upstream's Plaid processor changes: Plaid sync is not ported. The Rust code reads the `data_enrichments` minimum-payment rows and Plaid links when they exist.
 - A few Ruby test variants (cancelled or long-running syncs, some forecast and 60-day-offset paid variants); the covered behaviour has Rust equivalents.
 - The linked-card fallback date for the current anchor uses the `as_of` date instead of the real today.
+
+### 10.2 Portfolio, investment statement and performance
+
+Ported with tests: the flow classifier options (excluded rows, per-account cut-off dates, strict leg pairing, cash-settled trades, split children, earliest-transfer selection), `Portfolio::ReturnScope`, `Portfolio::RealizedGains` (in `feat-investments`, because it reads trades), the `DailyReturns` series (the upstream SQL is carried over verbatim as templates), `Drivers`, `Income`, `Performance` (time-weighted, money-weighted, annualised, volatility, drawdown, index series), and the investment statement rework: positions with no exchange rate are listed without a family value or weight and stay out of the denominator, the returns and the account's cash row; the account filter (`with_account_ids`) including the Trade Republic settlement account rule; the historical scope with disabled-account cut-offs; the value, holdings-value and gains series; `performance` and `return_scopes`; the period return with first-row opening positions, the unconvertible and unpriced account counts; net contributions including security journals; `NameSortKey` in `kernel` and its use by the holdings table, the sidebar account order and the portfolio cards.
+
+The portfolio page has the six sections (KPI row, performance, return index chart, value chart, holdings, accounts), the account filter, the period picker inside the sections frame, sort links that keep the custom range and the account, the `shared/holding_value` partial (also used by the dashboard and report top holdings), and saved section orders for the new keys.
+
+Deliberately skipped:
+
+- Every `Rails.cache` layer (the series cache keys, the performance and daily-returns caches) and the tests that pin cache keys or query counts. Each call reads the database.
+- About 165 of the Ruby `daily_returns_test.rb` cases (arrivals, departures, journal carries, parity). The engine is the same SQL; the flow convention, FX, suppression, rate-missing, split and journal basics are covered.
+- The `section_registry_test.rb` cases about query sharing and `Series` object identity.
+- The dashboard's "net cash" line and its account picker (needs a popover primitive).
+- Upstream's JavaScript chart changes: the Rust pages serve the same assets, so they arrive with the front-end step.

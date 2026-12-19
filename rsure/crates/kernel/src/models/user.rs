@@ -54,7 +54,14 @@ impl SectionNamespace {
         match self {
             Self::Reports => &["trends_insights", "transactions_breakdown"],
             // Portfolio::SectionRegistry::KEYS
-            Self::Portfolio => &["holdings", "accounts"],
+            Self::Portfolio => &[
+                "kpis",
+                "performance",
+                "index_chart",
+                "value_chart",
+                "holdings",
+                "accounts",
+            ],
         }
     }
 

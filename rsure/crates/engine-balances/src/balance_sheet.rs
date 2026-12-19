@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use chrono::{Duration, NaiveDate, NaiveDateTime};
 use kernel::db::Db;
 use kernel::money::Money;
+use kernel::name_sort_key::{accountable_group, name_sort_key};
 use kernel::period::{Period, Series};
 use rust_decimal::Decimal;
 use serde_json::{Map, Value};
@@ -358,7 +359,7 @@ fn sorted(mut accounts: Vec<AccountRow>, viewer: Option<&Viewer>) -> Vec<Account
     let order = viewer.map_or("name_asc", |v| v.account_order.as_str());
     // The id breaks ties, so equal sort values keep their place between renders.
     let by_name = |accounts: &mut Vec<AccountRow>| {
-        accounts.sort_by_key(|a| (a.name.to_lowercase(), a.id));
+        accounts.sort_by_key(|a| (name_sort_key(Some(&a.name)), a.id));
     };
     match order {
         "name_asc" => by_name(&mut accounts),
@@ -372,8 +373,8 @@ fn sorted(mut accounts: Vec<AccountRow>, viewer: Option<&Viewer>) -> Vec<Account
             accounts.reverse();
         }
         "manual" => {
-            // Accounts dragged into place come first, in their saved position; the rest follow
-            // alphabetically.
+            // Within each group, accounts dragged into place come first, in their saved position;
+            // accounts added since follow alphabetically.
             let positions: HashMap<String, usize> = viewer
                 .map(|v| {
                     v.manual_account_order
@@ -389,10 +390,12 @@ fn sorted(mut accounts: Vec<AccountRow>, viewer: Option<&Viewer>) -> Vec<Account
                 .unwrap_or_default();
             accounts.sort_by_key(|a| {
                 let position = positions.get(&a.id.to_string()).copied();
+                // Saved positions count within a group, and the groups run in the sidebar's order.
                 (
+                    accountable_group(&a.accountable_type),
                     position.is_none(),
                     position.unwrap_or(0),
-                    a.name.to_lowercase(),
+                    name_sort_key(Some(&a.name)),
                     a.id.to_string(),
                 )
             });
@@ -417,10 +420,10 @@ pub async fn historical_account_ids(
 }
 
 #[derive(Debug, FromRow)]
-pub(crate) struct Historical {
-    pub(crate) id: Uuid,
-    pub(crate) accountable_type: String,
-    pub(crate) classification: String,
+pub struct Historical {
+    pub id: Uuid,
+    pub accountable_type: String,
+    pub classification: String,
     status: String,
     disabled_at: Option<NaiveDateTime>,
     updated_at: NaiveDateTime,
@@ -435,14 +438,14 @@ impl Historical {
 }
 
 /// The disabled accounts' last counting dates, as the chart builder takes them.
-pub(crate) fn active_until_dates(accounts: &[&Historical]) -> BTreeMap<Uuid, NaiveDate> {
+pub fn active_until_dates(accounts: &[&Historical]) -> BTreeMap<Uuid, NaiveDate> {
     accounts
         .iter()
         .filter_map(|a| a.active_until().map(|date| (a.id, date)))
         .collect()
 }
 
-pub(crate) async fn historical_accounts(
+pub async fn historical_accounts(
     db: &Db,
     family_id: Uuid,
     user_id: Option<Uuid>,

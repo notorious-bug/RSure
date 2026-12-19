@@ -97,7 +97,10 @@ async fn snapshot_in(
 
 /// `sell_trade`: a disposal entered with the quantity's sign, in the account's currency unless
 /// `currency` says otherwise.
-#[expect(clippy::too_many_arguments, reason = "mirrors the Ruby helper's keyword arguments")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the Ruby helper's keyword arguments"
+)]
 async fn sell(
     db: &Db,
     account: Uuid,

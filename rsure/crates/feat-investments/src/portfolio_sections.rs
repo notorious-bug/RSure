@@ -9,7 +9,14 @@
 use std::collections::HashSet;
 
 /// The built-in section keys, in declaration order.
-pub const KEYS: [&str; 2] = ["holdings", "accounts"];
+pub const KEYS: [&str; 6] = [
+    "kpis",
+    "performance",
+    "index_chart",
+    "value_chart",
+    "holdings",
+    "accounts",
+];
 
 /// `PortfoliosHelper#holdings_sort_link`: the link a holdings column header follows. The same
 /// column flips its direction; another column opens on its natural one (names ascending, figures

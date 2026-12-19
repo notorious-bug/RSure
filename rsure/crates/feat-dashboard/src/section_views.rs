@@ -102,7 +102,7 @@ fn investment_summary(section: &DashboardSectionData) -> Html {
                     field(v, "initials"), field(v, "ticker"), field(v, "name")))
             }).row_header())
             .column(Column::new(&t("pages.dashboard.investment_summary.weight"), |v: &Value, _| Html::text(text_field(v, "weight"))).numeric().hide_below("md").class("font-medium text-secondary privacy-sensitive"))
-            .column(Column::new(&t("pages.dashboard.investment_summary.value"), |v: &Value, _| Html::text(text_field(v, "value"))).numeric().class("font-medium privacy-sensitive"))
+            .column(Column::new(&t("pages.dashboard.investment_summary.value"), |v: &Value, _| Html::raw(text_field(v, "value"))).numeric().class("font-medium privacy-sensitive"))
             .column(Column::new(&t("pages.dashboard.investment_summary.return"), |v: &Value, _| Html::text(text_field(v, "return_percent"))).numeric().hide_below("md"));
         html.push_str(&format!("<div class=\"@container mx-4\">{}</div>", table.render().0));
     }
