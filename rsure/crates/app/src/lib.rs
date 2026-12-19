@@ -23,6 +23,7 @@ macro_rules! for_each_crate {
         $m!(engine_balances);
         $m!(feat_accounts);
         $m!(feat_entries);
+        $m!(feat_splits);
         $m!(feat_taxonomy);
         $m!(feat_transfers);
         $m!(feat_settings);

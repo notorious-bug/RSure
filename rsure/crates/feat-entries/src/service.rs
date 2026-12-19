@@ -14,6 +14,21 @@ use serde_json::{Map, Value};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+/// A rule of Sure's `Entry` validations the edit broke; the message is what the form shows.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct Invalid(pub String);
+
+/// `Entry::SplitPartTransferredError`: a part of the split is a leg of a confirmed transfer.
+#[derive(Debug, thiserror::Error)]
+#[error("Remove the transfer on a split part before deleting the transaction")]
+pub struct SplitPartTransferred;
+
+/// `prevent_individual_child_deletion`: a part of a split goes only with its split.
+#[derive(Debug, thiserror::Error)]
+#[error("A part of a split cannot be deleted on its own; unsplit the transaction instead")]
+pub struct SplitPartDeletion;
+
 /// The direction of a manual transaction as the form shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Nature {
@@ -219,6 +234,29 @@ pub(crate) async fn update_transaction_with_tags(
     .fetch_one(&mut *tx)
     .await?;
 
+    // `cannot_unexclude_split_parent` and `split_child_date_matches_parent`.
+    let (split_parent, split_child_date): (bool, Option<NaiveDate>) = sqlx::query_as(
+        "SELECT EXISTS (SELECT 1 FROM entries c WHERE c.parent_entry_id = e.id), p.date \
+         FROM entries e LEFT JOIN entries p ON p.id = e.parent_entry_id WHERE e.id = $1",
+    )
+    .bind(entry_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if split_parent && old_excluded && !input.excluded {
+        return Err(
+            Invalid("Excluded cannot be toggled off for a split transaction".into()).into(),
+        );
+    }
+    if let Some(parent_date) = split_child_date
+        && old_date != Some(input.date)
+        && input.date != parent_date
+    {
+        return Err(Invalid(
+            "Date must match the parent transaction date for split children".into(),
+        )
+        .into());
+    }
+
     let amount = signed_amount(input.amount, input.nature);
     let entry_changes: Vec<&str> = [
         ("name", old_name != input.name),
@@ -416,6 +454,24 @@ pub async fn delete_transaction(
     let mut tx = state.db.begin().await?;
     let stored = lock_transaction_entry(&mut tx, family_id, entry_id).await?;
 
+    // `prevent_individual_child_deletion`.
+    let split_part: bool =
+        sqlx::query_scalar("SELECT parent_entry_id IS NOT NULL FROM entries WHERE id = $1")
+            .bind(entry_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if split_part {
+        return Err(SplitPartDeletion.into());
+    }
+    // `has_many :child_entries, dependent: :destroy`, refused while a part is a confirmed transfer.
+    let mut file_keys = match feat_splits::service::delete_parts_of(&mut tx, entry_id).await {
+        Ok(keys) => keys,
+        Err(feat_splits::service::SplitError::PartTransferred) => {
+            return Err(SplitPartTransferred.into());
+        }
+        Err(error) => return Err(error.into()),
+    };
+
     // Sure's `has_one :transfer_as_inflow/outflow, dependent: :destroy`: the transfer goes with
     // the leg and the surviving leg gets its standalone kind back.
     feat_transfers::model::destroy_for_deleted_leg(&mut tx, stored.transaction_id).await?;
@@ -435,6 +491,9 @@ pub async fn delete_transaction(
         .bind(stored.transaction_id)
         .execute(&mut *tx)
         .await?;
+    // `has_many_attached :attachments`, purged with the record.
+    file_keys
+        .extend(file_storage::purge_record(&mut tx, "Transaction", stored.transaction_id).await?);
     sqlx::query("DELETE FROM transactions WHERE id = $1")
         .bind(stored.transaction_id)
         .execute(&mut *tx)
@@ -442,6 +501,7 @@ pub async fn delete_transaction(
 
     sync::request_in(&mut tx, stored.account_id, Some(stored.date), now).await?;
     tx.commit().await?;
+    feat_splits::service::delete_files(state, &file_keys).await;
 
     publish(
         state,
@@ -491,6 +551,25 @@ async fn family_transaction_ids(
         "SELECT e.id FROM entries e \
          JOIN accounts a ON a.id = e.account_id \
          WHERE e.id = ANY($1) AND a.family_id = $2 AND e.entryable_type = 'Transaction'
+         ORDER BY e.id",
+    )
+    .bind(entry_ids)
+    .bind(family_id)
+    .fetch_all(&state.db)
+    .await?)
+}
+
+/// Like [`family_transaction_ids`], without the parts of a split (`where(parent_entry_id: nil)`).
+async fn family_root_transaction_ids(
+    state: &AppState,
+    family_id: Uuid,
+    entry_ids: &[Uuid],
+) -> anyhow::Result<Vec<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT e.id FROM entries e \
+         JOIN accounts a ON a.id = e.account_id \
+         WHERE e.id = ANY($1) AND a.family_id = $2 AND e.entryable_type = 'Transaction' \
+           AND e.parent_entry_id IS NULL
          ORDER BY e.id",
     )
     .bind(entry_ids)
@@ -597,11 +676,39 @@ pub async fn bulk_delete_transactions(
     family_id: Uuid,
     entry_ids: &[Uuid],
 ) -> anyhow::Result<usize> {
-    let ids = family_transaction_ids(state, family_id, entry_ids).await?;
-    for entry_id in &ids {
-        delete_transaction(state, family_id, *entry_id).await?;
+    Ok(bulk_delete_keeping_transferred(state, family_id, entry_ids)
+        .await?
+        .deleted)
+}
+
+/// What a bulk delete did: the transactions it deleted, and the split ones it kept because a part
+/// is a leg of a confirmed transfer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BulkDeleted {
+    pub deleted: usize,
+    pub kept: usize,
+}
+
+/// Sure's `Transactions::BulkDeletionsController#create`: split parts are left out (they go with
+/// their parent), and a split with a transferred part is kept and counted.
+pub async fn bulk_delete_keeping_transferred(
+    state: &AppState,
+    family_id: Uuid,
+    entry_ids: &[Uuid],
+) -> anyhow::Result<BulkDeleted> {
+    let ids = family_root_transaction_ids(state, family_id, entry_ids).await?;
+    let mut result = BulkDeleted {
+        deleted: 0,
+        kept: 0,
+    };
+    for entry_id in ids {
+        match delete_transaction(state, family_id, entry_id).await {
+            Ok(()) => result.deleted += 1,
+            Err(error) if error.is::<SplitPartTransferred>() => result.kept += 1,
+            Err(error) => return Err(error),
+        }
     }
-    Ok(ids.len())
+    Ok(result)
 }
 
 /// A balance update: the account's balance on `date`.

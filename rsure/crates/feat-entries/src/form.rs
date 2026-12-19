@@ -420,16 +420,27 @@ pub async fn update(
     let outcome = validate(&state, current.family.id, &draft).await?;
     let errors = match outcome {
         Ok(ValidatedTransaction { input, tag_ids }) if input.account_id == stored_account => {
-            service::update_transaction_with_tags(
+            match service::update_transaction_with_tags(
                 &state,
                 current.family.id,
                 id,
                 input,
                 tag_ids.as_deref(),
             )
-            .await?;
-            let jar = flash::set(jar, &Flash::notice(t("transactions.update.updated")));
-            return Ok((jar, redirect(&format!("/accounts/{stored_account}"))).into_response());
+            .await
+            {
+                Ok(()) => {
+                    let jar = flash::set(jar, &Flash::notice(t("transactions.update.updated")));
+                    return Ok(
+                        (jar, redirect(&format!("/accounts/{stored_account}"))).into_response()
+                    );
+                }
+                // A rule of Sure's entry validations: shown on the form like any other error.
+                Err(error) => match error.downcast::<service::Invalid>() {
+                    Ok(invalid) => vec![invalid.to_string()],
+                    Err(error) => return Err(error.into()),
+                },
+            }
         }
         Ok(_) => vec![format!(
             "{} {}",
@@ -460,9 +471,25 @@ pub async fn destroy(
     let Some((account_id, _)) = load_draft(&state, current.family.id, id).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
-    service::delete_transaction(&state, current.family.id, id).await?;
-    let jar = flash::set(jar, &Flash::notice(t("entries.destroy.success")));
-    Ok((jar, redirect(&format!("/accounts/{account_id}"))).into_response())
+    match service::delete_transaction(&state, current.family.id, id).await {
+        Ok(()) => {
+            let jar = flash::set(jar, &Flash::notice(t("entries.destroy.success")));
+            Ok((jar, redirect(&format!("/accounts/{account_id}"))).into_response())
+        }
+        // `rescue Entry::SplitPartTransferredError`.
+        Err(error) if error.is::<service::SplitPartTransferred>() => {
+            let jar = flash::set(
+                jar,
+                &Flash::alert(t("account.entries.destroy.part_transferred")),
+            );
+            Ok((jar, redirect(&format!("/accounts/{account_id}"))).into_response())
+        }
+        // A part of a split goes only with its split.
+        Err(error) if error.is::<service::SplitPartDeletion>() => {
+            Ok(StatusCode::UNPROCESSABLE_ENTITY.into_response())
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Which form the page shows: a new transaction or an edit of one.
@@ -539,6 +566,10 @@ async fn render(
             .auto_submit(true)
             .update_url(&format!("/transactions/{id}/tags"));
     }
+    let (sections, split_part) = match target {
+        Target::Edit(id) => transaction_sections(state, family_id, id).await?,
+        Target::New => (String::new(), false),
+    };
     let view = NewView {
         title,
         action,
@@ -587,6 +618,8 @@ async fn render(
         .0,
         tags: tag_picker.render().0,
         labels: Labels::load(),
+        sections,
+        split_part,
     };
     let body = view.render().unwrap_or_default();
 
@@ -599,6 +632,27 @@ async fn render(
         .breadcrumbs(&[("Home", Some("/")), ("Transactions", Some("/transactions"))]);
     let response = HtmlResponse(layout.application(&page).0).into_response();
     Ok((status, response).into_response())
+}
+
+/// The attachments and split sections of a stored transaction, and whether it is a split part.
+/// `id` is the entry's id.
+async fn transaction_sections(
+    state: &AppState,
+    family_id: Uuid,
+    id: Uuid,
+) -> Result<(String, bool), kernel::AppError> {
+    let mut conn = state.db.acquire().await?;
+    let transaction_id: Uuid = sqlx::query_scalar(
+        "SELECT entryable_id FROM entries WHERE id = $1 AND entryable_type = 'Transaction'",
+    )
+    .bind(id)
+    .fetch_one(&mut *conn)
+    .await?;
+    let sections =
+        feat_splits::sections::transaction_sections(&mut conn, family_id, id, transaction_id)
+            .await
+            .map_err(anyhow::Error::from)?;
+    Ok((sections.html.0, sections.split.child))
 }
 
 /// The labels the form template shows, looked up once per render.
@@ -654,4 +708,8 @@ struct NewView {
     merchant: String,
     tags: String,
     labels: Labels,
+    /// The attachments and split sections under the form, for a stored transaction.
+    sections: String,
+    /// A part of a split cannot be deleted on its own.
+    split_part: bool,
 }

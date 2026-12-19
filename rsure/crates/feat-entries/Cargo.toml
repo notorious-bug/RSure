@@ -6,8 +6,10 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+feat-splits.workspace = true
 feat-taxonomy.workspace = true
 feat-transfers.workspace = true
+file-storage.workspace = true
 kernel.workspace = true
 ui.workspace = true
 axum.workspace = true
@@ -19,6 +21,7 @@ rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
+thiserror.workspace = true
 uuid.workspace = true
 tracing.workspace = true
 

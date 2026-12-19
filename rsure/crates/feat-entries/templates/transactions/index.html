@@ -57,7 +57,7 @@
           <input type="checkbox" name="entry_ids[]" value="{{ row.id }}" data-id="{{ row.id }}" data-bulk-select-target="row" data-action="change->bulk-select#toggleRowSelection" class="checkbox" aria-label="{{ row.name }}">
         </label>
         <div class="col-span-6 min-w-0 {% if row.excluded %}opacity-50 text-secondary{% endif %}">
-          <p class="truncate">{{ row.name }}</p>
+          <div class="flex items-center gap-1 min-w-0"><p class="truncate">{{ row.name }}</p>{{ row.split_marker|safe }}</div>
           <p class="text-xs text-secondary">{{ row.date }} &middot; {{ row.account_name }}{% if !row.category.is_empty() %} &middot; {{ row.category }}{% endif %}{% if !row.merchant.is_empty() %} &middot; {{ row.merchant }}{% endif %}</p>
         </div>
         <p class="col-span-5 col-start-8 text-right privacy-sensitive">{{ row.amount }}</p>

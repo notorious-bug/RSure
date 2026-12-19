@@ -129,8 +129,8 @@ Every area of Sure, in or out of v1. Sure paths are relative to the repository r
 | Per-account activity feed and reconcile all | `UI::Account::ActivityFeed`, `reconcile_all` | Ported | ✅ WS-11 |
 | Scheduled (future-dated) entries | `Entry#sync_account_later` | Ported | ✅ WS-12 |
 | Bulk "categorise" wizard | `transactions/categorize`, `Transaction::Grouper` | — | 📋 |
-| Splits | `splits_controller` | — | 📋 |
-| Attachments | `transaction_attachments` | — | 📋 needs file storage |
+| Splits | `splits_controller` | `feat-splits` | ✅ WS-45 |
+| Attachments | `transaction_attachments` | `feat-splits`, `file-storage` | ✅ WS-45 (Active Storage Disk layout) |
 | Duplicate merges for provider entries | `pending_duplicate_merges` | — | 📋 integration |
 
 ### Transfers

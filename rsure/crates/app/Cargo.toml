@@ -28,6 +28,7 @@ analytics.workspace = true
 engine-balances.workspace = true
 feat-accounts.workspace = true
 feat-entries.workspace = true
+feat-splits.workspace = true
 feat-taxonomy.workspace = true
 feat-transfers.workspace = true
 feat-settings.workspace = true

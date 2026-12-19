@@ -12,7 +12,7 @@ use kernel::auth::CurrentUser;
 use kernel::auth::flash::{self, Flash};
 use ui::ds::overlays::{Dialog, DialogHeader};
 use ui::html::Html;
-use ui::i18n::t;
+use ui::i18n::{t, t_with};
 use uuid::Uuid;
 
 use crate::service::{self, BulkChanges};
@@ -130,13 +130,18 @@ pub async fn destroy(
     Form(pairs): Form<Vec<(String, String)>>,
 ) -> Result<Response, kernel::AppError> {
     let (ids, _) = selection(&pairs);
-    let count = service::bulk_delete_transactions(&state, current.family.id, &ids).await?;
+    let service::BulkDeleted { deleted, kept } =
+        service::bulk_delete_keeping_transferred(&state, current.family.id, &ids).await?;
     // Sure's notice: "1 transaction deleted", "2 transactions deleted".
-    let plural = if count == 1 { "" } else { "s" };
-    let jar = flash::set(
-        jar,
-        &Flash::notice(format!("{count} transaction{plural} deleted")),
-    );
+    let plural = if deleted == 1 { "" } else { "s" };
+    let mut flash_message = Flash::notice(format!("{deleted} transaction{plural} deleted"));
+    if kept > 0 {
+        flash_message.alert = Some(t_with(
+            "transactions.bulk_deletions.create.part_transferred",
+            &[("count", &kept)],
+        ));
+    }
+    let jar = flash::set(jar, &flash_message);
     Ok((jar, redirect_back(&headers)).into_response())
 }
 
