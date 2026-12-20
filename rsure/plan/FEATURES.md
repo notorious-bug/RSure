@@ -24,8 +24,8 @@ The gaps below come from reading the code on `main` (routes, module notes and th
 | [WS-00](workstreams/WS-00-kernel.md) | Kernel, schema, auth, jobs, events | 0 | ✅ Done | 2026-12-07 | `kernel`, `app` | Sure's schema at `6cc5d94`, jobs table, SSE live updates, Rails-compatible sessions and encryption, i18n, fixtures |
 | [WS-01](workstreams/WS-01-design-system.md) | Design system, layout, assets, i18n plumbing | 0 | ✅ Done | 2026-12-07 | `ui` | Layouts, DS components, form macros, icons, `/design` gallery, CSP |
 | [WS-02](workstreams/WS-02-sure-import-parity.md) | Copy from Sure and parity checker | 1 | ✅ Done | 2026-12-15 | `tools/sure-copy`, `tools/parity` | `sure-copy` (with `--anonymise`), parity checks for WS-12, 15, 20, 21, 22, 23, 24 |
-| [WS-10](workstreams/WS-10-accounts.md) | Accounts and simple account types | 1 | 🟠 Gaps | 2026-12-10 | `feat-accounts` | Account delete route added (#12) |
-| [WS-11](workstreams/WS-11-transactions.md) | Transactions, valuations, activity feed | 1 | 🟠 Gaps | 2026-12-08 | `feat-entries` | Tags, filter routes, name suggestions, bulk update and valuation edits added (#12) |
+| [WS-10](workstreams/WS-10-accounts.md) | Accounts and simple account types | 1 | ✅ Done | 2026-12-10 | `feat-accounts` | Account delete route added (#12) |
+| [WS-11](workstreams/WS-11-transactions.md) | Transactions, valuations, activity feed | 1 | ✅ Done | 2026-12-08 | `feat-entries` | Tags, filter routes, name suggestions, bulk update and valuation edits added (#12) |
 | [WS-12](workstreams/WS-12-balance-engine.md) | Balance engine and account sync | 1 | ✅ Done | 2026-12-10 | `engine-balances` | |
 | [WS-13](workstreams/WS-13-taxonomy.md) | Categories, tags, merchants | 1 | ✅ Done | 2026-12-09 | `feat-taxonomy` | |
 | [WS-14](workstreams/WS-14-transfers.md) | Transfers and transfer matching | 1 | ✅ Done | 2026-12-10 | `feat-transfers` | |
@@ -37,7 +37,7 @@ The gaps below come from reading the code on `main` (routes, module notes and th
 | [WS-23](workstreams/WS-23-recurring-bills.md) | Recurring transactions and bills | 2 | ✅ Done | 2026-12-15 | `feat-recurring` | The largest crate (about 62k lines) |
 | [WS-24](workstreams/WS-24-investments.md) | Investments: trades, holdings, cost basis, portfolio | 2 | ✅ Done | 2026-12-16 | `feat-investments` | Price sync added by WS-30 |
 | [WS-25](workstreams/WS-25-loans.md) | Loans: amortization, payoff, simulator | 2 | ✅ Done | 2026-12-18 | `feat-loans` | |
-| [WS-30](workstreams/WS-30-market-data.md) | Market data: exchange rates and prices | 3 | 🟡 In review | 2026-12-19 | `market-data` | PR open. The investment statement tests waiting for it (WS-15) and the parity check are still to do |
+| [WS-30](workstreams/WS-30-market-data.md) | Market data: exchange rates and prices | 3 | ✅ Done | 2026-12-19 | `market-data` | Merged. The investment statement tests that waited for it (WS-15) and the parity check are still to do |
 | [WS-90](workstreams/WS-90-release-cutover.md) | Packaging, backups, switch-over | 3 | 🟠 Gaps | — | `packaging/`, `kernel::backup` | Build, image, compose, systemd, backups and measured memory are in; the Sure switch-over rehearsal is not |
 | [WS-91](workstreams/WS-91-distroless-image.md) | Distroless container image (build option) | 3 | 🟠 Gaps | — | `packaging/`, `rsure healthcheck`, `rsure backup list` | Static PostgreSQL client tools on distroless `static`; shell-free smoke test and CI `package` job. Alpine stays the default image; its build and the CI job are not yet run end to end |
 | [WS-31](workstreams/WS-31-interactive-brokers.md) | Interactive Brokers (Flex Query sync) | 4 | 🗓 Planned, post-v1 | — | `provider-core`, `feat-ibkr` | Plan only. Needs WS-24 and WS-30 first, and builds the shared provider plumbing |
@@ -102,7 +102,7 @@ Every area of Sure, in or out of v1. Sure paths are relative to the repository r
 | Opening and current balance anchors | `Account::OpeningBalanceManager`, `CurrentBalanceManager` | Ported | ✅ WS-10 |
 | Account page shell, chart, tabs, health status | `accounts#show`, `UI::AccountPage` | Ported | ✅ WS-10 |
 | Sync, sync all, toggle active, exclude from reports, default account | member actions on `accounts` | Ported | ✅ WS-10 |
-| Delete an account | `DELETE /accounts/:id` | Not routed | 🟠 WS-10 |
+| Delete an account | `DELETE /accounts/:id` | Ported | ✅ WS-10 |
 | Sparklines and sidebar account list | `accounts#sparkline`, `accountable_sparklines` | Ported | ✅ WS-10 |
 | Initials and color avatars | `color_avatar` | Ported | ✅ WS-10 |
 | Logos fetched from the internet | `Account::LogoFetcher`, `logo_options` | — | 📋 integration |
@@ -115,17 +115,17 @@ Every area of Sure, in or out of v1. Sure paths are relative to the repository r
 |---|---|---|---|
 | Transactions list, search, pagination, totals | `transactions#index` | Ported | ✅ WS-11 |
 | Filters: account, date, type, amount, category, merchant, reconcile status | `Transaction::Search` | Ported | ✅ WS-11 |
-| Tag filter | `Transaction::Search` | Not in the filter set | 🟠 WS-11 |
-| Lazy filter menu, clear filter, filters kept in the session | `transactions/filters`, `clear_filter` | Not routed; filters live in the query string only | 🟠 WS-11 |
+| Tag filter | `Transaction::Search` | Ported (`q[tags][]`) | ✅ WS-11 |
+| Lazy filter menu, clear filter, filters kept in the session | `transactions/filters`, `clear_filter` | Ported (`/transactions/filters`, `DELETE /transactions/clear_filter`) | ✅ WS-11 |
 | Create, show (drawer), edit, delete a transaction | `transactions_controller` | Ported | ✅ WS-11 |
-| Category, merchant and tag pickers on the form | `CategorySelect`, `MerchantSelect`, `TagSelect` | Category and merchant are plain selects; no tags on the form | 🟠 WS-11 |
+| Category, merchant and tag pickers on the form | `CategorySelect`, `MerchantSelect`, `TagSelect` | Ported, tags on the form | ✅ WS-11 |
 | Inline category change | `PATCH /transactions/:id/category` | Ported | ✅ WS-11 |
-| Inline tag change | `PATCH /transactions/:id/tags` | Not routed (the tag picker posts to it) | 🟠 WS-11 |
-| Name suggestions from history | `Transaction::NameSuggestion` | Not routed | 🟠 WS-11 |
-| Merchant filter view | `transactions/merchant_filter` | Not routed | 🟠 WS-11 |
-| Bulk update and bulk delete | `transactions/bulk_*` | Ported (the `bulk_update/new` form route is missing) | 🟠 WS-11 |
+| Inline tag change | `PATCH /transactions/:id/tags` | Ported | ✅ WS-11 |
+| Name suggestions from history | `Transaction::NameSuggestion` | Ported | ✅ WS-11 |
+| Merchant filter view | `transactions/merchant_filter` | Ported | ✅ WS-11 |
+| Bulk update and bulk delete | `transactions/bulk_*` | Ported, including `bulk_update/new` | ✅ WS-11 |
 | Update balance (valuations): create, show, notes, delete | `valuations_controller` | Ported | ✅ WS-11 |
-| Change a valuation's date or amount, with preview screens | `confirm_create`, `confirm_update` | Not here yet | 🟠 WS-11 |
+| Change a valuation's date or amount, with preview screens | `confirm_create`, `confirm_update` | Ported (`/valuations/confirm_create`, `/valuations/{id}/confirm_update`) | ✅ WS-11 |
 | Per-account activity feed and reconcile all | `UI::Account::ActivityFeed`, `reconcile_all` | Ported | ✅ WS-11 |
 | Scheduled (future-dated) entries | `Entry#sync_account_later` | Ported | ✅ WS-12 |
 | Bulk "categorise" wizard | `transactions/categorize`, `Transaction::Grouper` | — | 📋 |
@@ -215,10 +215,10 @@ Every area of Sure, in or out of v1. Sure paths are relative to the repository r
 | Holdings engine (calculators, lot book, splits, snapshot) | `Holding::*` | Ported | ✅ WS-24 |
 | Securities search (local), custom securities, manual prices | `securities`, `Security::ManualPriceImport` | Ported | ✅ WS-24 |
 | Portfolio page | `portfolios#show` | Ported | ✅ WS-24 |
-| Sync prices button | `holdings#sync_prices` | — | 🟡 WS-30 |
-| Daily exchange rates (Frankfurter) | `Provider::Frankfurter` | — | 🟡 WS-30 |
-| Daily security prices and ticker search (Yahoo Finance) | `Provider::YahooFinance`, `Security::Resolver` | — | 🟡 WS-30 |
-| Hosting settings page (market data schedule) | `settings/hostings` | Sync and market data rows, reset market data | 🟡 WS-30 |
+| Sync prices button | `holdings#sync_prices` | Ported | ✅ WS-30 |
+| Daily exchange rates (Frankfurter) | `Provider::Frankfurter` | Ported | ✅ WS-30 |
+| Daily security prices and ticker search (Yahoo Finance) | `Provider::YahooFinance`, `Security::Resolver` | Ported | ✅ WS-30 |
+| Hosting settings page (market data schedule) | `settings/hostings` | Sync and market data rows, reset market data | ✅ WS-30 |
 | Paid price providers (Alpha Vantage, Twelve Data, Tiingo, EODHD, MFAPI, MOEX, Tinkoff) | `app/models/provider` | — | 📋 integration |
 
 ### Loans
@@ -239,7 +239,7 @@ Every area of Sure, in or out of v1. Sure paths are relative to the repository r
 | Preferences (currency, locale, date format, time zone, month start, toggles) | `settings/preferences` | Ported | ✅ WS-16 |
 | Appearance (theme, layout) | `settings/appearances` | Ported | ✅ WS-16 |
 | Exchange-rate and currency helpers for forms | `exchange_rates`, `currencies` | Ported | ✅ WS-16 |
-| Hosting (market data) | `settings/hostings` | — | 🟡 WS-30 |
+| Hosting (market data) | `settings/hostings` | Ported | ✅ WS-30 |
 | Debug logs page | `settings/debugs` | The engine writes `debug_log_entries`; no page | 📋 |
 | Background jobs page | `settings/background_jobs` | — | 📋 |
 | Providers page (bank connections) | `settings/providers` | — | 📋 integration |
@@ -270,7 +270,7 @@ All 📋 integration unless noted. Each plugs into the provider interfaces WS-30
 
 | Group | Sure providers |
 |---|---|
-| Market data (v1) | Frankfurter, Yahoo Finance (🔜 WS-30) |
+| Market data (v1) | Frankfurter, Yahoo Finance (✅ WS-30) |
 | Bank sync | Plaid (US and EU), SimpleFIN, Enable Banking, TrueLayer, Akahu, Up, Redbark, Monobank, Fio, Mercury, Brex, Wise, Lunch Flow, Sophtron |
 | Apple FinanceKit | through the mobile app and `api/v1/financekit` |
 | Brokers | Interactive Brokers (🗓 planned, [WS-31](workstreams/WS-31-interactive-brokers.md)); Questrade, SnapTrade, Trading 212, Trade Republic, Indexa Capital, Sharesight (📋) |
@@ -348,18 +348,12 @@ Each built workstream's "Done when" list was walked against `main` (`8e3cfe8a`) 
 
 ### To finish v1 (before the switch-over)
 
-1. **Close the WS-11 gaps** (transactions and valuations):
-   - tags on the transaction form, and the `PATCH /transactions/:id/tags` route the tag picker already posts to
-   - WS-13's category and merchant pickers on the form, instead of plain selects
-   - the tag filter in the transactions search
-   - `GET /transactions/filters` (lazy filter menu), `DELETE /transactions/clear_filter` and remembering filters between visits
-   - `GET /transactions/merchant_filter`, `GET /transactions/name_suggestions`, `GET /transactions/bulk_update/new`
-   - changing a valuation's date or amount, with the `confirm_create` and `confirm_update` preview screens
-2. **Close the WS-10 gap:** `DELETE /accounts/:id`, with the confirmation dialog.
-3. **WS-30 market data:** Frankfurter exchange rates, Yahoo Finance prices and ticker search, the daily job and re-sync, the Hosting settings section, and re-enabling `holdings#sync_prices`. Then port the investment statement tests that wait for it (listed in the WS-15 file).
+1. ~~**Close the WS-11 gaps**~~ done: tags, the filter routes, name suggestions, bulk update form and the valuation `confirm_create` and `confirm_update` screens are routed in `feat-entries`.
+2. ~~**Close the WS-10 gap**~~ done: `DELETE /accounts/:id`.
+3. **WS-30 market data:** merged (Frankfurter, Yahoo Finance, jobs, Hosting settings, `holdings#sync_prices`). Still to do: port the investment statement tests that waited for it (listed in the WS-15 file) and add the parity check.
 4. ~~**Small follow-ups:**~~ done: the loan schedule parity check (`tools/parity/src/checks/ws25.rs`, with `ws25_export.rb`) and the investment statement's trade-history cost fallback.
 5. **Finish the verification:** the code-and-tests pass is done (see below). What remains needs your data, the Rails app or a browser: run the full parity check on a fresh copy of your Sure database, and look at every page next to Sure at desktop and mobile widths.
-6. **WS-90 packaging and switch-over:** static binary and container image, `compose.yml`, systemd unit, nightly backups with `backup now` and `restore`, a Caddy example, measured idle memory and page times, a week side by side with Sure, then the switch.
+6. **WS-90 packaging and switch-over:** the build, image, `compose.yml`, systemd unit, backups and measured memory are in. Still to do: the switch-over rehearsal against a copy of your Sure database, a week side by side with Sure, then the switch. WS-91 (distroless image) still needs its image build and CI `package` job run end to end.
 
 ### After v1 (backlog, in the order of [BACKLOG.md](BACKLOG.md))
 
